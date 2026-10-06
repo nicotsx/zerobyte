@@ -47,6 +47,7 @@ describe("SSO provider registration authorization", () => {
 	afterEach(() => {
 		config.runtime = "server";
 		config.googleSso.enabled = false;
+		config.githubSso.enabled = false;
 	});
 
 	beforeEach(async () => {
@@ -93,10 +94,13 @@ describe("SSO provider registration authorization", () => {
 		{ provider: "google" as const, providerId: "google" },
 		{ provider: "google" as const, providerId: "GOOGLE" },
 		{ provider: "google" as const, providerId: " google " },
+		{ provider: "github" as const, providerId: "github" },
+		{ provider: "github" as const, providerId: "GITHUB" },
+		{ provider: "github" as const, providerId: " github " },
 	])(
 		"rejects claiming $providerId after instance sign-in is disabled and retains accounts and sessions",
 		async ({ provider, providerId }) => {
-			const providerConfig = config.googleSso;
+			const providerConfig = provider === "google" ? config.googleSso : config.githubSso;
 			const owner = await createTestSession();
 			const socialUser = await createTestSession();
 			providerConfig.enabled = true;
@@ -139,10 +143,10 @@ describe("SSO provider registration authorization", () => {
 		},
 	);
 
-	test.each(["google"] as const)(
+	test.each(["google", "github"] as const)(
 		"allows the legacy organization %s provider lifecycle while instance sign-in is disabled",
 		async (provider) => {
-			const providerConfig = config.googleSso;
+			const providerConfig = provider === "google" ? config.googleSso : config.githubSso;
 			const owner = await createTestSession();
 			const socialUser = await createTestSession();
 			providerConfig.enabled = false;

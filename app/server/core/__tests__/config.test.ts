@@ -83,6 +83,54 @@ describe("parseConfig", () => {
 		expect(config.googleSso.enabled).toBe(false);
 	});
 
+	test("GitHub sign-in and signup are disabled by default, including when credentials are supplied", () => {
+		const config = parseConfig(createEnv({ GITHUB_CLIENT_ID: "client-id", GITHUB_CLIENT_SECRET: "client-secret" }));
+
+		expect(config.githubSso).toMatchObject({ enabled: false, allowSignup: false });
+	});
+
+	test("enables GitHub sign-in and signup only with explicit environment flags", () => {
+		const config = parseConfig(
+			createEnv({
+				GITHUB_SSO_ENABLED: "true",
+				GITHUB_SSO_ALLOW_SIGNUP: "true",
+				GITHUB_CLIENT_ID: "client-id",
+				GITHUB_CLIENT_SECRET: "client-secret",
+			}),
+		);
+
+		expect(config.githubSso).toEqual({
+			enabled: true,
+			allowSignup: true,
+			clientId: "client-id",
+			clientSecret: "client-secret",
+		});
+	});
+
+	test.each([
+		{ GITHUB_CLIENT_ID: "client-id" },
+		{ GITHUB_CLIENT_SECRET: "client-secret" },
+		{ GITHUB_CLIENT_ID: " ", GITHUB_CLIENT_SECRET: "client-secret" },
+	])("rejects incomplete GitHub credentials when enabled: %j", (credentials) => {
+		expectParseConfigToExit(
+			createEnv({ GITHUB_SSO_ENABLED: "true", ...credentials }),
+			"GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET are required",
+		);
+	});
+
+	test("does not enable GitHub sign-in in desktop mode", () => {
+		const config = parseConfig(
+			createEnv({
+				ZEROBYTE_RUNTIME: "desktop",
+				GITHUB_SSO_ENABLED: "true",
+				GITHUB_CLIENT_ID: "client-id",
+				GITHUB_CLIENT_SECRET: "client-secret",
+			}),
+		);
+
+		expect(config.githubSso.enabled).toBe(false);
+	});
+
 	test("parses quoted origins and derives runtime flags", () => {
 		const config = parseConfig(
 			createEnv({
@@ -125,6 +173,7 @@ describe("parseConfig", () => {
 			resticCommand: "restic",
 			isSecure: true,
 			googleSso: { enabled: false, allowSignup: false, clientId: "", clientSecret: "" },
+			githubSso: { enabled: false, allowSignup: false, clientId: "", clientSecret: "" },
 			flags: {
 				disableRateLimiting: true,
 				enableDevPanel: true,

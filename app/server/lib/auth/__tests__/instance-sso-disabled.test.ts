@@ -3,10 +3,10 @@ import { createApp } from "~/server/app";
 import { config } from "~/server/core/config";
 import { db } from "~/server/db/db";
 
-test.each(["google"] as const)(
+test.each(["google", "github"] as const)(
 	"%s authentication is unavailable with the default instance configuration",
 	async (provider) => {
-		const providerConfig = config.googleSso;
+		const providerConfig = provider === "google" ? config.googleSso : config.githubSso;
 		expect(providerConfig.enabled).toBe(false);
 		expect(providerConfig.allowSignup).toBe(false);
 

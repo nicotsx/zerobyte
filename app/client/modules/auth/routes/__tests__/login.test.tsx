@@ -11,7 +11,7 @@ const { mockGetLoginOptions, mockNavigate, mockPasskeySignIn } = vi.hoisted(() =
 	mockGetLoginOptions: vi.fn(async () => ({
 		hasPasskeySignIn: false,
 		passwordLoginEnabled: true,
-		googleSignInEnabled: false,
+		socialProviders: [] as string[],
 	})),
 	mockNavigate: vi.fn(async () => {}),
 	mockPasskeySignIn: vi.fn(
@@ -74,7 +74,7 @@ afterEach(() => {
 	mockGetLoginOptions.mockResolvedValue({
 		hasPasskeySignIn: false,
 		passwordLoginEnabled: true,
-		googleSignInEnabled: false,
+		socialProviders: [],
 	});
 	mockNavigate.mockClear();
 	mockPasskeySignIn.mockClear();
@@ -84,12 +84,26 @@ afterEach(() => {
 });
 
 describe("LoginPage", () => {
+	test("shows Google and GitHub together when both are enabled", async () => {
+		mockSsoProvidersRequest();
+		mockGetLoginOptions.mockResolvedValue({
+			hasPasskeySignIn: false,
+			passwordLoginEnabled: true,
+			socialProviders: ["google", "github"],
+		});
+
+		render(<LoginPage />, { withSuspense: true });
+
+		expect(await screen.findByRole("button", { name: "Continue with Google" })).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Continue with GitHub" })).toBeTruthy();
+	});
+
 	test("shows Google sign-in when enabled for the instance", async () => {
 		mockSsoProvidersRequest();
 		mockGetLoginOptions.mockResolvedValue({
 			hasPasskeySignIn: false,
 			passwordLoginEnabled: true,
-			googleSignInEnabled: true,
+			socialProviders: ["google"],
 		});
 
 		render(<LoginPage />, { withSuspense: true });
@@ -104,6 +118,28 @@ describe("LoginPage", () => {
 
 		await screen.findByText("Login to your account");
 		expect(screen.queryByRole("button", { name: "Continue with Google" })).toBeNull();
+	});
+
+	test("shows GitHub sign-in when enabled for the instance", async () => {
+		mockSsoProvidersRequest();
+		mockGetLoginOptions.mockResolvedValue({
+			hasPasskeySignIn: false,
+			passwordLoginEnabled: true,
+			socialProviders: ["github"],
+		});
+
+		render(<LoginPage />, { withSuspense: true });
+
+		expect(await screen.findByRole("button", { name: "Continue with GitHub" })).toBeTruthy();
+	});
+
+	test("hides GitHub sign-in by default", async () => {
+		mockSsoProvidersRequest();
+
+		render(<LoginPage />, { withSuspense: true });
+
+		await screen.findByText("Login to your account");
+		expect(screen.queryByRole("button", { name: "Continue with GitHub" })).toBeNull();
 	});
 
 	test("shows an invite-only message when SSO returns INVITE_REQUIRED code", async () => {
@@ -186,7 +222,7 @@ describe("LoginPage", () => {
 		mockGetLoginOptions.mockResolvedValue({
 			hasPasskeySignIn: true,
 			passwordLoginEnabled: true,
-			googleSignInEnabled: false,
+			socialProviders: [],
 		});
 
 		render(<LoginPage />, { withSuspense: true });
@@ -199,7 +235,7 @@ describe("LoginPage", () => {
 		mockGetLoginOptions.mockResolvedValue({
 			hasPasskeySignIn: true,
 			passwordLoginEnabled: true,
-			googleSignInEnabled: false,
+			socialProviders: [],
 		});
 		mockPasskeySignIn.mockResolvedValue({
 			data: null,
@@ -225,7 +261,7 @@ describe("LoginPage", () => {
 		mockGetLoginOptions.mockResolvedValue({
 			hasPasskeySignIn: true,
 			passwordLoginEnabled: true,
-			googleSignInEnabled: false,
+			socialProviders: [],
 		});
 		mockPasskeySignIn.mockResolvedValue({
 			data: null,
@@ -251,7 +287,7 @@ describe("LoginPage", () => {
 		mockGetLoginOptions.mockResolvedValue({
 			hasPasskeySignIn: true,
 			passwordLoginEnabled: true,
-			googleSignInEnabled: false,
+			socialProviders: [],
 		});
 		mockPasskeySignIn.mockResolvedValue({
 			data: null,
@@ -332,7 +368,7 @@ describe("LoginPage", () => {
 		mockGetLoginOptions.mockResolvedValue({
 			hasPasskeySignIn: false,
 			passwordLoginEnabled: false,
-			googleSignInEnabled: false,
+			socialProviders: [],
 		});
 
 		render(<LoginPage error="INVITE_REQUIRED" />, { withSuspense: true });
