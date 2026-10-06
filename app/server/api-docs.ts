@@ -4,6 +4,7 @@ import { openAPIRouteHandler } from "hono-openapi";
 
 export const createOpenApiHandler = (app: Hono) =>
 	openAPIRouteHandler(app, {
+		defaultValidationErrorResponse: false,
 		documentation: {
 			components: {
 				securitySchemes: {

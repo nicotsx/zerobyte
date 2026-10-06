@@ -34,6 +34,10 @@ export function mapAuthErrorToCode(error: unknown): LoginErrorCode {
 		return "EMAIL_NOT_VERIFIED";
 	}
 
+	if (decoded === "REGISTRATION_DISABLED") {
+		return "REGISTRATION_DISABLED";
+	}
+
 	if (decoded === "banned" || decoded === "BANNED_USER") {
 		return "BANNED_USER";
 	}

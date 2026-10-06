@@ -5884,6 +5884,26 @@ export type TestNotificationDestinationResponses = {
 
 export type TestNotificationDestinationResponse = TestNotificationDestinationResponses[keyof TestNotificationDestinationResponses];
 
+export type EnrollRecoveryPasswordData = {
+    body: {
+        password: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/system/recovery-password';
+};
+
+export type EnrollRecoveryPasswordResponses = {
+    /**
+     * Password enrolled
+     */
+    200: {
+        success: boolean;
+    };
+};
+
+export type EnrollRecoveryPasswordResponse = EnrollRecoveryPasswordResponses[keyof EnrollRecoveryPasswordResponses];
+
 export type GetSystemInfoData = {
     body?: never;
     path?: never;

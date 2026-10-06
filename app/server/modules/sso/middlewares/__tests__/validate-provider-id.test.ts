@@ -1,4 +1,5 @@
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test } from "vitest";
+import { config } from "~/server/core/config";
 import type { AuthMiddlewareContext } from "~/server/lib/auth";
 import { validateSsoProviderId } from "../validate-provider-id";
 
@@ -16,6 +17,23 @@ function createContext(path: string, body: Record<string, unknown> = {}): AuthMi
 }
 
 describe("validateSsoProviderId", () => {
+	afterEach(() => {
+		config.googleSso.enabled = false;
+	});
+
+	test.each(["google"] as const)(
+		"allows unclaimed %s while disabled and reserves it while instance-wide sign-in is enabled",
+		async (provider) => {
+			const ctx = createContext("/sso/register", { providerId: provider });
+			const providerConfig = config.googleSso;
+			providerConfig.enabled = false;
+			await expect(validateSsoProviderId(ctx)).resolves.toBeUndefined();
+
+			providerConfig.enabled = true;
+			await expect(validateSsoProviderId(ctx)).rejects.toThrow("reserved");
+		},
+	);
+
 	test("allows non-reserved provider id", async () => {
 		const ctx = createContext("/sso/register", { providerId: "acme-oidc" });
 

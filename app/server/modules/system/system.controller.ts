@@ -1,6 +1,8 @@
 import { Hono } from "hono";
 import { validator } from "hono-openapi";
 import {
+	enrollRecoveryPasswordBodySchema,
+	enrollRecoveryPasswordDto,
 	downloadResticPasswordBodySchema,
 	downloadResticPasswordDto,
 	exportConfigBodySchema,
@@ -24,7 +26,15 @@ import {
 	type DevPanelDto,
 } from "./system.dto";
 import { systemService } from "./system.service";
-import { requireAuth, requireOrgAdmin, requirePermission } from "../auth/auth.middleware";
+import {
+	isTrustedSessionOrigin,
+	requireAuth,
+	requireBrowserSession,
+	requireOrgAdmin,
+	requirePermission,
+} from "../auth/auth.middleware";
+import { auth } from "~/server/lib/auth";
+import { getRecoveryPasswordProviders } from "~/server/lib/auth/instance-sso";
 import { db } from "../../db/db";
 import { organization, usersTable } from "../../db/schema";
 import { eq } from "drizzle-orm";
@@ -66,6 +76,47 @@ const recordRecoveryKeyExport = (organizationId: string, userId: string) => {
 
 export const systemController = new Hono()
 	.use(requireAuth)
+	.post(
+		"/recovery-password",
+		requireBrowserSession,
+		enrollRecoveryPasswordDto,
+		validator("json", enrollRecoveryPasswordBodySchema),
+		async (c) => {
+			const origin = c.req.header("Origin");
+			if (!origin || !(await isTrustedSessionOrigin(origin))) {
+				return c.json({ message: "Invalid origin" }, 403);
+			}
+
+			// Read the stored session: cached cookies must not authorize credential enrollment.
+			const session = await auth.api.getSession({
+				headers: c.req.raw.headers,
+				query: { disableCookieCache: true, disableRefresh: true },
+			});
+
+			const sessionAge = session ? Date.now() - new Date(session.session.createdAt).getTime() : Infinity;
+			if (
+				!session ||
+				session.user.id !== c.get("user").id ||
+				session.session.authSource !== "browser-session" ||
+				!Number.isFinite(sessionAge) ||
+				sessionAge < 0 ||
+				sessionAge >= 5 * 60 * 1000
+			) {
+				return c.json({ message: "Sign in again before setting your recovery password" }, 401);
+			}
+
+			if ((await getRecoveryPasswordProviders(session.user.id)).length === 0) {
+				return c.json({ message: "Initial recovery password enrollment is unavailable" }, 403);
+			}
+
+			await auth.api.setPassword({
+				headers: c.req.raw.headers,
+				body: { newPassword: c.req.valid("json").password },
+			});
+
+			return c.json({ success: true });
+		},
+	)
 	.get("/info", systemInfoDto, async (c) => {
 		const info = await systemService.getSystemInfo();
 

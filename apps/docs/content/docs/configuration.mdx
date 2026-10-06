@@ -50,6 +50,10 @@ Zerobyte is configured through environment variables and Docker Compose settings
 | `ZEROBYTE_AGENT_ROOTS`    | Standalone agent JSON allow-list of filesystem roots. Each entry has `id`, `label`, `path`, and optional `allowBackup` (default `true`).                          | `[]`                   |
 | `ZEROBYTE_CONTROLLER_URL` | Standalone agent outbound WebSocket URL, normally `wss://host/api/v1/agents/connect`. The public endpoint is enabled in production Bun builds, not `bun run dev`. | (none)                 |
 | `ZEROBYTE_AGENT_TOKEN`    | Standalone agent machine credential. Enrollment exchanges its one-time code for this credential; do not set this to the enrollment code.                          | (none)                 |
+| `GOOGLE_SSO_ENABLED`      | Enable instance-wide Google sign-in in server mode. Requires both Google client credentials. See [SSO](/docs/guides/oidc-sso#instance-wide-google-sign-in).       | `false`                |
+| `GOOGLE_SSO_ALLOW_SIGNUP` | Allow Google sign-in to register new users and create personal organizations. Existing Google users can sign in when this is disabled.                            | `false`                |
+| `GOOGLE_CLIENT_ID`        | Google Web application OAuth client ID. Does not enable Google sign-in on its own.                                                                                | (none)                 |
+| `GOOGLE_CLIENT_SECRET`    | Google Web application OAuth client secret.                                                                                                                       | (none)                 |
 
 ### Trusted agent filesystem roots
 

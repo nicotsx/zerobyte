@@ -13,21 +13,21 @@ import { isAuthorizationGrantCurrent, type AuthorizationGrant } from "./authoriz
 
 const API_KEY_HEADER = "x-api-key";
 
-const sessionCsrf = csrf({
-	origin: async (origin) => {
-		const authContext = {
-			...(await auth.$context),
-			trustedOrigins: config.trustedOrigins.map((pattern) => {
-				// URL parsing treats '?' wildcards as query delimiters.
-				if (pattern.includes("?")) return pattern;
+export async function isTrustedSessionOrigin(origin: string) {
+	const authContext = {
+		...(await auth.$context),
+		trustedOrigins: config.trustedOrigins.map((pattern) => {
+			// URL parsing treats '?' wildcards as query delimiters.
+			if (pattern.includes("?")) return pattern;
 
-				return getOrigin(pattern) ?? pattern;
-			}),
-		};
+			return getOrigin(pattern) ?? pattern;
+		}),
+	};
 
-		return authContext.isTrustedOrigin(origin, { allowRelativePaths: false });
-	},
-});
+	return authContext.isTrustedOrigin(origin, { allowRelativePaths: false });
+}
+
+const sessionCsrf = csrf({ origin: isTrustedSessionOrigin });
 
 type AuthenticatedUser = {
 	id: string;
