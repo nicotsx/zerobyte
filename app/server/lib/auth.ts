@@ -25,7 +25,12 @@ import { ensureDefaultOrg } from "./auth/helpers/create-default-org";
 import { ssoIntegration } from "../modules/sso/sso.integration";
 import { authBaseURL } from "./auth/request-base-url";
 import { getPasskeyOrigins } from "./auth/base-url";
-import { instanceSocialProviders, validateInstanceSocialUserInfo } from "./auth/instance-sso";
+import {
+	enforceInstanceSocialLinking,
+	instanceSocialProviders,
+	recordLinkedSocialEmail,
+	validateInstanceSocialUserInfo,
+} from "./auth/instance-sso";
 
 export type AuthMiddlewareContext = MiddlewareContext<MiddlewareOptions, AuthContext<BetterAuthOptions>>;
 
@@ -51,6 +56,7 @@ export const auth = betterAuth({
 	},
 	hooks: {
 		before: createAuthMiddleware(async (ctx) => {
+			await enforceInstanceSocialLinking(ctx);
 			const ssoContext = await ssoIntegration.beforeAuthRequest(ctx);
 
 			await ensureOnlyOneUser(ctx);
@@ -67,6 +73,7 @@ export const auth = betterAuth({
 	databaseHooks: {
 		account: {
 			create: {
+				after: recordLinkedSocialEmail,
 				before: ssoIntegration.onAccountCreate,
 			},
 			update: {

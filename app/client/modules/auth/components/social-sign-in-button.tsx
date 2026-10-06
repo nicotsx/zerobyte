@@ -8,26 +8,34 @@ type Props = {
 	provider: InstanceSocialProvider;
 	callbackURL?: string;
 	label?: string;
+	linkAccount?: boolean;
 };
 
-export function SocialSignInButton({ provider, callbackURL = "/volumes", label }: Props) {
+export function SocialSignInButton({ provider, callbackURL = "/volumes", label, linkAccount = false }: Props) {
 	const providerName = INSTANCE_SOCIAL_PROVIDER_NAMES[provider];
+	const failureMessage = linkAccount ? `Failed to link ${providerName}` : `${providerName} sign-in failed`;
 
 	const signIn = useMutation({
 		mutationFn: async () => {
-			const { error } = await authClient.signIn.social({
-				provider,
-				callbackURL,
-				newUserCallbackURL: "/download-recovery-key",
-				errorCallbackURL: "/api/v1/auth/login-error",
-			});
+			const { error } = linkAccount
+				? await authClient.linkSocial({
+						provider,
+						callbackURL,
+						errorCallbackURL: "/settings/security?socialLink=error",
+					})
+				: await authClient.signIn.social({
+						provider,
+						callbackURL,
+						newUserCallbackURL: "/download-recovery-key",
+						errorCallbackURL: "/api/v1/auth/login-error",
+					});
 
 			if (error) {
-				throw new Error(error.message ?? `${providerName} sign-in failed`);
+				throw new Error(error.message ?? failureMessage);
 			}
 		},
 		onError: (error) => {
-			toast.error(`${providerName} sign-in failed`, { description: error.message });
+			toast.error(failureMessage, { description: error.message });
 		},
 	});
 

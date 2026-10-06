@@ -10,7 +10,10 @@ const dashboardRoute = getRouteApi("/(dashboard)");
 export const Route = createFileRoute("/(dashboard)/settings/security")({
 	component: RouteComponent,
 	errorComponent: RouteError,
-	validateSearch: z.object({ ssoLink: ssoLinkOutcomeSchema.optional().catch(undefined) }),
+	validateSearch: z.object({
+		socialLink: z.literal("error").optional().catch(undefined),
+		ssoLink: ssoLinkOutcomeSchema.optional().catch(undefined),
+	}),
 	beforeLoad: ({ context }) => requireSettingsPage(context, "security"),
 	staticData: {
 		breadcrumb: () => [{ label: "Settings", href: "/settings" }, { label: "Security" }],

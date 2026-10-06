@@ -1,3 +1,4 @@
+import { LinkedAccountsSection } from "../components/linked-accounts-section";
 import { usePermissions } from "~/client/hooks/use-permissions";
 import type { AppContext } from "~/context";
 import { ChangePasswordSection } from "../components/change-password-section";
@@ -18,6 +19,7 @@ export function SecuritySettingsPage({ user }: Props) {
 			{user?.hasPassword && <ChangePasswordSection />}
 			<TwoFactorSection twoFactorEnabled={user?.twoFactorEnabled} />
 			<PasskeysSection />
+			<LinkedAccountsSection />
 			{permissions.hasRuntimeFeature("ssoManagement") && <SsoAccountLinkSection />}
 		</SettingsPage>
 	);

@@ -14,7 +14,7 @@ export const LOGIN_ERROR_CODES = [
 export type LoginErrorCode = (typeof LOGIN_ERROR_CODES)[number];
 
 export const ACCOUNT_LINK_REQUIRED_DESCRIPTION =
-	"SSO sign-in was blocked because this email already belongs to another user in this instance. Sign in with your current method and link SSO in personal settings, or verify your pending invitation there.";
+	"SSO sign-in was blocked because this email already belongs to another user in this instance. Sign in with your current method and link the provider in Settings > Security, or check Settings > Invitations.";
 
 export function getLoginErrorDescription(errorCode: LoginErrorCode): string {
 	switch (errorCode) {
