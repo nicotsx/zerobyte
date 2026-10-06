@@ -14,6 +14,7 @@ services:
   zerobyte:
     environment:
       - BASE_URL=https://backup.example.com
+      - ENABLE_REGISTRATIONS=true
       - GOOGLE_SSO_ENABLED=true
       - GOOGLE_SSO_ALLOW_SIGNUP=true
       - GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
@@ -34,14 +35,14 @@ The first successful signup creates a workspace such as `Alice's Workspace`, mak
 
 On the recovery screen, create a local password to authorize recovery-key downloads and encrypted configuration exports. Save both the password and downloaded recovery key securely. Password enrollment requires a Google sign-in within the last five minutes. If you submit your password after that window, the page explains why a recent sign-in is required and offers **Sign in with Google again**. That button is hidden until a submission requires it; an older sign-in does not mean your whole session has expired. Google authorization returns you to the recovery screen to finish setup. Setting the password alone does not complete recovery onboarding.
 
-| Variable                  | Default | Behavior                                                                                         |
-| ------------------------- | ------- | ------------------------------------------------------------------------------------------------ |
-| `GOOGLE_SSO_ENABLED`      | `false` | Enables the Google login button and authentication provider. Credentials alone do not enable it. |
-| `GOOGLE_SSO_ALLOW_SIGNUP` | `false` | Allows new Google users to register. When disabled, existing Google users can still sign in.     |
-| `GOOGLE_CLIENT_ID`        | Unset   | Required when Google sign-in is enabled.                                                         |
-| `GOOGLE_CLIENT_SECRET`    | Unset   | Required when Google sign-in is enabled. Keep it in your deployment secrets.                     |
+| Variable                  | Default | Behavior                                                                                                                         |
+| ------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `GOOGLE_SSO_ENABLED`      | `false` | Enables the Google login button and authentication provider. Credentials alone do not enable it.                                 |
+| `GOOGLE_SSO_ALLOW_SIGNUP` | `false` | Allows new Google users to register when global registration is enabled. When disabled, existing Google users can still sign in. |
+| `GOOGLE_CLIENT_ID`        | Unset   | Required when Google sign-in is enabled.                                                                                         |
+| `GOOGLE_CLIENT_SECRET`    | Unset   | Required when Google sign-in is enabled. Keep it in your deployment secrets.                                                     |
 
-After setup, Google signup requires both `GOOGLE_SSO_ALLOW_SIGNUP` and **Enable new user registrations**. Bootstrap the instance administrator before opening Google signup; the first account on an empty instance becomes the instance administrator.
+Google signup requires both `GOOGLE_SSO_ALLOW_SIGNUP=true` and **Enable new user registrations** in global instance settings, or its `ENABLE_REGISTRATIONS=true` environment override. Closing global registration blocks new Google accounts while existing users can still sign in. Bootstrap the instance administrator before opening Google signup; the first account on an empty instance becomes the instance administrator.
 
 Only verified Google email addresses are accepted. A Google identity is not automatically linked to an existing local or organization SSO account with a matching email. Those conflicts are blocked, and the user should continue using their existing sign-in method.
 
@@ -49,13 +50,14 @@ The provider ID `google` is reserved while instance-wide Google sign-in is enabl
 
 ## Instance-wide GitHub sign-in
 
-GitHub sign-in is configured independently from Google sign-in. It is disabled by default and available only in server mode. Both providers can be enabled together.
+GitHub sign-in is configured independently from Google sign-in. It is disabled by default and available only in server mode. Both providers can be enabled together. Set `DISABLE_PASSWORD_LOGIN=true` to enforce social or passkey sign-in and lock the password-login switch in instance settings.
 
 ```yaml compose.yaml
 services:
   zerobyte:
     environment:
       - BASE_URL=https://backup.example.com
+      - ENABLE_REGISTRATIONS=true
       - GITHUB_SSO_ENABLED=true
       - GITHUB_SSO_ALLOW_SIGNUP=true
       - GITHUB_CLIENT_ID=your-client-id
@@ -72,14 +74,14 @@ services:
 3. Set the variables above and restart Zerobyte.
 4. Users choose **Continue with GitHub** on the login page. New users receive their own organization with owner access and recovery-key onboarding. Returning users reuse their organization.
 
-| Variable                  | Default | Behavior                                                                                         |
-| ------------------------- | ------- | ------------------------------------------------------------------------------------------------ |
-| `GITHUB_SSO_ENABLED`      | `false` | Enables the GitHub login button and authentication provider. Credentials alone do not enable it. |
-| `GITHUB_SSO_ALLOW_SIGNUP` | `false` | Allows new GitHub users to register. Existing GitHub users can still sign in when disabled.      |
-| `GITHUB_CLIENT_ID`        | Unset   | Required when GitHub sign-in is enabled.                                                         |
-| `GITHUB_CLIENT_SECRET`    | Unset   | Required when GitHub sign-in is enabled. Keep it in deployment secrets.                          |
+| Variable                  | Default | Behavior                                                                                                                        |
+| ------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `GITHUB_SSO_ENABLED`      | `false` | Enables the GitHub login button and authentication provider. Credentials alone do not enable it.                                |
+| `GITHUB_SSO_ALLOW_SIGNUP` | `false` | Allows new GitHub users to register when global registration is enabled. Existing GitHub users can still sign in when disabled. |
+| `GITHUB_CLIENT_ID`        | Unset   | Required when GitHub sign-in is enabled.                                                                                        |
+| `GITHUB_CLIENT_SECRET`    | Unset   | Required when GitHub sign-in is enabled. Keep it in deployment secrets.                                                         |
 
-Only verified GitHub email addresses are accepted, including private addresses retrieved through GitHub's email API. A matching email on an existing local, Google, or organization SSO account does not automatically link accounts; use the existing sign-in method to resolve that conflict. After setup, GitHub signup requires both `GITHUB_SSO_ALLOW_SIGNUP` and **Enable new user registrations**. Bootstrap the instance administrator before enabling signup on an empty instance.
+Only verified GitHub email addresses are accepted, including private addresses retrieved through GitHub's email API. A matching email on an existing local, Google, or organization SSO account does not automatically link accounts; use the existing sign-in method to resolve that conflict. GitHub signup requires both `GITHUB_SSO_ALLOW_SIGNUP=true` and **Enable new user registrations** in global instance settings, or its `ENABLE_REGISTRATIONS=true` environment override. Closing global registration blocks new GitHub accounts while existing users can still sign in. Bootstrap the instance administrator before enabling signup on an empty instance.
 
 Recovery onboarding supports the same initial local password setup as Google. If a password submission is rejected because the GitHub sign-in is more than five minutes old, the page explains the recent-sign-in requirement and reveals **Sign in with GitHub again**. That button stays hidden during normal onboarding and for unrelated errors. GitHub authorization returns you to the recovery screen to finish. The password is required for recovery-key downloads and encrypted configuration exports.
 

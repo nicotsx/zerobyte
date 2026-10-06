@@ -272,7 +272,12 @@ export function LoginPage({ error }: LoginPageProps = {}) {
 	}
 
 	return (
-		<AuthLayout title="Login to your account" description="Enter your credentials below to login to your account">
+		<AuthLayout
+			title="Login to your account"
+			description={
+				loginOptions.passwordLoginEnabled ? "Enter your credentials below to login to your account" : undefined
+			}
+		>
 			<div
 				className={cn("rounded-md border border-destructive/50 p-3 text-sm", {
 					hidden: !errorDescription,
@@ -338,6 +343,7 @@ export function LoginPage({ error }: LoginPageProps = {}) {
 			)}
 
 			<AlternativeSignInSection
+				passwordLoginEnabled={loginOptions.passwordLoginEnabled}
 				hasPasskeySignIn={loginOptions.hasPasskeySignIn}
 				socialProviders={loginOptions.socialProviders}
 				onPasskeySignIn={navigateAfterLogin}

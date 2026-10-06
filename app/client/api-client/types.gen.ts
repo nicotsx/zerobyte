@@ -5967,6 +5967,7 @@ export type GetRegistrationStatusResponses = {
      */
     200: {
         enabled: boolean;
+        forcedByEnvironment: boolean;
     };
 };
 
@@ -6000,6 +6001,7 @@ export type SetRegistrationStatusResponses = {
      */
     200: {
         enabled: boolean;
+        forcedByEnvironment: boolean;
     };
 };
 
@@ -6049,6 +6051,7 @@ export type GetPasswordLoginStatusResponses = {
      */
     200: {
         disabled: boolean;
+        forcedByEnvironment: boolean;
     };
 };
 
@@ -6082,6 +6085,7 @@ export type SetPasswordLoginStatusResponses = {
      */
     200: {
         disabled: boolean;
+        forcedByEnvironment: boolean;
     };
 };
 

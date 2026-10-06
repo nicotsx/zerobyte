@@ -1,3 +1,4 @@
+import { config } from "~/server/core/config";
 import { beforeEach, describe, expect, test } from "vitest";
 import { db, sqlite } from "~/server/db/db";
 import { account, apikey, member, organization, sessionsTable, ssoProvider, usersTable } from "~/server/db/schema";
@@ -98,6 +99,22 @@ describe("authService account and membership management", () => {
 
 		expect(deletedAccount).toBeUndefined();
 		expect(remainingSessions).toHaveLength(1);
+	});
+
+	test("only enabled social accounts count as a remaining sign-in method", async () => {
+		const userId = await createUser("linked@example.com");
+		const oidc = await createUsableSsoAccount(userId);
+		await createAccount({ userId, providerId: "google" });
+
+		const original = config.googleSso.enabled;
+		try {
+			config.googleSso.enabled = false;
+			expect(await authService.deleteUserAccount(userId, oidc)).toMatchObject({ lastAccount: true });
+			config.googleSso.enabled = true;
+			expect(await authService.deleteUserAccount(userId, oidc)).toEqual({ lastAccount: false, notFound: false });
+		} finally {
+			config.googleSso.enabled = original;
+		}
 	});
 
 	test("deleteUserAccount returns notFound when the account does not belong to the user", async () => {

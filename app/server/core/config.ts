@@ -24,6 +24,8 @@ const envSchema = z
 		PORTLESS_TAILSCALE_URL: z.string().optional(),
 		TRUST_PROXY: z.string().default("false"),
 		DISABLE_RATE_LIMITING: z.string().default("false"),
+		DISABLE_PASSWORD_LOGIN: z.enum(["true", "false"]).optional(),
+		ENABLE_REGISTRATIONS: z.enum(["true", "false"]).optional(),
 		APP_SECRET: z.preprocess((value) => (value === "" ? undefined : value), z.string().min(32).max(256).optional()),
 		APP_SECRET_FILE: z.string().optional(),
 		BASE_URL: z.string(),
@@ -167,6 +169,12 @@ const envSchema = z
 			appSecret: appSecret ?? "",
 			baseUrl,
 			isSecure: baseUrl.startsWith("https://"),
+			authPolicyOverrides: {
+				passwordLoginDisabled:
+					s.DISABLE_PASSWORD_LOGIN === undefined ? undefined : s.DISABLE_PASSWORD_LOGIN === "true",
+				registrationEnabled:
+					s.ENABLE_REGISTRATIONS === undefined ? undefined : s.ENABLE_REGISTRATIONS === "true",
+			},
 			googleSso: {
 				enabled: s.GOOGLE_SSO_ENABLED === "true" && s.ZEROBYTE_RUNTIME === "server",
 				allowSignup: s.GOOGLE_SSO_ALLOW_SIGNUP === "true",

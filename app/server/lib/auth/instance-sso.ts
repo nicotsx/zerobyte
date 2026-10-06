@@ -1,24 +1,11 @@
+import { enabledSocialProviders, getInstanceSsoConfig } from "./social-providers";
 import type { BetterAuthOptions } from "better-auth";
-import {
-	INSTANCE_SOCIAL_PROVIDERS,
-	isInstanceSocialProvider,
-	type InstanceSocialProvider,
-} from "~/lib/instance-social-providers";
+import { isInstanceSocialProvider, type InstanceSocialProvider } from "~/lib/instance-social-providers";
 import { config } from "~/server/core/config";
 import { db } from "~/server/db/db";
 import { systemService } from "~/server/modules/system/system.service";
 
 type ValidateUserInfo = NonNullable<NonNullable<BetterAuthOptions["user"]>["validateUserInfo"]>;
-
-export function getInstanceSsoConfig(provider: InstanceSocialProvider) {
-	return provider === "google" ? config.googleSso : config.githubSso;
-}
-
-export function enabledSocialProviders() {
-	if (config.runtime !== "server") return [];
-
-	return INSTANCE_SOCIAL_PROVIDERS.filter((provider) => getInstanceSsoConfig(provider).enabled);
-}
 
 export function instanceSocialProviders() {
 	const providers: NonNullable<BetterAuthOptions["socialProviders"]> = {};

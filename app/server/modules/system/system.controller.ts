@@ -129,9 +129,9 @@ export const systemController = new Hono()
 		return c.json<UpdateInfoDto>(updates, 200);
 	})
 	.get("/registration-status", getRegistrationStatusDto, async (c) => {
-		const enabled = await systemService.isRegistrationEnabled();
+		const status = await systemService.getRegistrationStatus();
 
-		return c.json<RegistrationStatusDto>({ enabled }, 200);
+		return c.json<RegistrationStatusDto>(status, 200);
 	})
 	.put(
 		"/registration-status",
@@ -143,7 +143,7 @@ export const systemController = new Hono()
 
 			await systemService.setRegistrationEnabled(body.enabled);
 
-			return c.json<RegistrationStatusDto>({ enabled: body.enabled }, 200);
+			return c.json<RegistrationStatusDto>(await systemService.getRegistrationStatus(), 200);
 		},
 	)
 	.post(
@@ -183,9 +183,9 @@ export const systemController = new Hono()
 		},
 	)
 	.get("/password-login-status", getPasswordLoginStatusDto, async (c) => {
-		const disabled = await systemService.isPasswordLoginDisabled();
+		const status = await systemService.getPasswordLoginStatus();
 
-		return c.json<PasswordLoginStatusDto>({ disabled }, 200);
+		return c.json<PasswordLoginStatusDto>(status, 200);
 	})
 	.put(
 		"/password-login-status",
@@ -197,7 +197,7 @@ export const systemController = new Hono()
 
 			await systemService.setPasswordLoginDisabled(body.disabled);
 
-			return c.json<PasswordLoginStatusDto>({ disabled: body.disabled }, 200);
+			return c.json<PasswordLoginStatusDto>(await systemService.getPasswordLoginStatus(), 200);
 		},
 	)
 	.post(

@@ -1489,7 +1489,7 @@ export const testNotificationDestinationMutation = (options?: Partial<Options<Te
 };
 
 /**
- * Set an initial local password for instance Google recovery onboarding
+ * Set an initial local password for instance social sign-in recovery onboarding
  */
 export const enrollRecoveryPasswordMutation = (options?: Partial<Options<EnrollRecoveryPasswordData>>): UseMutationOptions<EnrollRecoveryPasswordResponse, DefaultError, Options<EnrollRecoveryPasswordData>> => {
     const mutationOptions: UseMutationOptions<EnrollRecoveryPasswordResponse, DefaultError, Options<EnrollRecoveryPasswordData>> = {

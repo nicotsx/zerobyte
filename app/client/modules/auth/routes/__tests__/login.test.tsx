@@ -96,6 +96,24 @@ describe("LoginPage", () => {
 
 		expect(await screen.findByRole("button", { name: "Continue with Google" })).toBeTruthy();
 		expect(screen.getByRole("button", { name: "Continue with GitHub" })).toBeTruthy();
+		expect(screen.getByText(/Enter your credentials/)).toBeTruthy();
+		expect(screen.getByText("Alternative Sign-in")).toBeTruthy();
+	});
+
+	test("presents social providers as the primary sign-in options when password login is disabled", async () => {
+		mockSsoProvidersRequest();
+		mockGetLoginOptions.mockResolvedValue({
+			hasPasskeySignIn: false,
+			passwordLoginEnabled: false,
+			socialProviders: ["google", "github"],
+		});
+
+		render(<LoginPage />, { withSuspense: true });
+
+		expect(await screen.findByRole("button", { name: "Continue with Google" })).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Continue with GitHub" })).toBeTruthy();
+		expect(screen.queryByText(/Enter your credentials/)).toBeNull();
+		expect(screen.queryByText("Alternative Sign-in")).toBeNull();
 	});
 
 	test("shows Google sign-in when enabled for the instance", async () => {

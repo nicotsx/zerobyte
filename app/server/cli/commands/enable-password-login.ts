@@ -3,7 +3,7 @@ import { toMessage } from "~/server/utils/errors";
 import { systemService } from "~/server/modules/system/system.service";
 
 export const enablePasswordLoginCommand = new Command("enable-password-login")
-	.description("Re-enable password login for break-glass recovery")
+	.description("Re-enable password login for recovery when it is not managed by an environment variable")
 	.action(async () => {
 		console.info("\nZerobyte Password Login Recovery\n");
 

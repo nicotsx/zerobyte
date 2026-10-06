@@ -1,6 +1,7 @@
 import { useMutation, useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useState } from "react";
+import { Tooltip, TooltipContent, TooltipTrigger } from "~/client/components/ui/tooltip";
+import { useState, type ComponentProps } from "react";
 import { toast } from "sonner";
 import {
 	getPasswordLoginStatusOptions,
@@ -39,7 +40,7 @@ export function InstanceAuthenticationSettingsPage() {
 					{permissions.can("passwordLogin.manage") && <PasswordLoginSetting />}
 					<SettingRow
 						label="Single sign-on"
-						description="Identity providers are registered per organization, not for the whole instance."
+						description="Manage OIDC providers for this organization. Instance-wide Google and GitHub sign-in are configured on the server."
 					>
 						{permissions.can("sso.manage") && (
 							<Link to="/settings/organization/sso" className="text-sm underline underline-offset-4">
@@ -50,6 +51,32 @@ export function InstanceAuthenticationSettingsPage() {
 				</SettingRows>
 			</SettingsSection>
 		</SettingsPage>
+	);
+}
+
+type EnvironmentOverrideSwitchProps = ComponentProps<typeof Switch> & {
+	environmentOverride: string | null;
+};
+
+function EnvironmentOverrideSwitch({ environmentOverride, ...props }: EnvironmentOverrideSwitchProps) {
+	if (!environmentOverride) {
+		return <Switch {...props} />;
+	}
+
+	return (
+		<div className="relative inline-flex">
+			<Switch {...props} disabled />
+			<Tooltip>
+				<TooltipTrigger
+					aria-label={`Controlled by ${environmentOverride}`}
+					className="absolute inset-0 rounded-full cursor-help focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+				/>
+				<TooltipContent>
+					This setting is forced by {environmentOverride}. Change or remove the environment variable and
+					restart Zerobyte to use this switch.
+				</TooltipContent>
+			</Tooltip>
+		</div>
 	);
 }
 
@@ -70,10 +97,15 @@ function RegistrationSetting() {
 		<SettingRow
 			label="New user registrations"
 			htmlFor="enable-registrations"
-			description="When enabled, anyone who can reach this instance can sign up with a password."
+			description="Allow sign-up with passwords, Google, or GitHub when the corresponding method is enabled."
 		>
-			<Switch
+			<EnvironmentOverrideSwitch
 				id="enable-registrations"
+				environmentOverride={
+					registrationStatus.data.forcedByEnvironment
+						? `ENABLE_REGISTRATIONS=${registrationStatus.data.enabled}`
+						: null
+				}
 				checked={registrationStatus.data.enabled}
 				onCheckedChange={(checked) => updateRegistrationStatus.mutate({ body: { enabled: checked } })}
 				disabled={updateRegistrationStatus.isPending}
@@ -115,10 +147,15 @@ function PasswordLoginSetting() {
 			<SettingRow
 				label="Password login"
 				htmlFor="enable-password-login"
-				description="When disabled, the username and password form is hidden on the login page. Users can still sign in with SSO or passkeys."
+				description="When disabled, password sign-in and password sign-up are blocked. Users can still sign in with SSO or passkeys."
 			>
-				<Switch
+				<EnvironmentOverrideSwitch
 					id="enable-password-login"
+					environmentOverride={
+						passwordLoginStatus.data.forcedByEnvironment
+							? `DISABLE_PASSWORD_LOGIN=${passwordLoginStatus.data.disabled}`
+							: null
+					}
 					checked={!passwordLoginStatus.data.disabled}
 					onCheckedChange={handleCheckedChange}
 					disabled={updatePasswordLoginStatus.isPending}

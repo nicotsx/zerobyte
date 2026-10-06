@@ -13,7 +13,8 @@ import {
 } from "~/server/db/schema";
 import { createUser } from "~/test/helpers/user-org";
 import { http, HttpResponse, server as network } from "~/test/msw/server";
-import { assertInstanceSsoConfiguration, getInstanceSsoConfig, getRecoveryPasswordProviders } from "../instance-sso";
+import { getInstanceSsoConfig } from "../social-providers";
+import { assertInstanceSsoConfiguration, getRecoveryPasswordProviders } from "../instance-sso";
 import { decryptConfigTransferPayload } from "~/server/modules/system/config-transfer/envelope";
 import { parseConfigTransferPayload } from "~/server/modules/system/config-transfer/payload";
 import { cryptoUtils } from "~/server/utils/crypto";
@@ -46,6 +47,9 @@ describe.each(["google", "github"] as const)("%s instance sign-in", (provider) =
 	const social = context.socialProviders.find((entry) => entry.id === provider)!;
 
 	beforeEach(async () => {
+		config.authPolicyOverrides = { passwordLoginDisabled: undefined, registrationEnabled: undefined };
+		await systemService.setRegistrationEnabled(true);
+
 		config.googleSso.enabled = false;
 		config.githubSso.enabled = false;
 		providerConfig.enabled = true;
@@ -60,11 +64,11 @@ describe.each(["google", "github"] as const)("%s instance sign-in", (provider) =
 		await db.delete(usersTable);
 		await db.delete(verification);
 
-		await systemService.setRegistrationEnabled(true);
 		await createUser("instance-admin@example.com");
 	});
 
 	afterEach(() => {
+		config.authPolicyOverrides = { passwordLoginDisabled: undefined, registrationEnabled: undefined };
 		vi.restoreAllMocks();
 		network.resetHandlers();
 	});
@@ -296,6 +300,29 @@ describe.each(["google", "github"] as const)("%s instance sign-in", (provider) =
 		expect(session?.activeOrganizationId).toBe(membership?.organizationId);
 	});
 
+	test("social signup and recovery remain available when password login is disabled and registration is enabled", async () => {
+		const originalOverrides = config.authPolicyOverrides;
+		config.authPolicyOverrides = { passwordLoginDisabled: true, registrationEnabled: true };
+
+		try {
+			const signup = await signInWithSocial();
+			expect(signup.status).toBe(302);
+			expect(signup.headers.get("location")).toBe("/download-recovery-key");
+			const headers = browserHeaders(signup);
+			expect((await enrollPassword(headers)).status).toBe(200);
+
+			const recovery = await app.request("/api/v1/system/restic-password", {
+				method: "POST",
+				headers,
+				body: JSON.stringify({ password: "google-recovery-password" }),
+			});
+
+			expect(recovery.status).toBe(200);
+		} finally {
+			config.authPolicyOverrides = originalOverrides;
+		}
+	});
+
 	test("different social provider users get different organizations", async () => {
 		await signInWithSocial("alice@example.com");
 		await signInWithSocial("bob@example.com");
@@ -306,26 +333,67 @@ describe.each(["google", "github"] as const)("%s instance sign-in", (provider) =
 		expect(memberships.every((membership) => membership.role === "owner")).toBe(true);
 	});
 
-	test("returning social provider users can sign in with signup disabled and reuse their organization", async () => {
-		await signInWithSocial();
-		const originalMembership = await db.query.member.findFirst();
-		providerConfig.allowSignup = false;
+	test.each([true, false])(
+		"returning users can sign in with global registration disabled and provider signup=%s",
+		async (allowSignup) => {
+			await signInWithSocial();
+			const originalMembership = await db.query.member.findFirst();
+			providerConfig.allowSignup = allowSignup;
+			await systemService.setRegistrationEnabled(false);
+			config.authPolicyOverrides.registrationEnabled = false;
+
+			const response = await signInWithSocial();
+
+			expect(response.status).toBe(302);
+			expect(response.headers.get("location")).toBe("/volumes");
+			expect(await db.query.member.findMany()).toHaveLength(1);
+			expect(await db.query.organization.findMany()).toHaveLength(1);
+			expect((await db.query.member.findFirst())?.organizationId).toBe(originalMembership?.organizationId);
+		},
+	);
+
+	test.each([
+		{ saved: false, override: undefined, allowed: false },
+		{ saved: true, override: undefined, allowed: true },
+		{ saved: false, override: true, allowed: true },
+		{ saved: true, override: false, allowed: false },
+	])(
+		"global registration saved=$saved and env=$override permits social signup=$allowed",
+		async ({ saved, override, allowed }) => {
+			await systemService.setRegistrationEnabled(saved);
+			config.authPolicyOverrides.registrationEnabled = override;
+
+			const response = await signInWithSocial();
+
+			expect(response.status).toBe(302);
+			const redirect = new URL(response.headers.get("location")!, config.baseUrl);
+			expect(redirect.pathname).toBe(allowed ? "/download-recovery-key" : "/api/v1/auth/login-error");
+			expect(redirect.searchParams.get("error")).toBe(allowed ? null : "REGISTRATION_DISABLED");
+			expect(await db.query.usersTable.findMany()).toHaveLength(allowed ? 2 : 1);
+			expect(await db.query.account.findMany()).toHaveLength(allowed ? 1 : 0);
+			expect(await db.query.member.findMany()).toHaveLength(allowed ? 1 : 0);
+			expect(await db.query.organization.findMany()).toHaveLength(allowed ? 1 : 0);
+			expect(await db.query.sessionsTable.findMany()).toHaveLength(allowed ? 1 : 0);
+		},
+	);
+
+	test("first administrator can bootstrap through an enabled social provider with global registration disabled", async () => {
+		await db.delete(usersTable);
+		config.authPolicyOverrides.registrationEnabled = false;
 
 		const response = await signInWithSocial();
 
-		expect(response.status).toBe(302);
-		expect(response.headers.get("location")).toBe("/volumes");
-		expect(await db.query.member.findMany()).toHaveLength(1);
+		expect(response.headers.get("location")).toBe("/download-recovery-key");
+		expect(await db.query.usersTable.findMany()).toHaveLength(1);
+		expect(await db.query.usersTable.findFirst()).toMatchObject({ role: "admin" });
+		expect(await db.query.member.findFirst()).toMatchObject({ role: "owner" });
 		expect(await db.query.organization.findMany()).toHaveLength(1);
-		expect((await db.query.member.findFirst())?.organizationId).toBe(originalMembership?.organizationId);
-	});
 
-	test("global registration blocks new social accounts on an initialized instance", async () => {
-		await systemService.setRegistrationEnabled(false);
+		const blocked = await signInWithSocial("bob@example.com");
 
-		const response = await signInWithSocial();
-
-		expect(response.headers.get("location")).toContain("error=REGISTRATION_DISABLED");
+		expect(blocked.headers.get("location")).toContain("error=REGISTRATION_DISABLED");
+		expect(await db.query.usersTable.findMany()).toHaveLength(1);
+		expect(await db.query.organization.findMany()).toHaveLength(1);
 	});
 
 	test("recovery enrollment accepts normalized trusted origins", async () => {

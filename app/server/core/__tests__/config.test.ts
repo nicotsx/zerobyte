@@ -35,6 +35,28 @@ describe("parseConfig", () => {
 		vi.restoreAllMocks();
 	});
 
+	test("leaves instance auth settings under database control when env overrides are unset", () => {
+		const config = parseConfig(createEnv());
+
+		expect(config.authPolicyOverrides).toEqual({
+			passwordLoginDisabled: undefined,
+			registrationEnabled: undefined,
+		});
+	});
+
+	test.each(["true", "false"])("parses explicit %s overrides for both instance auth settings", (value) => {
+		const config = parseConfig(createEnv({ DISABLE_PASSWORD_LOGIN: value, ENABLE_REGISTRATIONS: value }));
+
+		expect(config.authPolicyOverrides).toEqual({
+			passwordLoginDisabled: value === "true",
+			registrationEnabled: value === "true",
+		});
+	});
+
+	test.each(["DISABLE_PASSWORD_LOGIN", "ENABLE_REGISTRATIONS"])("rejects invalid %s values", (name) => {
+		expectParseConfigToExit(createEnv({ [name]: "yes" }), name);
+	});
+
 	test("Google sign-in and signup are disabled by default, including when credentials are supplied", () => {
 		const config = parseConfig(createEnv({ GOOGLE_CLIENT_ID: "client-id", GOOGLE_CLIENT_SECRET: "client-secret" }));
 
@@ -172,6 +194,7 @@ describe("parseConfig", () => {
 			},
 			resticCommand: "restic",
 			isSecure: true,
+			authPolicyOverrides: { passwordLoginDisabled: undefined, registrationEnabled: undefined },
 			googleSso: { enabled: false, allowSignup: false, clientId: "", clientSecret: "" },
 			githubSso: { enabled: false, allowSignup: false, clientId: "", clientSecret: "" },
 			flags: {

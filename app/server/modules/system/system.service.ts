@@ -11,6 +11,7 @@ import { PASSWORD_LOGIN_DISABLED_KEY, REGISTRATION_ENABLED_KEY } from "~/server/
 import type { BackendType } from "@zerobyte/contracts/volumes";
 import type { RepositoryBackend } from "@zerobyte/core/restic";
 import { serverHasRuntimeFeature } from "~/server/lib/permission-service";
+import { ForbiddenError } from "http-errors-enhanced";
 
 const CACHE_TTL = 60 * 60;
 
@@ -127,6 +128,10 @@ const canRegisterPublicUser = async () => {
 };
 
 const isRegistrationEnabled = async () => {
+	if (config.authPolicyOverrides.registrationEnabled !== undefined) {
+		return config.authPolicyOverrides.registrationEnabled;
+	}
+
 	const result = await db.query.appMetadataTable.findFirst({
 		where: { key: REGISTRATION_ENABLED_KEY },
 	});
@@ -134,47 +139,61 @@ const isRegistrationEnabled = async () => {
 	return result?.value === "true";
 };
 
-const setRegistrationEnabled = async (enabled: boolean) => {
-	const now = Date.now();
-
-	await db
-		.insert(appMetadataTable)
-		.values({ key: REGISTRATION_ENABLED_KEY, value: JSON.stringify(enabled), createdAt: now, updatedAt: now })
-		.onConflictDoUpdate({ target: appMetadataTable.key, set: { value: JSON.stringify(enabled), updatedAt: now } });
-
-	logger.info(`Registration enabled set to: ${enabled}`);
-};
-
 const isPasswordLoginDisabled = () => Promise.resolve(readPasswordLoginDisabled());
 
-const setPasswordLoginDisabled = async (disabled: boolean) => {
+const saveAuthSetting = async (key: string, enabled: boolean) => {
 	const now = Date.now();
+	const value = String(enabled);
 
 	await db
 		.insert(appMetadataTable)
-		.values({
-			key: PASSWORD_LOGIN_DISABLED_KEY,
-			value: JSON.stringify(disabled),
-			createdAt: now,
-			updatedAt: now,
-		})
-		.onConflictDoUpdate({
-			target: appMetadataTable.key,
-			set: { value: JSON.stringify(disabled), updatedAt: now },
-		});
+		.values({ key, value, createdAt: now, updatedAt: now })
+		.onConflictDoUpdate({ target: appMetadataTable.key, set: { value, updatedAt: now } });
 
-	logger.info(`Password login disabled set to: ${disabled}`);
+	logger.info(`${key} set to: ${value}`);
+};
+
+const setRegistrationEnabled = async (enabled: boolean) => {
+	if (config.authPolicyOverrides.registrationEnabled !== undefined) {
+		throw new ForbiddenError(
+			"ENABLE_REGISTRATIONS is set. Change or remove it and restart Zerobyte to update this setting.",
+		);
+	}
+
+	await saveAuthSetting(REGISTRATION_ENABLED_KEY, enabled);
+};
+
+const setPasswordLoginDisabled = async (disabled: boolean) => {
+	if (config.authPolicyOverrides.passwordLoginDisabled !== undefined) {
+		throw new ForbiddenError(
+			"DISABLE_PASSWORD_LOGIN is set. Change or remove it and restart Zerobyte to update this setting.",
+		);
+	}
+
+	await saveAuthSetting(PASSWORD_LOGIN_DISABLED_KEY, disabled);
 };
 
 const isDevPanelEnabled = () => config.flags.enableDevPanel;
+
+const getRegistrationStatus = async () => ({
+	enabled: await isRegistrationEnabled(),
+	forcedByEnvironment: config.authPolicyOverrides.registrationEnabled !== undefined,
+});
+
+const getPasswordLoginStatus = async () => ({
+	disabled: await isPasswordLoginDisabled(),
+	forcedByEnvironment: config.authPolicyOverrides.passwordLoginDisabled !== undefined,
+});
 
 export const systemService = {
 	getSystemInfo,
 	getUpdates,
 	canRegisterPublicUser,
 	isRegistrationEnabled,
+	getRegistrationStatus,
 	setRegistrationEnabled,
 	isPasswordLoginDisabled,
+	getPasswordLoginStatus,
 	setPasswordLoginDisabled,
 	isDevPanelEnabled,
 };

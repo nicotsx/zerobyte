@@ -161,6 +161,7 @@ export const importConfigDto = describeRoute({
 
 const registrationStatusResponse = z.object({
 	enabled: z.boolean(),
+	forcedByEnvironment: z.boolean(),
 });
 
 export type RegistrationStatusDto = z.infer<typeof registrationStatusResponse>;
@@ -203,6 +204,7 @@ export const setRegistrationStatusDto = describeRoute({
 
 const passwordLoginStatusResponse = z.object({
 	disabled: z.boolean(),
+	forcedByEnvironment: z.boolean(),
 });
 
 export type PasswordLoginStatusDto = z.infer<typeof passwordLoginStatusResponse>;

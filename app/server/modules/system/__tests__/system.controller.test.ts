@@ -188,7 +188,7 @@ describe("system security", () => {
 				body: JSON.stringify({ disabled: false }),
 			});
 			expect(res.status).toBe(200);
-			expect(await res.json()).toEqual({ disabled: false });
+			expect(await res.json()).toEqual({ disabled: false, forcedByEnvironment: false });
 		});
 	});
 

@@ -1,5 +1,5 @@
 import { isInstanceSocialProvider } from "~/lib/instance-social-providers";
-import { getInstanceSsoConfig } from "~/server/lib/auth/instance-sso";
+import { getInstanceSsoConfig } from "~/server/lib/auth/social-providers";
 import { db } from "~/server/db/db";
 
 const RESERVED_SSO_PROVIDER_IDS = new Set(["credential"]);

@@ -583,7 +583,7 @@ export const updateNotificationDestination = <ThrowOnError extends boolean = fal
 export const testNotificationDestination = <ThrowOnError extends boolean = false>(options: Options<TestNotificationDestinationData, ThrowOnError>): RequestResult<TestNotificationDestinationResponses, TestNotificationDestinationErrors, ThrowOnError> => (options.client ?? client).post<TestNotificationDestinationResponses, TestNotificationDestinationErrors, ThrowOnError>({ url: '/api/v1/notifications/destinations/{id}/test', ...options });
 
 /**
- * Set an initial local password for instance Google recovery onboarding
+ * Set an initial local password for instance social sign-in recovery onboarding
  */
 export const enrollRecoveryPassword = <ThrowOnError extends boolean = false>(options: Options<EnrollRecoveryPasswordData, ThrowOnError>): RequestResult<EnrollRecoveryPasswordResponses, unknown, ThrowOnError> => (options.client ?? client).post<EnrollRecoveryPasswordResponses, unknown, ThrowOnError>({
     url: '/api/v1/system/recovery-password',
