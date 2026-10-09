@@ -1,5 +1,8 @@
 import * as fs from "node:fs/promises";
+import fsRuntime from "node:fs/promises";
+import * as os from "node:os";
 import { tmpdir } from "node:os";
+import * as nodeRuntime from "@zerobyte/core/node";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { eq } from "drizzle-orm";
@@ -15,6 +18,9 @@ import {
 import { createTestSession, createTestSessionWithRegularMember } from "~/test/helpers/auth";
 import { cryptoUtils } from "~/server/utils/crypto";
 import { withContext } from "~/server/core/request-context";
+import { repositoriesService } from "~/server/modules/repositories/repositories.service";
+import { repoMutex } from "~/server/core/repository-mutex";
+import { getVolumePath } from "~/server/modules/volumes/helpers";
 import { volumeService } from "~/server/modules/volumes/volume.service";
 import { withVolumeOperation } from "~/server/modules/volumes/volume-activity";
 import {
@@ -28,6 +34,8 @@ import { seedConfig } from "./config-transfer-fixture-test-helpers";
 import { loadConfigState } from "./config-transfer-state-test-helpers";
 
 vi.mock("node:fs/promises", async (original) => ({ ...(await original<typeof fs>()) }));
+vi.mock("node:os", async (original) => ({ ...(await original<typeof os>()) }));
+vi.mock("@zerobyte/core/node", async (original) => ({ ...(await original<typeof nodeRuntime>()) }));
 
 beforeEach(() => {
 	config.webhookAllowedOrigins = ["https://example.com", "https://hooks.slack.example.test"];
@@ -56,8 +64,14 @@ const seedTarget = async () => {
 	return { ...session, ...seeded };
 };
 
-const replace = async (headers: Record<string, string>, encryptedConfig?: string) =>
-	requestConfigImport(headers, encryptedConfig ?? (await loadEncryptedConfig()), fixturePassphrase, true);
+const replace = async (target: { headers: Record<string, string>; organizationId: string }, encryptedConfig?: string) =>
+	requestConfigImport(
+		target.headers,
+		encryptedConfig ?? (await loadEncryptedConfig()),
+		fixturePassphrase,
+		true,
+		target.organizationId,
+	);
 
 const seedTask = (organizationId: string, status: string) => {
 	const id = crypto.randomUUID();
@@ -87,7 +101,7 @@ test("replacement requires explicit opt-in and preserves other organizations and
 	const foreignHistoryId = seedTask(foreign.organizationId, "running");
 
 	expect((await requestConfigImport(target.headers, await loadEncryptedConfig())).status).toBe(409);
-	expect((await replace(target.headers)).status).toBe(200);
+	expect((await replace(target)).status).toBe(200);
 
 	const state = await loadConfigState(target.organizationId);
 	expect(state.repositories.map((repository) => repository.name)).toEqual([
@@ -108,7 +122,7 @@ test("replacement requires explicit opt-in and preserves other organizations and
 	const payload = await loadPayload();
 	expect(org?.metadata?.resticPassword).toBe(`encv1:test:${payload.resticPassword}`);
 	expect(org?.recoveryKeyExportedAt).toBeInstanceOf(Date);
-	expect((await replace(target.headers)).status).toBe(200);
+	expect((await replace(target)).status).toBe(200);
 	expect(await loadConfigState(target.organizationId)).toEqual(state);
 });
 
@@ -125,6 +139,7 @@ test.each(["passphrase", "payload"])(
 			encrypted,
 			invalid === "passphrase" ? "wrong-passphrase" : fixturePassphrase,
 			true,
+			target.organizationId,
 		);
 
 		expect(response.status).toBe(400);
@@ -137,8 +152,8 @@ test("replacement requires an authenticated organization administrator", async (
 	const target = await createTestSessionWithRegularMember();
 	const encryptedConfig = await loadEncryptedConfig();
 
-	expect((await replace({}, encryptedConfig)).status).toBe(401);
-	expect((await replace(target.headers, encryptedConfig)).status).toBe(403);
+	expect((await replace({ headers: {}, organizationId: target.organizationId }, encryptedConfig)).status).toBe(401);
+	expect((await replace(target, encryptedConfig)).status).toBe(403);
 });
 
 test.each(["queued", "running", "cancelling"])(
@@ -148,7 +163,7 @@ test.each(["queued", "running", "cancelling"])(
 		const state = await loadConfigState(target.organizationId);
 		seedTask(target.organizationId, status);
 
-		expect((await replace(target.headers)).status).toBe(409);
+		expect((await replace(target)).status).toBe(409);
 		expect(await loadConfigState(target.organizationId)).toEqual(state);
 	},
 );
@@ -178,7 +193,7 @@ test.each(["lock", "waiter"])("replacement rejects live repository %s", async (k
 			.values({ ...row, requestedAt: now })
 			.run();
 
-	expect((await replace(target.headers)).status).toBe(409);
+	expect((await replace(target)).status).toBe(409);
 });
 
 test("replacement requires volumes to be unmounted", async () => {
@@ -188,7 +203,7 @@ test("replacement requires volumes to be unmounted", async () => {
 		.set({ status: "mounted" })
 		.where(eq(volumesTable.organizationId, target.organizationId));
 
-	const response = await replace(target.headers);
+	const response = await replace(target);
 
 	expect(response.status).toBe(409);
 	expect((await response.json()).message).toContain("Unmount all network volumes");
@@ -198,10 +213,10 @@ test("replacement rejects a volume operation on an unmounted volume and allows i
 	const target = await seedTarget();
 
 	await withVolumeOperation(target.organizationId, async () => {
-		expect((await replace(target.headers)).status).toBe(409);
+		expect((await replace(target)).status).toBe(409);
 	});
 
-	expect((await replace(target.headers)).status).toBe(200);
+	expect((await replace(target)).status).toBe(200);
 });
 
 test("replacement rechecks active work after decrypting and preparing the payload", async () => {
@@ -212,7 +227,7 @@ test("replacement rechecks active work after decrypting and preparing the payloa
 		return `encv1:test:${value}`;
 	});
 
-	expect((await replace(target.headers)).status).toBe(409);
+	expect((await replace(target)).status).toBe(409);
 	expect(await loadConfigState(target.organizationId)).toEqual(state);
 });
 
@@ -226,7 +241,7 @@ test("replacement rolls back deletions, history and recovery key if inserting fa
 	);
 
 	try {
-		expect((await replace(target.headers)).status).toBe(500);
+		expect((await replace(target)).status).toBe(500);
 		expect(await loadConfigState(target.organizationId)).toEqual(state);
 		expect(await db.query.organization.findFirst({ where: { id: target.organizationId } })).toEqual(org);
 		expect(await db.query.tasksTable.findFirst({ where: { id: historyId } })).toBeDefined();
@@ -248,7 +263,7 @@ test("idle directory sources can be replaced while keeping their physical files"
 		.where(eq(volumesTable.organizationId, target.organizationId));
 
 	try {
-		expect((await replace(target.headers)).status).toBe(200);
+		expect((await replace(target)).status).toBe(200);
 		expect(await fs.readFile(backupFile, "utf8")).toBe("physical backup data");
 	} finally {
 		await fs.rm(root, { recursive: true, force: true });
@@ -272,11 +287,248 @@ test("a real volume health check blocks replacement until the backend operation 
 	);
 
 	try {
-		expect((await replace(target.headers)).status).toBe(409);
+		expect((await replace(target)).status).toBe(409);
 	} finally {
 		access.resolve();
 		await healthCheck;
 	}
 
-	expect((await replace(target.headers)).status).toBe(200);
+	expect((await replace(target)).status).toBe(200);
+});
+
+test.each(["init", "key-add", "existing"] as const)(
+	"repository creation blocks replacement throughout %s and allows it after completion",
+	async (operation) => {
+		const target = await seedTarget();
+		const entered = Promise.withResolvers<void>();
+		const finish = Promise.withResolvers<void>();
+		const result = { exitCode: 0, stdout: "", stderr: "", summary: "", error: "", timedOut: false };
+
+		vi.spyOn(nodeRuntime, "safeExec").mockImplementation(async ({ args }) => {
+			if ((operation === "init" && args?.[0] === "init") || (operation === "key-add" && args?.[0] === "key")) {
+				entered.resolve();
+				await finish.promise;
+			}
+			return result;
+		});
+		vi.spyOn(nodeRuntime, "safeSpawn").mockImplementation(async ({ onStdout }: nodeRuntime.SafeSpawnParams) => {
+			entered.resolve();
+			await finish.promise;
+			onStdout?.("[]");
+			return result;
+		});
+
+		const creating = withContext({ organizationId: target.organizationId }, () =>
+			repositoriesService.createRepository("New repository", {
+				backend: "local",
+				path: "/tmp/config-replace-repository",
+				isExistingRepository: operation === "existing",
+			}),
+		);
+		await entered.promise;
+		const state = await loadConfigState(target.organizationId);
+		const org = await db.query.organization.findFirst({ where: { id: target.organizationId } });
+
+		try {
+			expect((await replace(target)).status).toBe(409);
+			expect(await loadConfigState(target.organizationId)).toEqual(state);
+			expect(await db.query.organization.findFirst({ where: { id: target.organizationId } })).toEqual(org);
+		} finally {
+			finish.resolve();
+			await creating;
+		}
+
+		expect((await replace(target)).status).toBe(200);
+	},
+);
+
+test.each(["success", "failure", "abort"] as const)(
+	"dev commands block replacement and release their lease after %s and temporary key cleanup",
+	async (outcome) => {
+		const target = await seedTarget();
+		const repository = await db.query.repositoriesTable.findFirst({
+			where: { organizationId: target.organizationId },
+		});
+		if (!repository) throw new Error("Missing repository");
+
+		const entered = Promise.withResolvers<void>();
+		const finish = Promise.withResolvers<void>();
+		const cleaning = Promise.withResolvers<void>();
+		const cleaned = Promise.withResolvers<void>();
+		const controller = new AbortController();
+		const originalRm = fsRuntime.rm;
+		vi.spyOn(fsRuntime, "rm").mockImplementation(async (...args) => {
+			if (String(args[0]).includes("zerobyte-restic-")) {
+				cleaning.resolve();
+				await cleaned.promise;
+			}
+			return originalRm(...args);
+		});
+		vi.spyOn(nodeRuntime, "safeSpawn").mockImplementation(async ({ signal }) => {
+			entered.resolve();
+			await finish.promise;
+			if (outcome === "abort") {
+				expect(signal).toBe(controller.signal);
+				signal?.throwIfAborted();
+			}
+			if (outcome === "failure") throw new Error("spawn failed");
+			return { exitCode: 0, summary: "", error: "", stderr: "" };
+		});
+
+		const command = withContext({ organizationId: target.organizationId }, () =>
+			repositoriesService.execResticCommand(
+				repository.shortId,
+				"check",
+				[],
+				() => {},
+				() => {},
+				controller.signal,
+			),
+		).then(
+			() => ({ error: null }),
+			(error: unknown) => ({ error }),
+		);
+		await entered.promise;
+		const state = await loadConfigState(target.organizationId);
+		const org = await db.query.organization.findFirst({ where: { id: target.organizationId } });
+
+		try {
+			expect((await replace(target)).status).toBe(409);
+			expect(await loadConfigState(target.organizationId)).toEqual(state);
+			expect(await db.query.organization.findFirst({ where: { id: target.organizationId } })).toEqual(org);
+			if (outcome === "abort") controller.abort();
+			finish.resolve();
+			await cleaning.promise;
+			expect((await replace(target)).status).toBe(409);
+		} finally {
+			finish.resolve();
+			cleaned.resolve();
+			await command;
+		}
+
+		expect((await command).error === null).toBe(outcome === "success");
+		expect((await replace(target)).status).toBe(200);
+	},
+);
+
+test("failed unmount preserves configuration and recovery key until unmount succeeds", async () => {
+	const target = await seedTarget();
+	await db
+		.update(volumesTable)
+		.set({
+			type: "nfs",
+			config: { backend: "nfs", server: "nas", exportPath: "/data", version: "4", port: 2049, readOnly: false },
+			status: "mounted",
+		})
+		.where(eq(volumesTable.organizationId, target.organizationId));
+	const volume = await db.query.volumesTable.findFirst({ where: { organizationId: target.organizationId } });
+	if (!volume) throw new Error("Missing volume");
+
+	const mountPath = getVolumePath(volume);
+	const originalReadFile = fs.readFile;
+	vi.spyOn(os, "platform").mockReturnValue("linux");
+	vi.spyOn(fs, "readFile").mockImplementation((...args) =>
+		args[0] === "/proc/self/mountinfo"
+			? Promise.resolve(`36 25 0:32 / ${mountPath} rw - nfs nas:/data rw`)
+			: originalReadFile(...args),
+	);
+	vi.spyOn(fs, "rmdir").mockResolvedValue();
+	const unmount = vi.spyOn(nodeRuntime, "safeExec").mockResolvedValue({
+		exitCode: 1,
+		stdout: "",
+		stderr: "device busy",
+		timedOut: false,
+	});
+
+	await expect(
+		withContext({ organizationId: target.organizationId }, () => volumeService.unmountVolume(volume.shortId)),
+	).resolves.toMatchObject({ status: "error" });
+	const state = await loadConfigState(target.organizationId);
+	const org = await db.query.organization.findFirst({ where: { id: target.organizationId } });
+	const response = await replace(target);
+
+	expect(response.status).toBe(409);
+	expect((await response.json()).message).toContain("Retry unmounting");
+	expect(await loadConfigState(target.organizationId)).toEqual(state);
+	expect(await db.query.organization.findFirst({ where: { id: target.organizationId } })).toEqual(org);
+
+	unmount.mockResolvedValue({ exitCode: 0, stdout: "", stderr: "", timedOut: false });
+	await expect(
+		withContext({ organizationId: target.organizationId }, () => volumeService.unmountVolume(volume.shortId)),
+	).resolves.toMatchObject({ status: "unmounted" });
+	expect((await replace(target)).status).toBe(200);
+});
+
+test.each(["missing", "mismatched"] as const)(
+	"replacement rejects a %s confirmed organization before decoding",
+	async (identity) => {
+		const target = await seedTarget();
+		const foreign = await seedTarget();
+		const targetState = await loadConfigState(target.organizationId);
+		const foreignState = await loadConfigState(foreign.organizationId);
+		const organizations = await db.query.organization.findMany();
+
+		const response = await requestConfigImport(
+			target.headers,
+			"invalid encrypted file",
+			fixturePassphrase,
+			true,
+			identity === "missing" ? undefined : foreign.organizationId,
+		);
+
+		expect(response.status).toBe(409);
+		expect((await response.json()).message).toContain("confirm the target organization");
+		expect(await loadConfigState(target.organizationId)).toEqual(targetState);
+		expect(await loadConfigState(foreign.organizationId)).toEqual(foreignState);
+		expect(await db.query.organization.findMany()).toEqual(organizations);
+	},
+);
+
+test("repository creation cannot initialize an orphan after replacement wins before lease acquisition", async () => {
+	const target = await seedTarget();
+	const originalLocks = await db.query.repositoryLocksTable.findMany();
+	const acquireExclusive = repoMutex.acquireExclusive.bind(repoMutex);
+	// Delay only the acquisition boundary to make the competing replacement deterministic.
+	vi.spyOn(repoMutex, "acquireExclusive").mockImplementationOnce(async (...args) => {
+		expect((await replace(target)).status).toBe(200);
+		return acquireExclusive(...args);
+	});
+	const execute = vi.spyOn(nodeRuntime, "safeExec");
+	const spawn = vi.spyOn(nodeRuntime, "safeSpawn");
+
+	await expect(
+		withContext({ organizationId: target.organizationId }, () =>
+			repositoriesService.createRepository("Orphan repository", { backend: "local", path: "/tmp/orphan" }),
+		),
+	).rejects.toThrow("removed before initialization");
+
+	expect(execute).not.toHaveBeenCalled();
+	expect(spawn).not.toHaveBeenCalled();
+	expect(await db.query.repositoryLocksTable.findMany()).toEqual(originalLocks);
+	expect((await replace(target)).status).toBe(200);
+});
+
+test("failed repository initialization releases its lease after deleting the failed configuration", async () => {
+	const target = await seedTarget();
+	const originalLocks = await db.query.repositoryLocksTable.findMany();
+	vi.spyOn(nodeRuntime, "safeExec").mockResolvedValue({
+		exitCode: 1,
+		stdout: "",
+		stderr: "init failed",
+		timedOut: false,
+	});
+
+	await expect(
+		withContext({ organizationId: target.organizationId }, () =>
+			repositoriesService.createRepository("Failed repository", { backend: "local", path: "/tmp/failed" }),
+		),
+	).rejects.toThrow("init failed");
+
+	expect(
+		await db.query.repositoriesTable.findFirst({
+			where: { name: "Failed repository", organizationId: target.organizationId },
+		}),
+	).toBeUndefined();
+	expect(await db.query.repositoryLocksTable.findMany()).toEqual(originalLocks);
+	expect((await replace(target)).status).toBe(200);
 });

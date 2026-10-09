@@ -99,8 +99,10 @@ const assertReplacementIdle = (tx: Transaction, organizationId: string) => {
 	if (activeTask || activeLock || activeWaiter || hasActiveVolumeOperations(organizationId)) {
 		throw new ConflictError("Stop active tasks and repository or volume operations before replacing configuration");
 	}
-	if (volumes.some((volume) => volume.status === "mounted" && volume.type !== "directory")) {
-		throw new ConflictError("Unmount all network volumes before replacing configuration");
+	if (volumes.some((volume) => volume.status !== "unmounted" && volume.type !== "directory")) {
+		throw new ConflictError(
+			"Unmount all network volumes before replacing configuration. Retry unmounting volumes with errors until they are unmounted.",
+		);
 	}
 };
 

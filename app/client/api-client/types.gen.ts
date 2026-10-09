@@ -6107,6 +6107,10 @@ export type ImportConfigData = {
         replaceExisting?: boolean;
         encryptedConfig: string;
         exportPassphrase: string;
+        /**
+         * Organization identity confirmed for replacement; required when replaceExisting is true
+         */
+        expectedOrganizationId?: string;
     };
     path?: never;
     query?: never;

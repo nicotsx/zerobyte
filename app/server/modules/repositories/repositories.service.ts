@@ -195,39 +195,51 @@ const createRepository = async (
 		throw new InternalServerError("Failed to create repository");
 	}
 
-	const resticOps = repositoryRestic(created);
-	let error: unknown = null;
+	const releaseLock = await repoMutex.acquireExclusive(id, "createRepository");
 
 	try {
-		if (location.isExistingRepository) {
-			await runEffectPromise(resticOps.snapshots());
-		} else {
-			const initResult = await runEffectPromise(resticOps.init());
-			error = initResult.error;
-		}
-	} catch (caught) {
-		// Rejections (e.g. the machine refusing the path or going offline) must not leave a half-created repository.
-		error = caught;
-	}
+		const existing = await db.query.repositoriesTable.findFirst({ where: { id, organizationId } });
 
-	if (!error) {
+		if (!existing) {
+			throw new NotFoundError("Repository was removed before initialization. Retry creating the repository.");
+		}
+
+		const resticOps = repositoryRestic(created);
+		let error: unknown = null;
+
+		try {
+			if (location.isExistingRepository) {
+				await runEffectPromise(resticOps.snapshots());
+			} else {
+				const initResult = await runEffectPromise(resticOps.init());
+				error = initResult.error;
+			}
+		} catch (caught) {
+			// Rejections (e.g. the machine refusing the path or going offline) must not leave a half-created repository.
+			error = caught;
+		}
+
+		if (!error) {
+			await db
+				.update(repositoriesTable)
+				.set({ status: "healthy", lastChecked: Date.now(), lastError: null })
+				.where(and(eq(repositoriesTable.id, id), eq(repositoriesTable.organizationId, organizationId)));
+
+			return {
+				repository: await presentRepository(created),
+				status: 201,
+			};
+		}
+
+		const errorMessage = toMessage(error);
 		await db
-			.update(repositoriesTable)
-			.set({ status: "healthy", lastChecked: Date.now(), lastError: null })
+			.delete(repositoriesTable)
 			.where(and(eq(repositoriesTable.id, id), eq(repositoriesTable.organizationId, organizationId)));
 
-		return {
-			repository: await presentRepository(created),
-			status: 201,
-		};
+		throw new InternalServerError(`Failed to initialize repository: ${errorMessage}`);
+	} finally {
+		releaseLock();
 	}
-
-	const errorMessage = toMessage(error);
-	await db
-		.delete(repositoriesTable)
-		.where(and(eq(repositoriesTable.id, id), eq(repositoriesTable.organizationId, organizationId)));
-
-	throw new InternalServerError(`Failed to initialize repository: ${errorMessage}`);
 };
 
 const getRepository = async (shortId: ShortId) => {
@@ -703,27 +715,41 @@ const execResticCommand = async (
 		throw new BadRequestError("Restic commands are not available for repositories stored on another machine.");
 	}
 
-	const repoUrl = buildRepoUrl(repository.config);
-	const env = await buildEnv(repository.config, organizationId, resticDeps);
-
-	const resticArgs: string[] = ["--repo", repoUrl, command];
-	if (args && args.length > 0) {
-		resticArgs.push(...args);
-	}
-	addCommonArgs(resticArgs, env, repository.config);
+	const releaseLock = await repoMutex.acquireExclusive(repository.id, "execResticCommand", signal);
 
 	try {
-		const result = await safeSpawn({
-			command: "restic",
-			args: resticArgs,
-			env,
-			signal,
-			onStdout,
-			onStderr,
+		const existing = await db.query.repositoriesTable.findFirst({
+			where: { id: repository.id, organizationId },
 		});
-		return { exitCode: result.exitCode };
+
+		if (!existing) {
+			throw new NotFoundError("Repository not found");
+		}
+
+		const repoUrl = buildRepoUrl(existing.config);
+		const env = await buildEnv(existing.config, organizationId, resticDeps);
+
+		try {
+			const resticArgs: string[] = ["--repo", repoUrl, command];
+			if (args && args.length > 0) {
+				resticArgs.push(...args);
+			}
+			addCommonArgs(resticArgs, env, existing.config);
+
+			const result = await safeSpawn({
+				command: "restic",
+				args: resticArgs,
+				env,
+				signal,
+				onStdout,
+				onStderr,
+			});
+			return { exitCode: result.exitCode };
+		} finally {
+			await cleanupTemporaryKeys(env, resticDeps);
+		}
 	} finally {
-		await cleanupTemporaryKeys(env, resticDeps);
+		releaseLock();
 	}
 };
 

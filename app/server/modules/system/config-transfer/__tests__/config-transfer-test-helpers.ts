@@ -25,11 +25,12 @@ export const requestConfigImport = (
 	encryptedConfig: string,
 	exportPassphrase = fixturePassphrase,
 	replaceExisting = false,
+	expectedOrganizationId?: string,
 ) => {
 	return app.request("/api/v1/system/config-import", {
 		method: "POST",
 		headers: { ...headers, "Content-Type": "application/json" },
-		body: JSON.stringify({ encryptedConfig, exportPassphrase, replaceExisting }),
+		body: JSON.stringify({ encryptedConfig, exportPassphrase, replaceExisting, expectedOrganizationId }),
 	});
 };
 

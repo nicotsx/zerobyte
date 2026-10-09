@@ -1,4 +1,4 @@
-import { BadRequestError } from "http-errors-enhanced";
+import { BadRequestError, ConflictError } from "http-errors-enhanced";
 import { decryptConfigTransferPayload } from "./envelope";
 import {
 	InvalidConfigTransferEnvelopeError,
@@ -50,7 +50,14 @@ export const importConfig = async (
 	encryptedConfig: string,
 	exportPassphrase: string,
 	replaceExisting = false,
+	expectedOrganizationId?: string,
 ) => {
+	if (replaceExisting && expectedOrganizationId !== organizationId) {
+		throw new ConflictError(
+			"Organization changed or was not confirmed. Reopen configuration import and confirm the target organization.",
+		);
+	}
+
 	assertImportAllowed(organizationId, userId, replaceExisting);
 	const payload = await decodeEncryptedPayload(encryptedConfig, exportPassphrase);
 	const { prepared, warnings } = await prepareImport(payload);

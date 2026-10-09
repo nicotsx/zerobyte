@@ -55,11 +55,9 @@ export const init = (config: RepositoryConfig, options: InitOptions, deps: Resti
 
 			logger.info(`Restic repository initialized: ${repoUrl}`);
 
-			const key = addDefaultKey(config, options, deps).catch(() => {
+			await addDefaultKey(config, options, deps).catch(() => {
 				logger.warn("Repository initialized but failed to add the hostname key");
 			});
-			// Keep cancellable jobs registered until the key process exits.
-			if (options.signal) await key;
 
 			return { success: true, error: null };
 		},

@@ -196,6 +196,7 @@ export const systemController = new Hono()
 			body.encryptedConfig,
 			body.exportPassphrase,
 			body.replaceExisting,
+			body.expectedOrganizationId,
 		);
 
 		return c.json<ImportConfigResponseDto>(
