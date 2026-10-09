@@ -343,7 +343,7 @@ test.each(["init", "key-add", "existing"] as const)(
 );
 
 test.each(["success", "failure", "abort"] as const)(
-	"dev commands block replacement and release their lease after %s and temporary key cleanup",
+	"repository deletion waits for dev command %s and key cleanup while replacement remains blocked",
 	async (outcome) => {
 		const target = await seedTarget();
 		const repository = await db.query.repositoriesTable.findFirst({
@@ -391,8 +391,16 @@ test.each(["success", "failure", "abort"] as const)(
 		await entered.promise;
 		const state = await loadConfigState(target.organizationId);
 		const org = await db.query.organization.findFirst({ where: { id: target.organizationId } });
+		const deletion = withContext({ organizationId: target.organizationId }, () =>
+			repositoriesService.deleteRepository(repository.shortId),
+		);
 
 		try {
+			await vi.waitFor(async () => {
+				expect(
+					await db.query.repositoryLockWaitersTable.findFirst({ where: { repositoryId: repository.id } }),
+				).toBeDefined();
+			});
 			expect((await replace(target)).status).toBe(409);
 			expect(await loadConfigState(target.organizationId)).toEqual(state);
 			expect(await db.query.organization.findFirst({ where: { id: target.organizationId } })).toEqual(org);
@@ -400,16 +408,74 @@ test.each(["success", "failure", "abort"] as const)(
 			finish.resolve();
 			await cleaning.promise;
 			expect((await replace(target)).status).toBe(409);
+			expect(await db.query.repositoriesTable.findFirst({ where: { id: repository.id } })).toBeDefined();
 		} finally {
 			finish.resolve();
 			cleaned.resolve();
 			await command;
+			await deletion;
 		}
 
 		expect((await command).error === null).toBe(outcome === "success");
+		expect(await db.query.repositoriesTable.findFirst({ where: { id: repository.id } })).toBeUndefined();
+		expect(
+			await db.query.repositoryLocksTable.findFirst({ where: { repositoryId: repository.id } }),
+		).toBeUndefined();
+		expect(
+			await db.query.repositoryLockWaitersTable.findFirst({ where: { repositoryId: repository.id } }),
+		).toBeUndefined();
 		expect((await replace(target)).status).toBe(200);
 	},
 );
+
+test("failed repository deletion preserves the configuration and releases its lease", async () => {
+	const target = await seedTarget();
+	const repository = await db.query.repositoriesTable.findFirst({ where: { organizationId: target.organizationId } });
+	if (!repository) throw new Error("Missing repository");
+
+	const state = await loadConfigState(target.organizationId);
+	sqlite.run(
+		"CREATE TEMP TRIGGER reject_repository_deletion BEFORE DELETE ON repositories_table BEGIN SELECT RAISE(ABORT, 'test deletion failure'); END",
+	);
+
+	try {
+		await expect(
+			withContext({ organizationId: target.organizationId }, () =>
+				repositoriesService.deleteRepository(repository.shortId),
+			),
+		).rejects.toMatchObject({ cause: { message: "test deletion failure" } });
+	} finally {
+		sqlite.run("DROP TRIGGER reject_repository_deletion");
+	}
+
+	expect(await loadConfigState(target.organizationId)).toEqual(state);
+	expect(await db.query.repositoryLocksTable.findFirst({ where: { repositoryId: repository.id } })).toBeUndefined();
+	expect((await replace(target)).status).toBe(200);
+});
+
+test("repository deletion rechecks identity if replacement wins before lease acquisition", async () => {
+	const target = await seedTarget();
+	const repository = await db.query.repositoriesTable.findFirst({ where: { organizationId: target.organizationId } });
+	if (!repository) throw new Error("Missing repository");
+
+	const acquireExclusive = repoMutex.acquireExclusive.bind(repoMutex);
+	vi.spyOn(repoMutex, "acquireExclusive").mockImplementationOnce(async (...args) => {
+		expect((await replace(target)).status).toBe(200);
+		return acquireExclusive(...args);
+	});
+
+	await expect(
+		withContext({ organizationId: target.organizationId }, () =>
+			repositoriesService.deleteRepository(repository.shortId),
+		),
+	).rejects.toThrow("Repository not found");
+
+	expect(
+		await db.query.repositoriesTable.findMany({ where: { organizationId: target.organizationId } }),
+	).toHaveLength(2);
+	expect(await db.query.repositoryLocksTable.findFirst({ where: { repositoryId: repository.id } })).toBeUndefined();
+	expect((await replace(target)).status).toBe(200);
+});
 
 test("failed unmount preserves configuration and recovery key until unmount succeeds", async () => {
 	const target = await seedTarget();

@@ -263,18 +263,31 @@ const getRepositoryStats = async (shortId: ShortId) => {
 const deleteRepository = async (shortId: ShortId) => {
 	const repository = await requireRepository(shortId);
 
-	// TODO: Add cleanup logic for the actual restic repository files
+	const releaseLock = await repoMutex.acquireExclusive(repository.id, "deleteRepository");
 
-	await db
-		.delete(repositoriesTable)
-		.where(
-			and(
-				eq(repositoriesTable.id, repository.id),
-				eq(repositoriesTable.organizationId, repository.organizationId),
-			),
-		);
+	try {
+		const existing = await db.query.repositoriesTable.findFirst({
+			where: { id: repository.id, organizationId: repository.organizationId },
+		});
 
-	cache.delByPrefix(cacheKeys.repository.all(repository.id));
+		if (!existing) {
+			throw new NotFoundError("Repository not found");
+		}
+
+		// TODO: Add cleanup logic for the actual restic repository files
+		await db
+			.delete(repositoriesTable)
+			.where(
+				and(
+					eq(repositoriesTable.id, repository.id),
+					eq(repositoriesTable.organizationId, repository.organizationId),
+				),
+			);
+
+		cache.delByPrefix(cacheKeys.repository.all(repository.id));
+	} finally {
+		releaseLock();
+	}
 };
 
 /**
