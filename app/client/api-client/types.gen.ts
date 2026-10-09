@@ -6101,6 +6101,10 @@ export type ExportConfigResponse = ExportConfigResponses[keyof ExportConfigRespo
 
 export type ImportConfigData = {
     body: {
+        /**
+         * Replace the current organization backup configuration and history
+         */
+        replaceExisting?: boolean;
         encryptedConfig: string;
         exportPassphrase: string;
     };

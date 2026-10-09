@@ -190,7 +190,13 @@ export const systemController = new Hono()
 		const organizationId = getOrganizationId();
 		const body = c.req.valid("json");
 
-		const result = await importConfig(organizationId, user.id, body.encryptedConfig, body.exportPassphrase);
+		const result = await importConfig(
+			organizationId,
+			user.id,
+			body.encryptedConfig,
+			body.exportPassphrase,
+			body.replaceExisting,
+		);
 
 		return c.json<ImportConfigResponseDto>(
 			{

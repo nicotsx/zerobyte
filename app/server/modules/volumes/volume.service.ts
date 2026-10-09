@@ -20,6 +20,7 @@ import { volumeConfigSchema, type BackendConfig } from "@zerobyte/contracts/volu
 import { getOrganizationId } from "~/server/core/request-context";
 import { type ShortId } from "~/server/utils/branded";
 import { normalizeRequiredName } from "~/server/utils/names";
+import { withVolumeOperation } from "./volume-activity";
 import { decryptVolumeConfig, encryptVolumeConfig, prepareVolumeConfigUpdate } from "./volume-config-secrets";
 import { assembleVolumeExecutionSource, probeSource, runFilesystemCommand } from "./volume-execution-source";
 import {
@@ -364,17 +365,21 @@ const listSourceMachines = async () => {
 	return querySourceMachines(organizationId);
 };
 
+const trackVolumeOperation = <Args extends unknown[], Result>(operation: (...args: Args) => Promise<Result>) => {
+	return (...args: Args) => withVolumeOperation(getOrganizationId(), () => operation(...args));
+};
+
 export const volumeService = {
 	listVolumes,
-	createVolume,
-	mountVolume,
-	deleteVolume,
+	createVolume: trackVolumeOperation(createVolume),
+	mountVolume: trackVolumeOperation(mountVolume),
+	deleteVolume: trackVolumeOperation(deleteVolume),
 	getVolume,
-	updateVolume,
+	updateVolume: trackVolumeOperation(updateVolume),
 	testConnection,
-	unmountVolume,
-	checkHealth,
-	ensureHealthyVolume,
+	unmountVolume: trackVolumeOperation(unmountVolume),
+	checkHealth: trackVolumeOperation(checkHealth),
+	ensureHealthyVolume: trackVolumeOperation(ensureHealthyVolume),
 	listFiles,
 	browseFilesystem,
 	listSourceMachines,

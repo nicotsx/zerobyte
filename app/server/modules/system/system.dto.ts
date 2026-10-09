@@ -109,6 +109,10 @@ export const exportConfigDto = describeRoute({
 });
 
 export const importConfigBodySchema = z.object({
+	replaceExisting: z
+		.boolean()
+		.optional()
+		.describe("Replace the current organization backup configuration and history"),
 	encryptedConfig: z.string().min(1).max(CONFIG_TRANSFER_MAX_FILE_BYTES),
 	exportPassphrase: configTransferPassphraseSchema,
 });
@@ -128,7 +132,8 @@ export const importConfigResponse = z.object({
 export type ImportConfigResponseDto = z.infer<typeof importConfigResponse>;
 
 export const importConfigDto = describeRoute({
-	description: "Import a passphrase-protected organization configuration during onboarding",
+	description:
+		"Import a passphrase-protected organization configuration during onboarding or explicitly replace existing configuration",
 	tags: ["System"],
 	operationId: "importConfig",
 	responses: {

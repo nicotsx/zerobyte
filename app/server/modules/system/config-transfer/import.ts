@@ -49,11 +49,12 @@ export const importConfig = async (
 	userId: string,
 	encryptedConfig: string,
 	exportPassphrase: string,
+	replaceExisting = false,
 ) => {
-	assertImportAllowed(organizationId, userId);
+	assertImportAllowed(organizationId, userId, replaceExisting);
 	const payload = await decodeEncryptedPayload(encryptedConfig, exportPassphrase);
 	const { prepared, warnings } = await prepareImport(payload);
-	const imported = storeImport(organizationId, userId, prepared);
+	const imported = storeImport(organizationId, userId, prepared, replaceExisting);
 
 	return { imported, warnings };
 };

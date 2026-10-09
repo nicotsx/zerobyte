@@ -651,7 +651,7 @@ export const exportConfig = <ThrowOnError extends boolean = false>(options: Opti
 });
 
 /**
- * Import a passphrase-protected organization configuration during onboarding
+ * Import a passphrase-protected organization configuration during onboarding or explicitly replace existing configuration
  */
 export const importConfig = <ThrowOnError extends boolean = false>(options: Options<ImportConfigData, ThrowOnError>): RequestResult<ImportConfigResponses, ImportConfigErrors, ThrowOnError> => (options.client ?? client).post<ImportConfigResponses, ImportConfigErrors, ThrowOnError>({
     url: '/api/v1/system/config-import',
