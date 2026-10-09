@@ -1,4 +1,5 @@
 import { ConfigExportDialog } from "./config-export-dialog";
+import { ConfigImportDialog } from "./config-import-dialog";
 import { RecoveryKeyDownloadDialog } from "./recovery-key-download-dialog";
 import { SettingRow, SettingsSection } from "./settings-layout";
 
@@ -26,14 +27,20 @@ export function RecoveryKeySection({ passwordAuthSupported, hasPassword }: Props
 export function ConfigExportSection({ passwordAuthSupported, hasPassword }: Props) {
 	return (
 		<SettingsSection
-			title="Configuration export"
+			title="Configuration export and import"
 			description="A portable, encrypted copy of this organization's configuration. It does not include backup data."
 		>
 			<SettingRow
 				label="Encrypted export"
-				description="Import it during onboarding on a new Zerobyte instance using the export passphrase."
+				description="Save your configuration and export passphrase separately so you can recover this organization."
 			>
 				<ConfigExportDialog hasPassword={hasPassword} passwordAuthSupported={passwordAuthSupported} />
+			</SettingRow>
+			<SettingRow
+				label="Encrypted import"
+				description="Permanently erase this organization’s current configuration, task history, and recovery key and replace them with an encrypted export."
+			>
+				<ConfigImportDialog />
 			</SettingRow>
 		</SettingsSection>
 	);
