@@ -4,10 +4,13 @@ import { CONFIG_TRANSFER_MAX_FILE_BYTES, CONFIG_TRANSFER_PASSPHRASE_MAX_LENGTH }
 import { PERMISSION_KEYS, RUNTIME_FEATURE_KEYS, evaluatePermission, hasRuntimeFeature } from "~/lib/permission-policy";
 import { currentPermissionsQueryKey, type CurrentPermissions } from "~/server/lib/functions/current-permissions";
 import { HttpResponse, http, server } from "~/test/msw/server";
-import { cleanup, createTestQueryClient, fireEvent, render, screen, userEvent, waitFor } from "~/test/test-utils";
+import { act, cleanup, createTestQueryClient, fireEvent, render, screen, userEvent, waitFor } from "~/test/test-utils";
 import { ConfigImportDialog } from "../config-import-dialog";
 
-const { getPermissions } = vi.hoisted(() => ({ getPermissions: vi.fn() }));
+const { getPermissions, getOrganizationContext } = vi.hoisted(() => ({
+	getPermissions: vi.fn(),
+	getOrganizationContext: vi.fn(),
+}));
 
 vi.mock("@tanstack/react-start", () => ({ useServerFn: (fn: unknown) => fn }));
 
@@ -19,6 +22,8 @@ vi.mock("~/server/lib/functions/current-permissions", () => ({
 		queryFn,
 	}),
 }));
+
+vi.mock("~/server/lib/functions/organization-context", () => ({ getOrganizationContext }));
 
 afterEach(() => {
 	cleanup();
@@ -54,12 +59,29 @@ function renderDialog(orgRole = "owner", instanceRole = "user") {
 	queryClient.setQueryData(currentPermissionsQueryKey, currentPermissions);
 	getPermissions.mockResolvedValue(currentPermissions);
 
+	const organizationContext = { activeOrganization: { id: "org-1", name: "Primary organization" } };
+	queryClient.setQueryData(["organization-context"], organizationContext);
+	getOrganizationContext.mockResolvedValue(organizationContext);
+
 	render(
 		<PermissionsProvider>
 			<ConfigImportDialog />
 		</PermissionsProvider>,
 		{ queryClient, withSuspense: true },
 	);
+	return {
+		setOrganization: (id: string, name: string) => {
+			const nextPermissions = { ...currentPermissions, activeOrganizationId: id };
+			const nextContext = { activeOrganization: { id, name } };
+
+			getPermissions.mockResolvedValue(nextPermissions);
+			getOrganizationContext.mockResolvedValue(nextContext);
+			act(() => {
+				queryClient.setQueryData(currentPermissionsQueryKey, nextPermissions);
+				queryClient.setQueryData(["organization-context"], nextContext);
+			});
+		},
+	};
 }
 
 async function openDialog() {
@@ -93,7 +115,7 @@ test("requires deliberate confirmation and Enter in an input cannot import", asy
 	server.use(http.post("/api/v1/system/config-import", requests));
 	await openDialog();
 
-	expect(screen.getByText("Current configuration will be permanently erased")).toBeTruthy();
+	expect(screen.getByText("Configuration for Primary organization will be permanently erased")).toBeTruthy();
 	expect(screen.getByText(/Export your current configuration and download its recovery key/)).toBeTruthy();
 	expect(screen.getByText(/Physical backup data and source files are retained/)).toBeTruthy();
 	expect(screen.getByText(/Stop active tasks and successfully unmount network volumes/)).toBeTruthy();
@@ -116,11 +138,12 @@ test("imports with explicit replacement and keeps returned warnings visible afte
 	await fillImport();
 	await userEvent.click(importButton());
 
-	expect(await screen.findByText("Configuration imported")).toBeTruthy();
+	expect(await screen.findByText("Configuration imported for Primary organization")).toBeTruthy();
 	expect(received).toHaveBeenCalledExactlyOnceWith({
 		encryptedConfig: "encrypted-export",
 		exportPassphrase: "export-passphrase",
 		replaceExisting: true,
+		expectedOrganizationId: "org-1",
 	});
 	expect(screen.getByText("Local repository /backups needs review.")).toBeTruthy();
 	expect(screen.getByText("Schedule Daily was disabled.")).toBeTruthy();
@@ -205,7 +228,7 @@ test("locks cancellation and duplicate actions throughout file reading and the r
 	await userEvent.keyboard("{Escape}");
 	expect(screen.getByRole("dialog")).toBeTruthy();
 	response.resolve(successResponse());
-	expect(await screen.findByText("Configuration imported")).toBeTruthy();
+	expect(await screen.findByText("Configuration imported for Primary organization")).toBeTruthy();
 });
 
 test("shows readable file errors and requires fresh confirmation before retrying", async () => {
@@ -233,12 +256,12 @@ test("shows server rejection and allows a deliberately confirmed retry", async (
 
 	expect(await screen.findByText("Stop active tasks before importing.")).toBeTruthy();
 	expect(importButton().hasAttribute("disabled")).toBe(true);
-	expect(screen.getByText("Current configuration will be permanently erased")).toBeTruthy();
+	expect(screen.getByText("Configuration for Primary organization will be permanently erased")).toBeTruthy();
 	server.use(http.post("/api/v1/system/config-import", () => successResponse()));
 	await userEvent.type(screen.getByLabelText(/Type ERASE AND IMPORT/), "ERASE AND IMPORT");
 	await waitFor(() => expect(importButton().hasAttribute("disabled")).toBe(false));
 	await userEvent.click(importButton());
-	expect(await screen.findByText("Configuration imported")).toBeTruthy();
+	expect(await screen.findByText("Configuration imported for Primary organization")).toBeTruthy();
 });
 
 test("requires an export file before importing", async () => {
@@ -258,5 +281,117 @@ test.each([12, 256])("accepts a passphrase at the %s-character boundary", async 
 	await fillImport(new File(["encrypted-export"], "config.zbex"), "a".repeat(length));
 	await userEvent.click(importButton());
 
-	expect(await screen.findByText("Configuration imported")).toBeTruthy();
+	expect(await screen.findByText("Configuration imported for Primary organization")).toBeTruthy();
+});
+
+test("keeps the opening target through file reading and surfaces a cross-tab organization mismatch", async () => {
+	const read = Promise.withResolvers<string>();
+	const received = vi.fn();
+	server.use(
+		http.post("/api/v1/system/config-import", async ({ request }) => {
+			received(await request.json());
+			return HttpResponse.json(
+				{ message: "The active organization changed. Reopen the import dialog and try again." },
+				{ status: 409 },
+			);
+		}),
+	);
+	const { setOrganization } = renderDialog();
+	await userEvent.click(screen.getByRole("button", { name: "Import encrypted config" }));
+	const file = new File(["encrypted-export"], "config.zbex");
+	vi.spyOn(file, "text").mockReturnValue(read.promise);
+	await fillImport(file);
+	await userEvent.click(importButton());
+
+	// A name refresh must not change the identity or named consent captured when opening.
+	setOrganization("org-1", "Renamed organization");
+	expect(
+		screen.getByRole("heading", { name: "Erase and replace configuration for Primary organization" }),
+	).toBeTruthy();
+	expect(
+		screen.getByLabelText("Type ERASE AND IMPORT to confirm permanent erasure of Primary organization"),
+	).toBeTruthy();
+	read.resolve("encrypted-export");
+
+	expect(
+		await screen.findByText("The active organization changed. Reopen the import dialog and try again."),
+	).toBeTruthy();
+	expect(received).toHaveBeenCalledExactlyOnceWith({
+		encryptedConfig: "encrypted-export",
+		exportPassphrase: "export-passphrase",
+		replaceExisting: true,
+		expectedOrganizationId: "org-1",
+	});
+	expect((screen.getByLabelText("Encrypted export file") as HTMLInputElement).files?.[0]).toBe(file);
+	expect(screen.getByLabelText("Export passphrase")).toHaveProperty("value", "export-passphrase");
+	expect(screen.getByLabelText(/Type ERASE AND IMPORT/)).toHaveProperty("value", "");
+	expect(importButton().hasAttribute("disabled")).toBe(true);
+});
+
+test("switching organizations discards the old draft and consent", async () => {
+	const requests = vi.fn(() => successResponse());
+	server.use(http.post("/api/v1/system/config-import", requests));
+	const { setOrganization } = renderDialog();
+	await userEvent.click(screen.getByRole("button", { name: "Import encrypted config" }));
+	await fillImport();
+
+	setOrganization("org-2", "Secondary organization");
+	await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+	await userEvent.click(screen.getByRole("button", { name: "Import encrypted config" }));
+	expect(screen.getByText("Configuration for Secondary organization will be permanently erased")).toBeTruthy();
+	expect(screen.getByLabelText("Export passphrase")).toHaveProperty("value", "");
+	expect((screen.getByLabelText("Encrypted export file") as HTMLInputElement).files?.length).toBe(0);
+	expect(screen.getByLabelText(/Type ERASE AND IMPORT/)).toHaveProperty("value", "");
+	expect(importButton().hasAttribute("disabled")).toBe(true);
+	expect(requests).not.toHaveBeenCalled();
+});
+
+test("success warnings remain scoped to the organization that imported", async () => {
+	server.use(http.post("/api/v1/system/config-import", () => successResponse(["Schedule Daily was disabled."])));
+	const { setOrganization } = renderDialog();
+	await userEvent.click(screen.getByRole("button", { name: "Import encrypted config" }));
+	await fillImport();
+	await userEvent.click(importButton());
+	expect(await screen.findByText("Configuration imported for Primary organization")).toBeTruthy();
+	expect(screen.getByText("Schedule Daily was disabled.")).toBeTruthy();
+
+	setOrganization("org-2", "Secondary organization");
+	await waitFor(() => expect(screen.queryByText("Schedule Daily was disabled.")).toBeNull());
+	expect(screen.queryByText(/Configuration imported for/)).toBeNull();
+	setOrganization("org-1", "Primary organization");
+	await waitFor(() => expect(screen.queryByText("Schedule Daily was disabled.")).toBeNull());
+});
+
+test("an organization switch during file reading cannot import into the new organization or show its result there", async () => {
+	const read = Promise.withResolvers<string>();
+	const received = vi.fn();
+	server.use(
+		http.post("/api/v1/system/config-import", async ({ request }) => {
+			received(await request.json());
+			return successResponse(["Old organization warning."]);
+		}),
+	);
+	const { setOrganization } = renderDialog();
+	await userEvent.click(screen.getByRole("button", { name: "Import encrypted config" }));
+	const file = new File(["encrypted-export"], "config.zbex");
+	vi.spyOn(file, "text").mockReturnValue(read.promise);
+	await fillImport(file);
+	await userEvent.click(importButton());
+
+	setOrganization("org-2", "Secondary organization");
+	await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+	read.resolve("encrypted-export");
+	await waitFor(() =>
+		expect(received).toHaveBeenCalledExactlyOnceWith({
+			encryptedConfig: "encrypted-export",
+			exportPassphrase: "export-passphrase",
+			replaceExisting: true,
+			expectedOrganizationId: "org-1",
+		}),
+	);
+	expect(screen.queryByText("Old organization warning.")).toBeNull();
+	expect(screen.queryByText(/Configuration imported for/)).toBeNull();
+	await userEvent.click(screen.getByRole("button", { name: "Import encrypted config" }));
+	expect(screen.getByLabelText("Export passphrase")).toHaveProperty("value", "");
+	expect(screen.getByLabelText(/Type ERASE AND IMPORT/)).toHaveProperty("value", "");
 });

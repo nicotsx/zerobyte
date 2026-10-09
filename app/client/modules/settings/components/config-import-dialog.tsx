@@ -16,6 +16,7 @@ import {
 import { Input } from "~/client/components/ui/input";
 import { Label } from "~/client/components/ui/label";
 import { SecretInput } from "~/client/components/ui/secret-input";
+import { useOrganizationContext } from "~/client/hooks/use-org-context";
 import { usePermissions } from "~/client/hooks/use-permissions";
 import { parseError } from "~/client/lib/errors";
 import {
@@ -26,17 +27,31 @@ import {
 
 const CONFIRMATION = "ERASE AND IMPORT";
 
+type ImportTarget = { id: string; name: string };
+
 export function ConfigImportDialog() {
+	const permissions = usePermissions();
+	const { activeOrganization } = useOrganizationContext();
+
+	const canImport = permissions.can("recoveryKey.download");
+
+	if (!canImport || permissions.activeOrganizationId !== activeOrganization.id) return null;
+
+	return <OrganizationConfigImportDialog key={activeOrganization.id} organization={activeOrganization} />;
+}
+
+function OrganizationConfigImportDialog({ organization }: { organization: ImportTarget }) {
 	const permissions = usePermissions();
 
 	const [open, setOpen] = useState(false);
+	const [target, setTarget] = useState<ImportTarget | null>(null);
 	const [importFile, setImportFile] = useState<File | null>(null);
 	const [exportPassphrase, setExportPassphrase] = useState("");
 	const [confirmation, setConfirmation] = useState("");
 
 	const [pending, setPending] = useState(false);
 	const [error, setError] = useState<string | null>(null);
-	const [warnings, setWarnings] = useState<string[] | null>(null);
+	const [importResult, setImportResult] = useState<{ target: ImportTarget; warnings: string[] } | null>(null);
 
 	const busy = useRef(false);
 	const canImport = permissions.can("recoveryKey.download");
@@ -54,11 +69,12 @@ export function ConfigImportDialog() {
 		if (busy.current) return;
 
 		clearInputs();
+		setTarget(nextOpen ? { id: organization.id, name: organization.name } : null);
 		setOpen(nextOpen);
 	};
 
 	const handleImport = async () => {
-		if (busy.current || !canImport || confirmation !== CONFIRMATION) return;
+		if (busy.current || !canImport || !target || confirmation !== CONFIRMATION) return;
 
 		if (!importFile || !importFile.name.toLowerCase().endsWith(".zbex")) {
 			setError("Choose an encrypted Zerobyte export file (.zbex).");
@@ -87,10 +103,10 @@ export function ConfigImportDialog() {
 		try {
 			const encryptedConfig = await importFile.text();
 			const result = await importConfig.mutateAsync({
-				body: { encryptedConfig, exportPassphrase, replaceExisting: true },
+				body: { encryptedConfig, exportPassphrase, replaceExisting: true, expectedOrganizationId: target.id },
 			});
 
-			setWarnings(result.warnings);
+			setImportResult({ target, warnings: result.warnings });
 			clearInputs();
 			setOpen(false);
 		} catch (cause) {
@@ -115,17 +131,17 @@ export function ConfigImportDialog() {
 				</DialogTrigger>
 				<DialogContent className="sm:max-w-2xl max-h-[90vh] overflow-y-auto" showCloseButton={!pending}>
 					<DialogHeader>
-						<DialogTitle>Erase and replace organization configuration</DialogTitle>
+						<DialogTitle>Erase and replace configuration for {target?.name}</DialogTitle>
 						<DialogDescription>Import a passphrase-protected Zerobyte export (.zbex).</DialogDescription>
 					</DialogHeader>
 
 					<Alert variant="destructive">
 						<AlertTriangle className="size-5" />
-						<AlertTitle>Current configuration will be permanently erased</AlertTitle>
+						<AlertTitle>Configuration for {target?.name} will be permanently erased</AlertTitle>
 						<AlertDescription className="space-y-2">
 							<p>
-								This overwrites the active organization&apos;s repositories, volume sources, backup
-								schedules, notification destinations, task history, and recovery key with the imported
+								This overwrites {target?.name}&apos;s repositories, volume sources, backup schedules,
+								notification destinations, task history, and recovery key with the imported
 								configuration. This cannot be undone.
 							</p>
 							<p>Export your current configuration and download its recovery key before continuing.</p>
@@ -173,7 +189,7 @@ export function ConfigImportDialog() {
 
 						<div className="space-y-2">
 							<Label htmlFor="settings-import-confirmation">
-								Type {CONFIRMATION} to confirm permanent erasure
+								Type {CONFIRMATION} to confirm permanent erasure of {target?.name}
 							</Label>
 							<Input
 								id="settings-import-confirmation"
@@ -214,14 +230,14 @@ export function ConfigImportDialog() {
 				</DialogContent>
 			</Dialog>
 
-			{warnings !== null && (
-				<Alert variant={warnings.length ? "warning" : "default"}>
-					<AlertTitle>Configuration imported</AlertTitle>
+			{importResult !== null && (
+				<Alert variant={importResult.warnings.length ? "warning" : "default"}>
+					<AlertTitle>Configuration imported for {importResult.target.name}</AlertTitle>
 					<AlertDescription className="space-y-2">
 						<p>Review imported sources and schedules, then download the imported recovery key.</p>
-						{warnings.length > 0 && (
+						{importResult.warnings.length > 0 && (
 							<ul className="list-disc pl-5">
-								{warnings.map((warning, index) => (
+								{importResult.warnings.map((warning, index) => (
 									<li key={`${index}-${warning}`}>{warning}</li>
 								))}
 							</ul>
