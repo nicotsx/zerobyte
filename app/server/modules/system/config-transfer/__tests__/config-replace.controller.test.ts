@@ -19,6 +19,8 @@ import { createTestSession, createTestSessionWithRegularMember } from "~/test/he
 import { cryptoUtils } from "~/server/utils/crypto";
 import { withContext } from "~/server/core/request-context";
 import { repositoriesService } from "~/server/modules/repositories/repositories.service";
+import { agentManager } from "~/server/modules/agents/agents-manager";
+import { cache, cacheKeys } from "~/server/utils/cache";
 import { repoMutex } from "~/server/core/repository-mutex";
 import { getVolumePath } from "~/server/modules/volumes/helpers";
 import { volumeService } from "~/server/modules/volumes/volume.service";
@@ -90,6 +92,69 @@ const seedTask = (organizationId: string, status: string) => {
 
 	return id;
 };
+
+test("a restore paused during secret resolution cannot start after configuration replacement", async () => {
+	const target = await seedTarget();
+	const repository = await db.query.repositoriesTable.findFirst({
+		where: { name: "Parity Primary Repository", organizationId: target.organizationId },
+	});
+	if (!repository) throw new Error("Missing repository");
+
+	const encryptedConfig = await loadEncryptedConfig();
+	const snapshotId = "stale-snapshot";
+	cache.set(cacheKeys.repository.snapshots(repository.id), [
+		{ id: snapshotId, short_id: snapshotId, paths: ["/source"], tags: [] },
+	]);
+
+	const entered = Promise.withResolvers<void>();
+	const resume = Promise.withResolvers<void>();
+	vi.mocked(cryptoUtils.resolveSecret).mockImplementation(async (value) => {
+		if (value === "encv1:test:parity-repository-password") {
+			entered.resolve();
+			await resume.promise;
+		}
+
+		return value.startsWith("encv1:test:") ? value.slice("encv1:test:".length) : value;
+	});
+	const startRestore = vi.spyOn(agentManager, "startRestore").mockResolvedValue({
+		status: "unavailable",
+		error: new Error("Unexpected stale restore execution"),
+	});
+	const removeFiles = vi.spyOn(fsRuntime, "rm");
+	const restoring = withContext({ organizationId: target.organizationId }, () =>
+		repositoriesService.restoreSnapshot(repository.shortId, snapshotId, {
+			targetPath: "/restore-regression",
+			delete: true,
+		}),
+	);
+	const rejectedRestore = expect(restoring).rejects.toMatchObject({ statusCode: 404 });
+	await entered.promise;
+
+	try {
+		expect(
+			await db.query.tasksTable.findFirst({ where: { organizationId: target.organizationId } }),
+		).toBeUndefined();
+		expect(
+			await db.query.repositoryLocksTable.findFirst({ where: { repositoryId: repository.id } }),
+		).toBeUndefined();
+		expect((await replace(target, encryptedConfig)).status).toBe(200);
+		expect(await db.query.repositoriesTable.findFirst({ where: { id: repository.id } })).toBeUndefined();
+	} finally {
+		resume.resolve();
+	}
+
+	const importedState = await loadConfigState(target.organizationId);
+	const importedOrganization = await db.query.organization.findFirst({ where: { id: target.organizationId } });
+	await rejectedRestore;
+
+	expect(startRestore).not.toHaveBeenCalled();
+	expect(removeFiles).not.toHaveBeenCalled();
+	expect(await db.query.tasksTable.findFirst({ where: { organizationId: target.organizationId } })).toBeUndefined();
+	expect(await loadConfigState(target.organizationId)).toEqual(importedState);
+	expect(await db.query.organization.findFirst({ where: { id: target.organizationId } })).toEqual(
+		importedOrganization,
+	);
+});
 
 test("replacement requires explicit opt-in and preserves other organizations and accounts", async () => {
 	const target = await seedTarget();

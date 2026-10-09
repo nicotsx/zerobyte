@@ -116,6 +116,24 @@ const requireRepository = async (shortId: ShortId) => {
 	return repository;
 };
 
+const assertRepositoryExists = (repository: Pick<Repository, "id" | "shortId" | "organizationId">) => {
+	const existing = db
+		.select({ id: repositoriesTable.id })
+		.from(repositoriesTable)
+		.where(
+			and(
+				eq(repositoriesTable.id, repository.id),
+				eq(repositoriesTable.shortId, repository.shortId),
+				eq(repositoriesTable.organizationId, repository.organizationId),
+			),
+		)
+		.get();
+
+	if (!existing) {
+		throw new NotFoundError("Repository not found");
+	}
+};
+
 const listRepositories = async () => {
 	const organizationId = getOrganizationId();
 	const repositories = await db.query.repositoriesTable.findMany({ where: { organizationId } });
@@ -417,6 +435,7 @@ const restoreSnapshot = async (
 		throw new ConflictError("A restore is already running for this snapshot");
 	}
 
+	assertRepositoryExists(repository);
 	return commands.createRestore({ repository, snapshot, destination, options: restoreExecutionOptions }).start();
 };
 
@@ -564,6 +583,8 @@ const startDoctor = async (shortId: ShortId) => {
 	}
 
 	const command = commands.createDoctor({ repository });
+
+	assertRepositoryExists(repository);
 	return command.start();
 };
 
@@ -580,6 +601,7 @@ const deleteSnapshots = async (shortId: ShortId, snapshotIds: string[]) => {
 		snapshotIds,
 	});
 
+	assertRepositoryExists(repository);
 	return command.start();
 };
 
@@ -597,6 +619,7 @@ const tagSnapshots = async (
 		tags,
 	});
 
+	assertRepositoryExists(repository);
 	return command.start();
 };
 
