@@ -66,6 +66,15 @@ const seedTarget = async () => {
 	return { ...session, ...seeded };
 };
 
+const loadRecoveryState = async (organizationId: string) => {
+	const [organization, secrets] = await Promise.all([
+		db.query.organization.findFirst({ where: { id: organizationId } }),
+		db.query.organizationSecretsTable.findFirst({ where: { organizationId } }),
+	]);
+
+	return { organization, secrets };
+};
+
 const replace = async (target: { headers: Record<string, string>; organizationId: string }, encryptedConfig?: string) =>
 	requestConfigImport(
 		target.headers,
@@ -144,16 +153,14 @@ test("a restore paused during secret resolution cannot start after configuration
 	}
 
 	const importedState = await loadConfigState(target.organizationId);
-	const importedOrganization = await db.query.organization.findFirst({ where: { id: target.organizationId } });
+	const importedOrganization = await loadRecoveryState(target.organizationId);
 	await rejectedRestore;
 
 	expect(startRestore).not.toHaveBeenCalled();
 	expect(removeFiles).not.toHaveBeenCalled();
 	expect(await db.query.tasksTable.findFirst({ where: { organizationId: target.organizationId } })).toBeUndefined();
 	expect(await loadConfigState(target.organizationId)).toEqual(importedState);
-	expect(await db.query.organization.findFirst({ where: { id: target.organizationId } })).toEqual(
-		importedOrganization,
-	);
+	expect(await loadRecoveryState(target.organizationId)).toEqual(importedOrganization);
 });
 
 test("replacement requires explicit opt-in and preserves other organizations and accounts", async () => {
@@ -183,9 +190,9 @@ test("replacement requires explicit opt-in and preserves other organizations and
 	expect(await db.query.sessionsTable.findMany()).toEqual(originalSessions);
 	expect(await db.query.usersTable.findFirst({ where: { id: target.user.id } })).toBeDefined();
 
-	const org = await db.query.organization.findFirst({ where: { id: target.organizationId } });
+	const { organization: org, secrets } = await loadRecoveryState(target.organizationId);
 	const payload = await loadPayload();
-	expect(org?.metadata?.resticPassword).toBe(`encv1:test:${payload.resticPassword}`);
+	expect(secrets?.resticPassword).toBe(`encv1:test:${payload.resticPassword}`);
 	expect(org?.recoveryKeyExportedAt).toBeInstanceOf(Date);
 	expect((await replace(target)).status).toBe(200);
 	expect(await loadConfigState(target.organizationId)).toEqual(state);
@@ -196,7 +203,7 @@ test.each(["passphrase", "payload"])(
 	async (invalid) => {
 		const target = await seedTarget();
 		const state = await loadConfigState(target.organizationId);
-		const org = await db.query.organization.findFirst({ where: { id: target.organizationId } });
+		const org = await loadRecoveryState(target.organizationId);
 		const encrypted = invalid === "passphrase" ? await loadEncryptedConfig() : await encryptPayload({ version: 1 });
 
 		const response = await requestConfigImport(
@@ -209,7 +216,7 @@ test.each(["passphrase", "payload"])(
 
 		expect(response.status).toBe(400);
 		expect(await loadConfigState(target.organizationId)).toEqual(state);
-		expect(await db.query.organization.findFirst({ where: { id: target.organizationId } })).toEqual(org);
+		expect(await loadRecoveryState(target.organizationId)).toEqual(org);
 	},
 );
 
@@ -274,6 +281,24 @@ test("replacement requires volumes to be unmounted", async () => {
 	expect((await response.json()).message).toContain("Unmount all network volumes");
 });
 
+test("idle trusted filesystem sources do not require unsupported unmount operations", async () => {
+	const target = await seedTarget();
+
+	await db
+		.update(volumesTable)
+		.set({
+			sourceKind: "filesystem",
+			type: null,
+			config: null,
+			trustedRootId: "source-root",
+			relativePath: "backups",
+			status: "mounted",
+		})
+		.where(eq(volumesTable.organizationId, target.organizationId));
+
+	expect((await replace(target)).status).toBe(200);
+});
+
 test("replacement rejects a volume operation on an unmounted volume and allows import after cleanup", async () => {
 	const target = await seedTarget();
 
@@ -299,7 +324,7 @@ test("replacement rechecks active work after decrypting and preparing the payloa
 test("replacement rolls back deletions, history and recovery key if inserting fails", async () => {
 	const target = await seedTarget();
 	const state = await loadConfigState(target.organizationId);
-	const org = await db.query.organization.findFirst({ where: { id: target.organizationId } });
+	const org = await loadRecoveryState(target.organizationId);
 	const historyId = seedTask(target.organizationId, "failed");
 	sqlite.run(
 		`CREATE TEMP TRIGGER reject_config_import BEFORE INSERT ON repositories_table WHEN NEW.name = 'Fixture Primary Repository' BEGIN SELECT RAISE(ABORT, 'test insertion failure'); END`,
@@ -308,7 +333,7 @@ test("replacement rolls back deletions, history and recovery key if inserting fa
 	try {
 		expect((await replace(target)).status).toBe(500);
 		expect(await loadConfigState(target.organizationId)).toEqual(state);
-		expect(await db.query.organization.findFirst({ where: { id: target.organizationId } })).toEqual(org);
+		expect(await loadRecoveryState(target.organizationId)).toEqual(org);
 		expect(await db.query.tasksTable.findFirst({ where: { id: historyId } })).toBeDefined();
 	} finally {
 		sqlite.run("DROP TRIGGER reject_config_import");
@@ -392,12 +417,12 @@ test.each(["init", "key-add", "existing"] as const)(
 		);
 		await entered.promise;
 		const state = await loadConfigState(target.organizationId);
-		const org = await db.query.organization.findFirst({ where: { id: target.organizationId } });
+		const org = await loadRecoveryState(target.organizationId);
 
 		try {
 			expect((await replace(target)).status).toBe(409);
 			expect(await loadConfigState(target.organizationId)).toEqual(state);
-			expect(await db.query.organization.findFirst({ where: { id: target.organizationId } })).toEqual(org);
+			expect(await loadRecoveryState(target.organizationId)).toEqual(org);
 		} finally {
 			finish.resolve();
 			await creating;
@@ -455,7 +480,7 @@ test.each(["success", "failure", "abort"] as const)(
 		);
 		await entered.promise;
 		const state = await loadConfigState(target.organizationId);
-		const org = await db.query.organization.findFirst({ where: { id: target.organizationId } });
+		const org = await loadRecoveryState(target.organizationId);
 		const deletion = withContext({ organizationId: target.organizationId }, () =>
 			repositoriesService.deleteRepository(repository.shortId),
 		);
@@ -468,7 +493,7 @@ test.each(["success", "failure", "abort"] as const)(
 			});
 			expect((await replace(target)).status).toBe(409);
 			expect(await loadConfigState(target.organizationId)).toEqual(state);
-			expect(await db.query.organization.findFirst({ where: { id: target.organizationId } })).toEqual(org);
+			expect(await loadRecoveryState(target.organizationId)).toEqual(org);
 			if (outcome === "abort") controller.abort();
 			finish.resolve();
 			await cleaning.promise;
@@ -575,13 +600,13 @@ test("failed unmount preserves configuration and recovery key until unmount succ
 		withContext({ organizationId: target.organizationId }, () => volumeService.unmountVolume(volume.shortId)),
 	).resolves.toMatchObject({ status: "error" });
 	const state = await loadConfigState(target.organizationId);
-	const org = await db.query.organization.findFirst({ where: { id: target.organizationId } });
+	const org = await loadRecoveryState(target.organizationId);
 	const response = await replace(target);
 
 	expect(response.status).toBe(409);
 	expect((await response.json()).message).toContain("Retry unmounting");
 	expect(await loadConfigState(target.organizationId)).toEqual(state);
-	expect(await db.query.organization.findFirst({ where: { id: target.organizationId } })).toEqual(org);
+	expect(await loadRecoveryState(target.organizationId)).toEqual(org);
 
 	unmount.mockResolvedValue({ exitCode: 0, stdout: "", stderr: "", timedOut: false });
 	await expect(

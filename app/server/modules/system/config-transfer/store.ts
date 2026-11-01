@@ -99,7 +99,11 @@ const assertReplacementIdle = (tx: Transaction, organizationId: string) => {
 	if (activeTask || activeLock || activeWaiter || hasActiveVolumeOperations(organizationId)) {
 		throw new ConflictError("Stop active tasks and repository or volume operations before replacing configuration");
 	}
-	if (volumes.some((volume) => volume.status !== "unmounted" && volume.type !== "directory")) {
+	if (
+		volumes.some(
+			(volume) => volume.sourceKind === "managed" && volume.type !== "directory" && volume.status !== "unmounted",
+		)
+	) {
 		throw new ConflictError(
 			"Unmount all network volumes before replacing configuration. Retry unmounting volumes with errors until they are unmounted.",
 		);
@@ -119,7 +123,6 @@ const eraseConfiguration = (tx: Transaction, organizationId: string) => {
 	tx.delete(repositoryLocksTable).where(inArray(repositoryLocksTable.repositoryId, repositoryIds)).run();
 	tx.delete(repositoryLockWaitersTable).where(inArray(repositoryLockWaitersTable.repositoryId, repositoryIds)).run();
 	tx.delete(tasksTable).where(eq(tasksTable.organizationId, organizationId)).run();
-	// Schedule deletion cascades to its mirrors and notification associations.
 	tx.delete(backupSchedulesTable).where(eq(backupSchedulesTable.organizationId, organizationId)).run();
 	tx.delete(notificationDestinationsTable)
 		.where(eq(notificationDestinationsTable.organizationId, organizationId))
