@@ -44,13 +44,14 @@ const successResponse = (warnings: string[] = []) =>
 	});
 
 function renderDialog(orgRole = "owner", instanceRole = "user") {
-	const context = { runtime: "server", orgRole, instanceRole, authSource: "browser-session" } as const;
-	const permissions = Object.fromEntries(
-		PERMISSION_KEYS.map((permission) => [permission, evaluatePermission(permission, context).allowed]),
-	) as CurrentPermissions["permissions"];
 	const features = Object.fromEntries(
 		RUNTIME_FEATURE_KEYS.map((feature) => [feature, hasRuntimeFeature("server", feature)]),
 	) as CurrentPermissions["features"];
+
+	const context = { runtime: "server", orgRole, instanceRole, authSource: "browser-session", features } as const;
+	const permissions = Object.fromEntries(
+		PERMISSION_KEYS.map((permission) => [permission, evaluatePermission(permission, context).allowed]),
+	) as CurrentPermissions["permissions"];
 
 	const queryClient = createTestQueryClient();
 	const currentPermissions = { activeOrganizationId: "org-1", permissions, features };

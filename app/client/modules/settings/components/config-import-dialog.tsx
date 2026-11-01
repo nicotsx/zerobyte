@@ -155,8 +155,9 @@ function OrganizationConfigImportDialog({ organization }: { organization: Import
 
 					<p className="text-sm text-muted-foreground">
 						Stop active tasks and successfully unmount network volumes before importing. Retry unmounting
-						any volumes in an error state. Idle directory sources can remain. Imported local paths require
-						review; dependent schedules stay disabled until validated on this server.
+						any volumes in an error state. Idle directory and trusted filesystem sources can remain.
+						Imported local paths require review; dependent schedules stay disabled until validated on this
+						server.
 					</p>
 
 					<form onSubmit={(event) => event.preventDefault()} className="space-y-4">
@@ -176,7 +177,7 @@ function OrganizationConfigImportDialog({ organization }: { organization: Import
 							<SecretInput
 								id="settings-export-passphrase"
 								value={exportPassphrase}
-								onChange={(event) => setExportPassphrase(event.target.value)}
+								onChange={setExportPassphrase}
 								autoComplete="off"
 								minLength={CONFIG_TRANSFER_PASSPHRASE_MIN_LENGTH}
 								maxLength={CONFIG_TRANSFER_PASSPHRASE_MAX_LENGTH}
