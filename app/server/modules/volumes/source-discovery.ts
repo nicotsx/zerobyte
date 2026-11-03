@@ -1,3 +1,4 @@
+import { assertSharedAgentAllowed } from "~/server/lib/shared-instance-policy";
 import {
 	normalizeTrustedSourceRelativePath,
 	trustedRootAllows,
@@ -52,6 +53,7 @@ export const validateTrustedRoot = async (
 	organizationId: string,
 	purpose: TrustedRootPurpose = "backup",
 ) => {
+	assertSharedAgentAllowed(agentId);
 	const local = agentId === LOCAL_AGENT_ID;
 	if (!local && !serverHasRuntimeFeature("remoteAgents"))
 		throw new ServiceUnavailableError("Remote agents are disabled on this instance.");

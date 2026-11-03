@@ -11,6 +11,7 @@
 		"recovery-key-and-repository-passwords",
 		"repository-maintenance",
 		"oidc-sso",
+		"shared-instances",
 		"provisioning",
 		"reverse-proxy",
 		"tailscale",

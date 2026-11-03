@@ -74,6 +74,9 @@ export function AppSidebar() {
 	const isSettingsMode = location.pathname === "/settings" || location.pathname.startsWith("/settings/");
 	const footerOverlaySide = isCollapsed ? "right" : "top";
 
+	const visibleItems = items.filter(
+		(item) => item.url !== "/notifications" || permissions.hasRuntimeFeature("notifications"),
+	);
 	const settingsGroups = getVisibleSettingsGroups(permissions);
 	const activeSettingsPage = findSettingsPageByPath(location.pathname);
 
@@ -211,7 +214,7 @@ export function AppSidebar() {
 						<SidebarGroup>
 							<SidebarGroupContent>
 								<SidebarMenu>
-									{items.map((item) => (
+									{visibleItems.map((item) => (
 										<SidebarNavigationItem
 											key={item.title}
 											title={item.title}

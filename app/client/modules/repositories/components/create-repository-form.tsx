@@ -1,3 +1,4 @@
+import { usePermissions } from "~/client/hooks/use-permissions";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useState } from "react";
 import { useForm, useWatch } from "react-hook-form";
@@ -141,6 +142,7 @@ export const CreateRepositoryForm = ({
 	);
 
 	const { capabilities } = useSystemInfo();
+	const localFilesystem = usePermissions().hasRuntimeFeature("localFilesystem");
 	const isBackendAllowed = (backend: RepositoryBackend) => capabilities.repositoryBackends.includes(backend);
 	const scrollToFirstError = useScrollToFormError();
 
@@ -181,9 +183,9 @@ export const CreateRepositoryForm = ({
 								onValueChange={(value) => {
 									const currentValues = form.getValues();
 									const selectedBackend = value as keyof ReturnType<typeof defaultValuesForType>;
-									const backendDefaultValues = defaultValuesForType(constants.REPOSITORY_BASE)[
-										selectedBackend
-									];
+									const backendDefaultValues = defaultValuesForType(
+										localFilesystem ? constants.REPOSITORY_BASE : "",
+									)[selectedBackend];
 									const autoCheckEnabled = currentValues.autoCheckEnabled ?? true;
 									const resetValues = {
 										name: currentValues.name,

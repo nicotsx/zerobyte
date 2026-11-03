@@ -1,3 +1,4 @@
+import { assertSharedOperationAllowed } from "~/server/lib/shared-instance-policy";
 import { logger } from "@zerobyte/core/node";
 import { toMessage } from "./errors";
 import { safeExec } from "@zerobyte/core/node";
@@ -12,6 +13,7 @@ const rcloneEnv = {
  * @returns Array of remote names
  */
 export async function listRcloneRemotes(): Promise<string[]> {
+	assertSharedOperationAllowed("rclone");
 	const result = await safeExec({ command: "rclone", args: ["listremotes"], env: rcloneEnv });
 
 	if (result.exitCode !== 0) {
@@ -38,6 +40,7 @@ export async function listRcloneRemotes(): Promise<string[]> {
 export async function getRcloneRemoteInfo(
 	remote: string,
 ): Promise<{ type: string; config: Record<string, string> } | null> {
+	assertSharedOperationAllowed("rclone");
 	try {
 		const result = await safeExec({ command: "rclone", args: ["config", "show", remote], env: rcloneEnv });
 

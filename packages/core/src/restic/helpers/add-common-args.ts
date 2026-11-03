@@ -12,6 +12,8 @@ export const addCommonArgs = (
 		args.push("--json");
 	}
 
+	if (env._DISABLE_CACHE === "true") args.push("--no-cache");
+
 	if (env._SFTP_SSH_ARGS) {
 		const sftpOption = `sftp.args=${env._SFTP_SSH_ARGS}`;
 

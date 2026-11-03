@@ -1,3 +1,4 @@
+import { requireAgentAccess } from "../helpers/auth";
 import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
@@ -5,7 +6,7 @@ import { Deferred, Effect, Option } from "effect";
 import { logger } from "@zerobyte/core/node";
 import { config } from "../../../core/config";
 import { deriveLocalAgentToken } from "../helpers/tokens";
-import { AGENT_BUNDLE_PATH } from "../constants";
+import { AGENT_BUNDLE_PATH, LOCAL_AGENT_ID } from "../constants";
 
 type LocalAgentState = { localAgent: ChildProcess | null };
 
@@ -66,6 +67,8 @@ export const stopLocalAgentProcess = (child: ChildProcess, exited = waitForLocal
 
 export const spawnLocalAgentProcess = (runtime: LocalAgentState, controllerUrl: string) =>
 	Effect.gen(function* () {
+		yield* requireAgentAccess(LOCAL_AGENT_ID);
+
 		const sourceEntryPoint = path.join(process.cwd(), "apps", "agent", "src", "index.ts");
 
 		if (config.__prod__ && !existsSync(AGENT_BUNDLE_PATH)) {

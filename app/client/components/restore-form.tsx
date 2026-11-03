@@ -1,3 +1,4 @@
+import { usePermissions } from "~/client/hooks/use-permissions";
 import { useCallback, useState, type ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { AlertTriangle, ChevronRight, Download, RotateCcw, Square } from "lucide-react";
@@ -89,9 +90,13 @@ export function RestoreForm({ repository, snapshot, returnPath }: RestoreFormPro
 	const { sourceMachine, queryBasePath, displayBasePath } = snapshot.restore;
 	const source = sourceMachine.status === "available" ? sourceMachine : null;
 	const hosted = repository.agentId && repository.agentId !== "local";
-	const destinationOptions = getRestoreDestinationOptions(snapshot.restore).filter(
-		(option) => !hosted || option.id !== "serverFolder",
-	);
+	const localFilesystem = usePermissions().hasRuntimeFeature("localFilesystem");
+	const destinationOptions = getRestoreDestinationOptions(snapshot.restore).filter((option) => {
+		if (option.id === "serverFolder") return localFilesystem && !hosted;
+		if (option.id === "original") return localFilesystem || Boolean(sourceMachine.name) || option.needsSourceSetup;
+
+		return true;
+	});
 	const availableDestinations = destinationOptions.filter((option) => option.unavailableReason === null);
 
 	const [requestedDestination, setRequestedDestination] = useState<RestoreDestinationId | null>(null);
@@ -318,6 +323,11 @@ export function RestoreForm({ repository, snapshot, returnPath }: RestoreFormPro
 						title="Destination"
 						description="Choose where the restored files are written."
 					>
+						{destinationOptions.length === 0 && (
+							<output>
+								No source machine is available for this snapshot. Restores to the server are disabled.
+							</output>
+						)}
 						<RestoreDestinationPicker
 							options={destinationOptions}
 							value={destination}

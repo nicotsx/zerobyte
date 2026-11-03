@@ -32,7 +32,9 @@ export const LocalRepositoryForm = ({ form, exactPath, mode, repositoryBase, age
 	const [agentId, trustedRootId] = useWatch({ control: form.control, name: ["agentId", "trustedRootId"] });
 
 	const permissions = usePermissions();
-	const onAnotherMachine = agentId !== undefined && agentId !== BUILT_IN_LOCAL_AGENT_ID;
+	const includeServer = permissions.hasRuntimeFeature("localFilesystem");
+	const selectedMachine = agentId ?? (includeServer ? BUILT_IN_LOCAL_AGENT_ID : "");
+	const onAnotherMachine = selectedMachine !== BUILT_IN_LOCAL_AGENT_ID;
 	const selectMachine = mode === "create" && permissions.hasRuntimeFeature("remoteAgents");
 	const machinesQuery = useQuery({ ...listSourceMachinesOptions(), enabled: selectMachine || onAnotherMachine });
 	const machines = machinesQuery.data ?? [];
@@ -51,8 +53,8 @@ export const LocalRepositoryForm = ({ form, exactPath, mode, repositoryBase, age
 							<FormLabel>Machine</FormLabel>
 							<MachineSelect
 								machines={machines}
-								includeServer
-								value={field.value ?? BUILT_IN_LOCAL_AGENT_ID}
+								includeServer={includeServer}
+								value={selectedMachine}
 								onValueChange={(value) => {
 									field.onChange(value);
 									form.setValue("trustedRootId", undefined);
@@ -82,7 +84,7 @@ export const LocalRepositoryForm = ({ form, exactPath, mode, repositoryBase, age
 				</FormItem>
 			)}
 
-			{onAnotherMachine && !machine && (
+			{onAnotherMachine && agentId && !machine && (
 				<p className="text-sm text-muted-foreground">
 					{machinesQuery.isLoading ? "Loading machine…" : "Machine unavailable."}
 				</p>

@@ -1,3 +1,4 @@
+import { serverHasRuntimeFeature } from "~/server/lib/permission-service";
 import { createFileRoute } from "@tanstack/react-router";
 import { createServerFn } from "@tanstack/react-start";
 import { getRequestHeaders } from "@tanstack/react-start/server";
@@ -13,6 +14,7 @@ const getRecoveryKeyUserState = createServerFn({ method: "GET" }).handler(async 
 	const passwordAuthSupported = isPasswordAuthSupported();
 
 	return {
+		configurationImportAllowed: serverHasRuntimeFeature("configurationImport"),
 		passwordAuthSupported,
 		recoveryProviders: session?.user ? await getRecoveryPasswordProviders(session.user.id) : [],
 		hasPassword: passwordAuthSupported && session?.user ? await userHasPassword(session.user.id) : false,
@@ -37,10 +39,12 @@ export const Route = createFileRoute("/(auth)/download-recovery-key")({
 });
 
 function RouteComponent() {
-	const { passwordAuthSupported, hasPassword, recoveryProviders, userId, runtime } = Route.useLoaderData();
+	const { configurationImportAllowed, passwordAuthSupported, hasPassword, recoveryProviders, userId, runtime } =
+		Route.useLoaderData();
 
 	return (
 		<DownloadRecoveryKeyPage
+			configurationImportAllowed={configurationImportAllowed}
 			passwordAuthSupported={passwordAuthSupported}
 			hasPassword={hasPassword}
 			recoveryProviders={recoveryProviders}

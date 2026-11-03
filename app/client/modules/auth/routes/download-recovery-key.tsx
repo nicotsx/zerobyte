@@ -26,6 +26,7 @@ const RECOVERY_KEY_PASSWORD_REQUIRED_MESSAGE =
 	"Downloading the recovery key requires a local password. Ask an operator to run `docker exec -it zerobyte bun run cli reset-password` for your user, then sign in with that password and try again.";
 
 type Props = {
+	configurationImportAllowed?: boolean;
 	passwordAuthSupported: boolean;
 	hasPassword: boolean;
 	recoveryProviders: InstanceSocialProvider[];
@@ -34,6 +35,7 @@ type Props = {
 };
 
 export function DownloadRecoveryKeyPage({
+	configurationImportAllowed = true,
 	passwordAuthSupported,
 	hasPassword,
 	recoveryProviders,
@@ -264,19 +266,23 @@ export function DownloadRecoveryKeyPage({
 				</div>
 			</form>
 
-			<div className="my-6 border-t border-border/60" />
+			{configurationImportAllowed && (
+				<>
+					<div className="my-6 border-t border-border/60" />
 
-			<details>
-				<Button asChild variant="link" className="list-none px-0">
-					<summary>
-						<Upload className="mr-2 size-4" />
-						Import configuration
-					</summary>
-				</Button>
-				<div className="mt-6">
-					<ConfigImportForm onSuccess={setImportWarnings} />
-				</div>
-			</details>
+					<details>
+						<Button asChild variant="link" className="list-none px-0">
+							<summary>
+								<Upload className="mr-2 size-4" />
+								Import configuration
+							</summary>
+						</Button>
+						<div className="mt-6">
+							<ConfigImportForm onSuccess={setImportWarnings} />
+						</div>
+					</details>
+				</>
+			)}
 		</AuthLayout>
 	);
 }

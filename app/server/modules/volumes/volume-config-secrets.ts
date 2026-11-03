@@ -1,3 +1,4 @@
+import { assertSharedOperationAllowed } from "~/server/lib/shared-instance-policy";
 import { smbConfigSchema, webdavConfigSchema, sftpConfigSchema, type BackendConfig } from "@zerobyte/contracts/volumes";
 import { cryptoUtils, type SecretTransformer } from "~/server/utils/crypto";
 import {
@@ -87,10 +88,12 @@ export const mapVolumeConfigSecrets = async (
 };
 
 export const encryptVolumeConfig = async (config: BackendConfig): Promise<BackendConfig> => {
+	assertSharedOperationAllowed("localFilesystem");
 	return await mapVolumeConfigSecrets(config, sealNewSecret);
 };
 
 export const decryptVolumeConfig = async (config: BackendConfig): Promise<BackendConfig> => {
+	assertSharedOperationAllowed("localFilesystem");
 	return await mapVolumeConfigSecrets(config, cryptoUtils.resolveSecret);
 };
 
@@ -115,6 +118,7 @@ export const prepareVolumeConfigUpdate = async (
 	stored: BackendConfig,
 	submitted: BackendConfig,
 ): Promise<{ config: BackendConfig; changed: boolean }> => {
+	assertSharedOperationAllowed("localFilesystem");
 	switch (submitted.backend) {
 		case "smb":
 			return await prepareSecretConfigUpdate(

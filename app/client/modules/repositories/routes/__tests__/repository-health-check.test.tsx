@@ -5,7 +5,7 @@ import { STORED_SECRET } from "~/lib/stored-secret";
 
 const navigateMock = vi.fn(async () => {});
 
-const testState = vi.hoisted(() => ({ remoteAgents: false }));
+const testState = vi.hoisted(() => ({ remoteAgents: false, localFilesystem: true }));
 
 vi.mock("@tanstack/react-router", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("@tanstack/react-router")>();
@@ -27,7 +27,8 @@ vi.mock("~/server/lib/functions/server-constants", () => ({
 vi.mock("~/client/hooks/use-permissions", () => ({
 	usePermissions: () => ({
 		can: () => false,
-		hasRuntimeFeature: (feature: string) => feature === "remoteAgents" && testState.remoteAgents,
+		hasRuntimeFeature: (feature: string) =>
+			feature === "remoteAgents" ? testState.remoteAgents : testState.localFilesystem,
 	}),
 }));
 
@@ -69,6 +70,7 @@ const selectBackend = async (backend: string) => {
 afterEach(() => {
 	navigateMock.mockClear();
 	testState.remoteAgents = false;
+	testState.localFilesystem = true;
 	cleanup();
 });
 
@@ -163,6 +165,7 @@ test.each(["nas", "local"])(
 	"keeps repository settings and submits only the selected machine's directory (%s)",
 	async (target) => {
 		testState.remoteAgents = true;
+		testState.localFilesystem = target === "local";
 		let submittedBody: Record<string, unknown> | undefined;
 
 		server.use(
@@ -198,6 +201,7 @@ test.each(["nas", "local"])(
 		await userEvent.type(await screen.findByLabelText("Name"), "Repository 1");
 		await selectBackend("Local");
 		await userEvent.click(screen.getByRole("combobox", { name: "Machine" }));
+		if (target === "nas") expect(screen.queryByRole("option", { name: "This server" })).toBeNull();
 		await userEvent.click(await screen.findByRole("option", { name: "NAS · Online" }));
 		await userEvent.click(await screen.findByRole("button", { name: "Choose directory" }));
 		expect(screen.queryByText("Photos")).toBeNull();

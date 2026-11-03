@@ -2,6 +2,7 @@ import { isAgentRepository } from "@zerobyte/contracts/backup-context";
 import { normalizeRelativePath, validateTrustedRoot } from "../volumes/source-discovery";
 import { LOCAL_AGENT_ID } from "../agents/constants";
 import { assertAgentOnline, repositoryRestic } from "~/server/modules/repositories/repository-restic";
+import { assertSharedOperationAllowed, assertSharedRepositoryAllowed } from "~/server/lib/shared-instance-policy";
 import * as os from "node:os";
 import nodePath from "node:path";
 import { and, eq } from "drizzle-orm";
@@ -129,6 +130,8 @@ const prepareRepositoryLocation = async (
 	config: RepositoryConfig,
 	uniqueSubdirectory?: string,
 ): Promise<RepositoryConfig> => {
+	assertSharedRepositoryAllowed(config, agentId);
+
 	if (agentId === LOCAL_AGENT_ID) {
 		if (config.backend !== "local") return config;
 		if (config.trustedRootId !== undefined) {
@@ -369,6 +372,7 @@ const restoreSnapshot = async (
 	assertAgentOnline(repository.agentId);
 	const { targetPath, targetAgentId, targetFolder, ...restoreExecutionOptions } = options ?? {};
 	const destination = readRestoreDestination({ targetPath, targetAgentId, targetFolder });
+	if (destination.kind === "server") assertSharedOperationAllowed("localFilesystem");
 	if (isAgentRepository(repository) && destination.agentId !== repository.agentId) {
 		throw new BadRequestError("Restore this repository on the machine that stores it.");
 	}
@@ -608,6 +612,8 @@ const updateRepository = async (shortId: ShortId, updates: UpdateRepositoryBody)
 		throw new BadRequestError("Repository backend cannot be changed");
 	}
 
+	assertSharedRepositoryAllowed(parsedConfig, existing.agentId);
+
 	const existingConfig = repositoryConfigSchema.safeParse(existing.config).data ?? existing.config;
 
 	if (updates.config && parsedConfig.backend === "local" && existingConfig.backend === "local") {
@@ -696,6 +702,7 @@ const execResticCommand = async (
 	onStderr: (line: string) => void,
 	signal?: AbortSignal,
 ) => {
+	assertSharedOperationAllowed("devPanel");
 	const organizationId = getOrganizationId();
 	const repository = await requireRepository(shortId);
 

@@ -1,4 +1,5 @@
 import { normalizeTrustedSourceRelativePath } from "@zerobyte/contracts/volumes";
+import { assertSharedOperationAllowed } from "~/server/lib/shared-instance-policy";
 import { rcloneRemoteNameSchema } from "@zerobyte/core/restic";
 import { validateCustomResticParams } from "@zerobyte/core/restic/server";
 import { config as serverConfig } from "~/server/core/config";
@@ -241,6 +242,7 @@ const createWarnings = (payload: ConfigTransferModel, capabilities: SystemInfoDt
 export const prepareImport = async (
 	payload: ConfigTransferModel,
 ): Promise<{ prepared: PreparedImport; warnings: string[] }> => {
+	assertSharedOperationAllowed("configurationImport");
 	const normalizedPayload = normalizeImportedNames(payload);
 	validateBackendReferences(normalizedPayload);
 	validateSchedules(normalizedPayload.backupSchedules);

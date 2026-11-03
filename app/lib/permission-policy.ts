@@ -8,7 +8,13 @@ export type RuntimeFeature =
 	| "remoteVolumeBackends"
 	| "apiKeys"
 	| "remoteAgents"
-	| "passwordAuthentication";
+	| "passwordAuthentication"
+	| "localFilesystem"
+	| "configurationImport"
+	| "notifications"
+	| "webhooks"
+	| "customResticParams"
+	| "customRepositoryTls";
 
 export const RUNTIME_FEATURES = {
 	server: {
@@ -18,6 +24,12 @@ export const RUNTIME_FEATURES = {
 		remoteVolumeBackends: true,
 		apiKeys: true,
 		passwordAuthentication: true,
+		localFilesystem: true,
+		configurationImport: true,
+		notifications: true,
+		webhooks: true,
+		customResticParams: true,
+		customRepositoryTls: true,
 		remoteAgents: true,
 	},
 	desktop: {
@@ -27,6 +39,12 @@ export const RUNTIME_FEATURES = {
 		remoteVolumeBackends: false,
 		apiKeys: false,
 		passwordAuthentication: false,
+		localFilesystem: true,
+		configurationImport: true,
+		notifications: true,
+		webhooks: true,
+		customResticParams: true,
+		customRepositoryTls: true,
 		remoteAgents: false,
 	},
 } as const satisfies Record<Runtime, Record<RuntimeFeature, boolean>>;

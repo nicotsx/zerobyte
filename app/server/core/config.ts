@@ -39,6 +39,8 @@ const envSchema = z
 		GITHUB_CLIENT_SECRET: z.string().trim().optional(),
 		ENABLE_DEV_PANEL: z.string().default("false"),
 		ENABLE_REMOTE_AGENTS: z.string().default("false"),
+		SHARED_INSTANCE: z.enum(["true", "false"]).default("false"),
+		SHARED_STORAGE_ORIGINS: z.string().default(""),
 		ZEROBYTE_AGENT_ALLOW_INSECURE_HTTP: z.string().default("false"),
 		WEBHOOK_ALLOWED_ORIGINS: z.string().optional(),
 		PROVISIONING_PATH: z.string().optional(),
@@ -68,6 +70,54 @@ const envSchema = z
 				code: "custom",
 				message: "GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET are required when GITHUB_SSO_ENABLED is true.",
 			});
+		}
+
+		const sharedStorageOrigins: string[] = [];
+		for (const value of s.SHARED_STORAGE_ORIGINS.split(",")
+			.map((value) => value.trim())
+			.filter(Boolean)) {
+			try {
+				const url = new URL(value);
+				if (
+					url.hostname.includes("*") ||
+					url.protocol !== "https:" ||
+					url.username ||
+					url.password ||
+					url.pathname !== "/" ||
+					url.search ||
+					url.hash
+				) {
+					throw new Error("Invalid storage origin");
+				}
+				sharedStorageOrigins.push(url.origin);
+			} catch {
+				ctx.addIssue({
+					code: "custom",
+					message:
+						"SHARED_STORAGE_ORIGINS must contain exact HTTPS origins without credentials, paths, queries or fragments.",
+				});
+			}
+		}
+
+		if (s.SHARED_INSTANCE === "true") {
+			if (s.ZEROBYTE_RUNTIME !== "server" || s.ENABLE_REMOTE_AGENTS !== "true") {
+				ctx.addIssue({
+					code: "custom",
+					message: "SHARED_INSTANCE requires server runtime and ENABLE_REMOTE_AGENTS=true.",
+				});
+			}
+			if (
+				s.ENABLE_DEV_PANEL === "true" ||
+				s.PROVISIONING_PATH ||
+				s.DISABLE_RATE_LIMITING === "true" ||
+				s.ZEROBYTE_AGENT_ALLOW_INSECURE_HTTP === "true"
+			) {
+				ctx.addIssue({
+					code: "custom",
+					message:
+						"SHARED_INSTANCE forbids provisioning, the dev panel, disabled rate limiting and insecure agent connections.",
+				});
+			}
 		}
 
 		let baseUrl = unquote(s.BASE_URL);
@@ -186,6 +236,10 @@ const envSchema = z
 				allowSignup: s.GITHUB_SSO_ALLOW_SIGNUP === "true",
 				clientId: s.GITHUB_CLIENT_ID ?? "",
 				clientSecret: s.GITHUB_CLIENT_SECRET ?? "",
+			},
+			sharedInstance: {
+				enabled: s.SHARED_INSTANCE === "true",
+				storageOrigins: [...new Set(sharedStorageOrigins)],
 			},
 			flags: {
 				disableRateLimiting: s.DISABLE_RATE_LIMITING === "true" || s.NODE_ENV === "test",

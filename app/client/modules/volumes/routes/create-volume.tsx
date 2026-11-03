@@ -26,7 +26,8 @@ export function CreateVolumePage() {
 	const formId = useId();
 	const permissions = usePermissions();
 
-	const [sourceHost, setSourceHost] = useState<"local" | "remote">("local");
+	const localFilesystem = permissions.hasRuntimeFeature("localFilesystem");
+	const [sourceHost, setSourceHost] = useState<"local" | "remote">(localFilesystem ? "local" : "remote");
 
 	const createVolume = useMutation({
 		...createVolumeMutation(),
@@ -77,26 +78,28 @@ export function CreateVolumePage() {
 						<fieldset className="space-y-2">
 							<legend className="text-sm font-medium">Files are on</legend>
 							<div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-								{sourceHostOptions.map((option) => (
-									<label
-										key={option.value}
-										className={cn(
-											"flex min-h-11 cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-sm transition-colors",
-											sourceHost === option.value && "border-primary bg-primary/5",
-										)}
-									>
-										<input
-											type="radio"
-											name="source-host"
-											value={option.value}
-											checked={sourceHost === option.value}
-											onChange={() => setSourceHost(option.value)}
-											className="size-4 accent-primary"
-										/>
-										<option.icon className="size-4 text-muted-foreground" aria-hidden="true" />
-										{option.label}
-									</label>
-								))}
+								{sourceHostOptions
+									.filter((option) => localFilesystem || option.value !== "local")
+									.map((option) => (
+										<label
+											key={option.value}
+											className={cn(
+												"flex min-h-11 cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-sm transition-colors",
+												sourceHost === option.value && "border-primary bg-primary/5",
+											)}
+										>
+											<input
+												type="radio"
+												name="source-host"
+												value={option.value}
+												checked={sourceHost === option.value}
+												onChange={() => setSourceHost(option.value)}
+												className="size-4 accent-primary"
+											/>
+											<option.icon className="size-4 text-muted-foreground" aria-hidden="true" />
+											{option.label}
+										</label>
+									))}
 							</div>
 						</fieldset>
 					)}

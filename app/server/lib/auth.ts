@@ -56,6 +56,12 @@ export const auth = betterAuth({
 	},
 	hooks: {
 		before: createAuthMiddleware(async (ctx) => {
+			if (config.sharedInstance.enabled && (ctx.path.startsWith("/sso/") || ctx.path === "/sign-in/sso")) {
+				throw new APIError("FORBIDDEN", {
+					message: "Organization identity providers are disabled on shared instances.",
+				});
+			}
+
 			await enforceInstanceSocialLinking(ctx);
 			const ssoContext = await ssoIntegration.beforeAuthRequest(ctx);
 

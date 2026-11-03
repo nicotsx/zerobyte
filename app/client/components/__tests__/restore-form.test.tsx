@@ -9,6 +9,12 @@ import type { Repository } from "~/client/lib/types";
 import { fromAny } from "@total-typescript/shoehorn";
 import { RestoreSnapshotPage } from "~/client/modules/repositories/routes/restore-snapshot";
 
+const permissions = vi.hoisted(() => ({ localFilesystem: true }));
+
+vi.mock("~/client/hooks/use-permissions", () => ({
+	usePermissions: () => ({ can: () => true, hasRuntimeFeature: () => permissions.localFilesystem }),
+}));
+
 vi.mock("@tanstack/react-router", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("@tanstack/react-router")>();
 
@@ -165,6 +171,7 @@ const renderRestoreFormWithPrefetchedTask = async (task: TaskResponse) => {
 };
 
 beforeEach(() => {
+	permissions.localFilesystem = true;
 	MockEventSource.reset();
 	globalThis.EventSource = MockEventSource as unknown as typeof EventSource;
 	server.use(http.get("/api/v1/tasks", () => HttpResponse.json([])));
@@ -229,6 +236,22 @@ describe("RestoreForm", () => {
 		expect(await screen.findByText(reason)).toBeTruthy();
 		expect(screen.getByRole("radio", { name: "Original location" }).hasAttribute("disabled")).toBe(true);
 		expect(screen.getByRole("radio", { name: "A folder on this server", checked: true })).toBeTruthy();
+	});
+
+	test("shared mode gives no server fallback when the snapshot has no source machine", async () => {
+		permissions.localFilesystem = false;
+		server.use(snapshotFilesHandler);
+		render(
+			<RestoreForm
+				repository={fromAny({ shortId: repositoryId, name: "Repo 1" })}
+				snapshot={snapshotFixture(snapshotId)}
+				returnPath="/repositories/repo-1"
+			/>,
+		);
+
+		expect(await screen.findByText(/Restores to the server are disabled/)).toBeTruthy();
+		expect(screen.queryByRole("radio", { name: "A folder on this server" })).toBeNull();
+		expect(screen.queryByRole("radio", { name: "Original location" })).toBeNull();
 	});
 
 	test("an offline source disables its destinations and falls back to a server folder", async () => {

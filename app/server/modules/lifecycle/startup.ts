@@ -1,3 +1,4 @@
+import { serverHasRuntimeFeature } from "~/server/lib/permission-service";
 import { CleanupDanglingVolumeMountsJob } from "../../jobs/cleanup-dangling";
 import { Scheduler } from "../../core/scheduler";
 import { db } from "../../db/db";
@@ -129,7 +130,8 @@ export const prepareStartup = async (bootstrapStartedAt?: number) => {
 export const activateScheduledJobs = async () => {
 	await Scheduler.start();
 
-	Scheduler.build(CleanupDanglingVolumeMountsJob).schedule("*/5 * * * *");
+	if (serverHasRuntimeFeature("localFilesystem"))
+		Scheduler.build(CleanupDanglingVolumeMountsJob).schedule("*/5 * * * *");
 	Scheduler.build(VolumeHealthCheckJob).schedule("*/30 * * * *");
 	Scheduler.build(RepositoryHealthCheckJob).schedule("50 12 * * *");
 	Scheduler.build(BackupExecutionJob).schedule("* * * * *");

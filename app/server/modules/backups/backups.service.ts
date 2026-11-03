@@ -1,3 +1,4 @@
+import { assertSharedBackupOptionsAllowed } from "~/server/lib/shared-instance-policy";
 import { and, eq, inArray, lt } from "drizzle-orm";
 import { NotFoundError, BadRequestError, ConflictError } from "http-errors-enhanced";
 import { getMirrorIncompatibility } from "~/server/utils/backend-compatibility";
@@ -87,6 +88,7 @@ const listSchedules = async () => {
 };
 
 const createSchedule = async (data: CreateBackupScheduleBody) => {
+	assertSharedBackupOptionsAllowed(data);
 	const organizationId = getOrganizationId();
 	const error = validateScheduleTiming(data);
 	if (error) {
@@ -174,6 +176,7 @@ const matchSchedulePrimary = ({ id, organizationId, repositoryId }: BackupSchedu
 const primaryChanged = () => new ConflictError("The primary repository changed. Reload the schedule and try again.");
 
 const updateSchedule = async (scheduleIdOrShortId: number | string, data: UpdateBackupScheduleBody) => {
+	assertSharedBackupOptionsAllowed(data);
 	const organizationId = getOrganizationId();
 	const schedule = await getScheduleByIdOrShortId(scheduleIdOrShortId);
 

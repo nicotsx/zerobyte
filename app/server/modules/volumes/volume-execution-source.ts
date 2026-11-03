@@ -1,3 +1,4 @@
+import { assertSharedAgentAllowed } from "~/server/lib/shared-instance-policy";
 import { Effect } from "effect";
 import { BadRequestError, ServiceUnavailableError } from "http-errors-enhanced";
 import type { FilesystemCommand } from "@zerobyte/contracts/agent-protocol";
@@ -9,6 +10,7 @@ import { LOCAL_AGENT_ID } from "../agents/constants";
 import { getLocalFilesystemSource, getVolumePath } from "./helpers";
 
 export const assembleVolumeExecutionSource = (volume: Volume): FilesystemSource => {
+	assertSharedAgentAllowed(volume.agentId);
 	if (volume.sourceKind === "filesystem") {
 		return { rootId: volume.trustedRootId, relativePath: volume.relativePath };
 	}

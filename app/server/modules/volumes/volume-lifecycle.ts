@@ -1,3 +1,4 @@
+import { assertSharedAgentAllowed, assertSharedOperationAllowed } from "~/server/lib/shared-instance-policy";
 import { and, eq } from "drizzle-orm";
 import { BadRequestError, NotFoundError } from "http-errors-enhanced";
 import { logger } from "@zerobyte/core/node";
@@ -18,6 +19,7 @@ import { findVolume } from "./volume-queries";
 type EnsureHealthyVolumeResult = { ready: true; remounted: boolean } | { ready: false; reason: string };
 
 export const runVolumeBackendOperation = async (volume: Volume, operation: "mount" | "unmount" | "checkHealth") => {
+	assertSharedOperationAllowed("localFilesystem");
 	if (volume.sourceKind !== "managed")
 		throw new BadRequestError("Trusted filesystem sources do not support mount operations");
 	if (volume.agentId !== LOCAL_AGENT_ID)
@@ -29,6 +31,7 @@ export const runVolumeBackendOperation = async (volume: Volume, operation: "moun
 
 const mountLoadedVolume = async (volume: Volume, signal?: AbortSignal) => {
 	signal?.throwIfAborted();
+	assertSharedAgentAllowed(volume.agentId);
 
 	const organizationId = getOrganizationId();
 

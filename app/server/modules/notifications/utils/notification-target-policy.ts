@@ -1,3 +1,4 @@
+import { assertSharedOperationAllowed } from "~/server/lib/shared-instance-policy";
 import { BadRequestError } from "http-errors-enhanced";
 import type { NotificationConfig } from "~/schemas/notifications";
 import { config } from "~/server/core/config";
@@ -146,6 +147,7 @@ export const assertNotificationTargetAllowed = (
 	notificationConfig: NotificationConfig,
 	allowedTargets: readonly string[],
 ) => {
+	assertSharedOperationAllowed("notifications");
 	const target = getNotificationTarget(notificationConfig);
 	if (!target) {
 		return;

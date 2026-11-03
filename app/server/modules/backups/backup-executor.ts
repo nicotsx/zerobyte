@@ -1,3 +1,4 @@
+import { assertSharedBackupOptionsAllowed } from "~/server/lib/shared-instance-policy";
 import type { BackupSchedule, Volume, Repository } from "../../db/schema";
 import { config } from "../../core/config";
 import type { BackupRunPayload } from "@zerobyte/contracts/agent-protocol";
@@ -29,6 +30,7 @@ const createBackupRunPayload = async ({
 	organizationId,
 	signal,
 }: BackupExecutionRequest): Promise<BackupRunPayload> => {
+	assertSharedBackupOptionsAllowed(schedule);
 	const customResticParams = schedule.customResticParams ?? [];
 	const needsIgnoreInode = volume.type !== null && FUSE_VOLUME_BACKENDS.has(volume.type);
 	const hasIgnoreInode = customResticParams.includes(IGNORE_INODE_FLAG);

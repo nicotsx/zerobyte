@@ -1,10 +1,13 @@
 import type { SafeSpawnParamsLines, SpawnResult } from "../node/spawn";
 import type { Readable } from "node:stream";
+import type { RepositoryConfig } from "./schemas";
 import type { ResticSnapshotSummaryDto } from "./restic-dto";
 
 export interface ResticDeps {
 	resolveSecret: (encrypted: string) => Promise<string>;
 	getOrganizationResticPassword: (organizationId: string) => Promise<string>;
+	validateRepositoryConfig?: (config: RepositoryConfig) => void | Promise<void>;
+	disableCache?: boolean;
 	resticCacheDir: string;
 	resticPassFile: string;
 	defaultExcludes: string[];

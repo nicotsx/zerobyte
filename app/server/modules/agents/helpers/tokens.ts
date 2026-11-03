@@ -1,3 +1,4 @@
+import { serverHasRuntimeFeature } from "~/server/lib/permission-service";
 import crypto from "node:crypto";
 import { AGENT_TOKEN_PREFIX, parseAgentToken } from "@zerobyte/contracts/agent-token";
 import { db } from "~/server/db/db";
@@ -28,6 +29,7 @@ export const createAgentToken = async (agentId: string, credentialVersion: numbe
 export const deriveLocalAgentToken = () => cryptoUtils.deriveSecret("zerobyte:local-agent-token");
 
 export const validateLocalAgentToken = async (token: string): Promise<AgentIdentity | null> => {
+	if (!serverHasRuntimeFeature("localFilesystem")) return null;
 	if (!cryptoUtils.timingSafeEqualString(token, await deriveLocalAgentToken())) return null;
 
 	return {

@@ -3,7 +3,7 @@ import type { CreateVolumeData, ListSourceMachinesResponse } from "~/client/api-
 import { HttpResponse, http, server } from "~/test/msw/server";
 import { cleanup, render, screen, userEvent, waitFor } from "~/test/test-utils";
 
-const testState = vi.hoisted(() => ({ remoteAgents: true }));
+const testState = vi.hoisted(() => ({ remoteAgents: true, localFilesystem: true }));
 
 vi.mock("@tanstack/react-router", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("@tanstack/react-router")>();
@@ -25,7 +25,10 @@ vi.mock("~/client/hooks/use-system-info", () => ({
 vi.mock("~/client/hooks/use-permissions", () => ({
 	usePermissions: () => ({
 		can: () => false,
-		hasRuntimeFeature: (feature: string) => feature === "remoteAgents" && testState.remoteAgents,
+		hasRuntimeFeature: (feature: string) =>
+			feature === "localFilesystem"
+				? testState.localFilesystem
+				: feature === "remoteAgents" && testState.remoteAgents,
 	}),
 }));
 
@@ -42,6 +45,7 @@ const remoteMachine = {
 
 afterEach(() => {
 	testState.remoteAgents = true;
+	testState.localFilesystem = true;
 	cleanup();
 });
 
@@ -82,4 +86,14 @@ test("submits a remote source without managed configuration", async () => {
 			relativePath: "",
 		}),
 	);
+});
+
+test("shared instances offer only organization-owned remote machines", async () => {
+	testState.localFilesystem = false;
+	server.use(http.get("/api/v1/volumes/source-machines", () => HttpResponse.json([remoteMachine])));
+	render(<CreateVolumePage />);
+
+	expect(await screen.findByLabelText("Machine")).toBeTruthy();
+	expect(screen.queryByLabelText("This server")).toBeNull();
+	expect(screen.queryByLabelText("Backend")).toBeNull();
 });

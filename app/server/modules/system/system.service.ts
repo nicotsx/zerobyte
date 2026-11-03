@@ -8,40 +8,17 @@ import { logger } from "@zerobyte/core/node";
 import { db } from "../../db/db";
 import { appMetadataTable } from "../../db/schema";
 import { PASSWORD_LOGIN_DISABLED_KEY, REGISTRATION_ENABLED_KEY } from "~/server/core/constants";
-import type { BackendType } from "@zerobyte/contracts/volumes";
-import type { RepositoryBackend } from "@zerobyte/core/restic";
-import { serverHasRuntimeFeature } from "~/server/lib/permission-service";
+import { getStorageBackends } from "~/server/lib/permission-service";
 import { ForbiddenError } from "http-errors-enhanced";
 
 const CACHE_TTL = 60 * 60;
 
 const getSystemInfo = async () => {
 	const capabilities = await getCapabilities();
-	const volumeBackends: BackendType[] = ["directory"];
-	const repositoryBackends: RepositoryBackend[] = ["local", "s3", "r2", "gcs", "azure", "sftp", "rest"];
-
-	if (serverHasRuntimeFeature("remoteVolumeBackends")) {
-		if (capabilities.sysAdmin) {
-			volumeBackends.push("nfs", "smb", "webdav", "sftp");
-		}
-
-		if (capabilities.sysAdmin && capabilities.rclone) {
-			volumeBackends.push("rclone");
-		}
-
-		if (capabilities.rclone) {
-			repositoryBackends.push("rclone");
-		}
-	}
 
 	return {
 		runtime: config.runtime,
-		capabilities: {
-			rclone: capabilities.rclone,
-			sysAdmin: capabilities.sysAdmin,
-			volumeBackends,
-			repositoryBackends,
-		},
+		capabilities: { ...capabilities, ...getStorageBackends(capabilities) },
 	};
 };
 

@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
 		trustProxy: false,
 		baseUrl: "http://agents.example.com",
 		flags: { enableRemoteAgents: true, allowInsecureAgentHttp: false },
+		sharedInstance: { enabled: false, storageOrigins: [] },
 	},
 	getController: vi.fn(),
 	validateToken: vi.fn(),

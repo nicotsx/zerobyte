@@ -1,3 +1,4 @@
+import { usePermissions } from "~/client/hooks/use-permissions";
 import { FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from "~/client/components/ui/form";
 import { Textarea } from "~/client/components/ui/textarea";
 import { type UseFormReturn } from "react-hook-form";
@@ -123,6 +124,7 @@ const WebhookFields = ({ form, phase }: WebhookFieldsProps) => {
 };
 
 export const AdvancedSection = ({ form }: AdvancedSectionProps) => {
+	const permissions = usePermissions();
 	return (
 		<>
 			<FormField
@@ -174,9 +176,8 @@ export const AdvancedSection = ({ form }: AdvancedSectionProps) => {
 					</FormItem>
 				)}
 			/>
-			{WEBHOOK_PHASES.map((phase) => (
-				<WebhookFields key={phase.name} form={form} phase={phase} />
-			))}
+			{permissions.hasRuntimeFeature("webhooks") &&
+				WEBHOOK_PHASES.map((phase) => <WebhookFields key={phase.name} form={form} phase={phase} />)}
 			<FormField
 				control={form.control}
 				name="compressionMode"
@@ -207,28 +208,30 @@ export const AdvancedSection = ({ form }: AdvancedSectionProps) => {
 					</FormItem>
 				)}
 			/>
-			<FormField
-				control={form.control}
-				name="customResticParamsText"
-				render={({ field }) => (
-					<FormItem>
-						<FormLabel>Custom restic parameters</FormLabel>
-						<FormControl>
-							<Textarea
-								{...field}
-								placeholder="--exclude-larger-than 500M&#10;--no-scan&#10;--read-concurrency 8"
-								className="font-mono text-sm min-h-24"
-							/>
-						</FormControl>
-						<FormDescription>
-							Advanced: enter one restic flag per line (e.g.{" "}
-							<code className="bg-muted px-1 rounded">--exclude-larger-than 500M</code>). Only the
-							supported flag list is accepted.
-						</FormDescription>
-						<FormMessage />
-					</FormItem>
-				)}
-			/>
+			{permissions.hasRuntimeFeature("customResticParams") && (
+				<FormField
+					control={form.control}
+					name="customResticParamsText"
+					render={({ field }) => (
+						<FormItem>
+							<FormLabel>Custom restic parameters</FormLabel>
+							<FormControl>
+								<Textarea
+									{...field}
+									placeholder="--exclude-larger-than 500M&#10;--no-scan&#10;--read-concurrency 8"
+									className="font-mono text-sm min-h-24"
+								/>
+							</FormControl>
+							<FormDescription>
+								Advanced: enter one restic flag per line (e.g.{" "}
+								<code className="bg-muted px-1 rounded">--exclude-larger-than 500M</code>). Only the
+								supported flag list is accepted.
+							</FormDescription>
+							<FormMessage />
+						</FormItem>
+					)}
+				/>
+			)}
 		</>
 	);
 };

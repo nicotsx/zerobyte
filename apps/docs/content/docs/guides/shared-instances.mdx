@@ -1,0 +1,63 @@
+---
+title: Shared instances
+description: Run an opt-in restricted controller for users with separate organizations and remote machines
+---
+
+Shared mode disables access to the controller's filesystem through backup operations. Users enroll machines into their own organization, select explicitly advertised roots on those machines, and choose a repository on the same machine or approved cloud storage. Existing self-hosted deployments retain their current behavior by default.
+
+## Configure the instance
+
+Create the instance administrator before enabling shared mode or opening public registration. Stop the server before changing deployment mode.
+
+```dotenv
+SHARED_INSTANCE=true
+ENABLE_REMOTE_AGENTS=true
+
+# Optional, only for S3 or R2
+SHARED_STORAGE_ORIGINS=https://s3.example.com,https://account-id.r2.cloudflarestorage.com
+```
+
+`SHARED_STORAGE_ORIGINS` accepts exact HTTPS origins, including an explicit port if needed. Wildcards, user information, paths, queries and fragments are rejected. Leave it empty to use only agent folders. Only the operator can change it through the environment; organization owners and instance administrators cannot relax deployment policy through the UI or API.
+
+Configure Google/GitHub and public registration as described in [SSO](/docs/guides/oidc-sso). Shared mode does not change your authentication settings. For social-only access, set `DISABLE_PASSWORD_LOGIN=true`. Local passwords can still authorize recovery-key downloads and encrypted configuration exports.
+
+## Available operations
+
+- Enroll remote agents into the user's organization and use the roots those agents explicitly advertise.
+- To store backups on the source machine, enable `allowRepository` on an agent root, select **Local**, and choose the machine and folder. The repository stays on that machine. Live operations require the agent to be online.
+- Back up those sources to S3 or R2 using tenant-provided access and secret keys.
+- Browse remote repositories, inspect snapshots, run repository maintenance, and restore to authorized source machines. Browser downloads are available only for S3 and R2.
+- Export the current organization's configuration and recovery key with the existing authorization checks.
+
+The controller stores application metadata and encrypted credentials. The agent runs Restic for its own repositories. For S3 and R2, the controller runs Restic for repository metadata, maintenance and snapshot downloads. Restic's controller-side cache is disabled in shared mode. Temporary credential files remain private and are cleaned up by the existing execution lifecycle. Backups execute on the source agent and upload directly to storage.
+
+## Disabled operations
+
+- The built-in local agent, its token authentication, filesystem browsing, and command dispatch.
+- Server-managed sources, including local directories, NFS, SMB, WebDAV, SFTP and rclone mounts.
+- Repositories on the controller and server-wide rclone remotes, as well as GCS, Azure, REST and SFTP repository backends in this initial shared mode.
+- Restoring snapshots onto the controller.
+- Custom TLS certificates and disabled TLS verification for storage. Configure a publicly trusted certificate on the approved endpoint.
+- Configuration imports, which could introduce references to local or otherwise disallowed resources.
+- Organization-managed OIDC providers, outbound notifications, backup webhooks, and custom Restic flags. Instance-wide Google/GitHub remain operator-configured.
+- Provisioning files, the dev panel, disabled request rate limiting and insecure HTTP agent connections. Configuring any of these together with shared mode prevents startup.
+
+These restrictions apply to direct API requests and execution paths, including jobs using previously saved resources. Hiding a UI control is not the enforcement mechanism. No instance or organization role bypasses the mode.
+
+## Switching an existing installation
+
+Startup checks run before the agent controller, mounts and scheduled jobs. Shared mode refuses to start if there is no instance administrator, or if stored resources contain local/server-managed sources, disallowed repository configurations, notification destinations, organization identity providers, webhooks or custom Restic parameters. Existing resources are retained; they are never deleted or silently converted.
+
+Resolve the reported resources while the instance is still private and running in its original mode, stop it, and enable shared mode again. Changes to transferable resource formats and the agent wire protocol are not required by this mode; remote agents continue using the existing compatibility handshake.
+
+## Deployment requirements
+
+Treat this as a restricted application deployment mode, not an operating-system sandbox or a complete SaaS platform.
+
+Run the controller as a dedicated unprivileged identity/container, without host mounts, a Docker socket, cloud instance credentials, mount capabilities, or shared operator rclone/SSH credentials. Keep the database and `APP_SECRET` private. Give each tenant's storage keys access only to that tenant's intended bucket.
+
+Enforce outbound networking outside the application: permit the operator's storage endpoints and identity providers, and block cloud metadata, loopback, private/control-plane networks and unintended destinations. Approve only storage origins whose DNS and behavior you trust. The origin list validates submitted configuration; it cannot constrain DNS changes or redirects inside external tools. Agents need their own appropriately restricted credentials and filesystem roots.
+
+Before accepting strangers, also configure account/organization quotas, workload limits, monitoring, abuse handling, proxy-level rate limits and storage quotas. The existing request limiter is not a per-tenant resource quota. This feature does not claim protection against every malicious repository response, external-tool vulnerability, or resource-exhaustion attack.
+
+Test a separate shared instance first. Verify that an organization owner cannot browse the controller, create a repository on the controller, import a configuration or choose another organization's machine, while a backup from an owned remote agent still works.

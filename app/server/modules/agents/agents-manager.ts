@@ -1,3 +1,4 @@
+import { requireAgentAccess } from "./helpers/auth";
 import { logger } from "@zerobyte/core/node";
 import type {
 	BackupRunPayload,
@@ -596,6 +597,8 @@ export const startLocalAgent = () => {
 	const runtime = getAgentRuntimeState();
 	const start = runtime.lifecycleSemaphore.withPermits(1)(
 		Effect.gen(function* () {
+			yield* requireAgentAccess(LOCAL_AGENT_ID);
+
 			const supervisor = runtime.localAgentSupervisor;
 			if (supervisor && supervisor.fiber.pollUnsafe() === undefined) {
 				const child = runtime.localAgent;

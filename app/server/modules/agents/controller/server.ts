@@ -1,3 +1,5 @@
+import { serverHasRuntimeFeature } from "~/server/lib/permission-service";
+import { requireAgentAccess } from "../helpers/auth";
 import { Cause, Effect, Stream, SubscriptionRef, type Duration } from "effect";
 import { logger } from "@zerobyte/core/node";
 import { toMessage } from "@zerobyte/core/utils";
@@ -79,6 +81,9 @@ export const createAgentController = (onEvent: (event: AgentManagerEvent) => voi
 
 	const open = (data: AgentConnectionData, transport: ControllerTransport) =>
 		Effect.gen(function* () {
+			if (data.agentKind === "local" && !serverHasRuntimeFeature("localFilesystem")) {
+				return closeTransport(transport, 1008, "local_agent_disabled");
+			}
 			if (!running) return closeTransport(transport, 1008, "controller_stopping");
 
 			const connection: AgentConnection = createAgentConnection(data, transport, {
@@ -110,10 +115,14 @@ export const createAgentController = (onEvent: (event: AgentManagerEvent) => voi
 		admits: (connection: AgentConnection) => boolean,
 		createMessage: () => ControllerMessage,
 	) =>
-		Effect.suspend(() => {
+		Effect.gen(function* () {
+			yield* requireAgentAccess(agentId);
+
 			const connection = connections.get(agentId);
 
-			return connection && admits(connection) ? connection.send(createMessage()) : Effect.succeed(false);
+			if (!connection || !admits(connection)) return false;
+
+			return yield* connection.send(createMessage());
 		});
 
 	const runSocketEffect = (data: AgentConnectionData, effect: Effect.Effect<void>) =>
@@ -239,31 +248,34 @@ export const createAgentController = (onEvent: (event: AgentManagerEvent) => voi
 			),
 
 		runFilesystemCommand: (agentId: string, organizationId: string, command: FilesystemCommand) =>
-			Effect.suspend(() => {
+			Effect.gen(function* () {
+				yield* requireAgentAccess(agentId);
+
 				const connection = connections.get(agentId);
+				if (!connection?.canRunFilesystemCommand(command, organizationId)) return null;
 
-				if (!connection?.canRunFilesystemCommand(command, organizationId)) return Effect.succeed(null);
-
-				return connection.runFilesystemCommand(command);
+				return yield* connection.runFilesystemCommand(command);
 			}),
 
 		runResticCommand: (agentId: string, request: ResticCommandRequest) =>
-			Effect.suspend(() => {
+			Effect.gen(function* () {
+				yield* requireAgentAccess(agentId);
+
 				const connection = connections.get(agentId);
 
 				if (request.signal?.aborted)
-					return Effect.fail(new Error(`Restic command ${request.command.name} was cancelled`));
-				if (!connection?.canRunRestic(request)) return Effect.succeed(null);
+					return yield* Effect.fail(new Error(`Restic command ${request.command.name} was cancelled`));
+				if (!connection?.canRunRestic(request)) return null;
 				if (!connection.canUseRepository(request.repositoryConfig)) {
-					return Effect.fail(
+					return yield* Effect.fail(
 						new Error("Check the storage permissions for this repository folder on the machine."),
 					);
 				}
 				if (agentsService.isJobDispatchFenced(agentId)) {
-					return Effect.fail(new Error("The agent is updating. Try again after the update finishes."));
+					return yield* Effect.fail(new Error("The agent is updating. Try again after the update finishes."));
 				}
 
-				return connection.runResticCommand(request);
+				return yield* connection.runResticCommand(request);
 			}),
 	};
 };

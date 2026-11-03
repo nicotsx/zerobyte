@@ -1,3 +1,5 @@
+import { serverHasRuntimeFeature } from "~/server/lib/permission-service";
+import { assertSharedOperationAllowed } from "~/server/lib/shared-instance-policy";
 import { and, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SQLiteUpdateSetSource } from "drizzle-orm/sqlite-core";
@@ -28,9 +30,10 @@ const presentAgent = (agent: Agent, release: Parameters<typeof agentUpdates.pres
 
 const listOrganizationAgents = (organizationId: string) =>
 	Effect.gen(function* () {
+		const remote = { organizationId, kind: "remote" } as const;
 		const rows = yield* Effect.promise(async () =>
 			db.query.agentsTable.findMany({
-				where: { OR: [{ kind: "local" }, { AND: [{ organizationId }, { kind: "remote" }] }] },
+				where: !serverHasRuntimeFeature("localFilesystem") ? remote : { OR: [{ kind: "local" }, remote] },
 				orderBy: { createdAt: "asc" },
 			}),
 		);
@@ -52,6 +55,7 @@ const getOrganizationRemoteAgent = async (organizationId: string, agentId: strin
 };
 
 const ensureLocalAgent = async () => {
+	assertSharedOperationAllowed("localFilesystem");
 	const existing = await getAgent(LOCAL_AGENT_ID);
 
 	if (existing) return existing;

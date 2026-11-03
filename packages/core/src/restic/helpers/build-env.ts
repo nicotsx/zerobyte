@@ -35,12 +35,16 @@ export const buildEnv = async (
 	organizationId: string,
 	deps: ResticDeps,
 ): Promise<ResticEnv> => {
+	await deps.validateRepositoryConfig?.(config);
+
 	const goMaxProcs = Number(process.env.GOMAXPROCS);
 
 	const env: ResticEnv = {
 		RESTIC_CACHE_DIR: deps.resticCacheDir,
 		PATH: process.env.PATH || "/usr/local/bin:/usr/bin:/bin",
 	};
+	if (deps.disableCache) env._DISABLE_CACHE = "true";
+
 	if (Number.isInteger(goMaxProcs) && goMaxProcs > 0) {
 		env.GOMAXPROCS = goMaxProcs.toString();
 	}

@@ -1,3 +1,4 @@
+import { assertSharedAgentAllowed } from "~/server/lib/shared-instance-policy";
 import { and, eq } from "drizzle-orm";
 import { BadRequestError, ConflictError, InternalServerError, NotFoundError } from "http-errors-enhanced";
 import { db } from "../../db/db";
@@ -185,6 +186,7 @@ const updateFilesystemVolume = async (
 		throw new BadRequestError("Filesystem sources cannot have managed backend fields");
 
 	const agentId = data.agentId ?? existing.agentId;
+	assertSharedAgentAllowed(agentId);
 	const trustedRootId = data.trustedRootId ?? existing.trustedRootId;
 	const relativePath = normalizeRelativePath(data.relativePath ?? existing.relativePath);
 	const locationChanged =

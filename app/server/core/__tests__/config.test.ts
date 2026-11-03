@@ -35,6 +35,35 @@ describe("parseConfig", () => {
 		vi.restoreAllMocks();
 	});
 
+	test("shared mode is opt-in and storage origins default to deny-all", () => {
+		expect(parseConfig(createEnv()).sharedInstance).toEqual({ enabled: false, storageOrigins: [] });
+		const shared = parseConfig(
+			createEnv({
+				SHARED_INSTANCE: "true",
+				ENABLE_REMOTE_AGENTS: "true",
+				SHARED_STORAGE_ORIGINS: "https://storage.example.com/,https://storage.example.com",
+			}),
+		);
+		expect(shared.sharedInstance).toEqual({ enabled: true, storageOrigins: ["https://storage.example.com"] });
+	});
+
+	test.each([
+		{ ENABLE_REMOTE_AGENTS: "false" },
+		{ ZEROBYTE_RUNTIME: "desktop" },
+		{ ENABLE_DEV_PANEL: "true" },
+		{ PROVISIONING_PATH: "/operator/config.json" },
+		{ DISABLE_RATE_LIMITING: "true" },
+		{ ZEROBYTE_AGENT_ALLOW_INSECURE_HTTP: "true" },
+		{ SHARED_STORAGE_ORIGINS: "http://storage.example.com" },
+		{ SHARED_STORAGE_ORIGINS: "https://storage.example.com/path" },
+		{ SHARED_STORAGE_ORIGINS: "https://*.example.com" },
+	])("rejects incompatible shared-mode configuration %j", (overrides) => {
+		expectParseConfigToExit(
+			createEnv({ SHARED_INSTANCE: "true", ENABLE_REMOTE_AGENTS: "true", ...overrides }),
+			"SHARED_",
+		);
+	});
+
 	test("leaves instance auth settings under database control when env overrides are unset", () => {
 		const config = parseConfig(createEnv());
 
@@ -173,6 +202,7 @@ describe("parseConfig", () => {
 		);
 
 		expect(config).toEqual({
+			sharedInstance: { enabled: false, storageOrigins: [] },
 			__prod__: false,
 			environment: "development",
 			serverIp: "0.0.0.0",

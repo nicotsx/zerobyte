@@ -228,3 +228,20 @@ test("shows import warnings until the user acknowledges them", async () => {
 	await userEvent.click(screen.getByRole("button", { name: "I understand, continue" }));
 	expect(mockNavigate).toHaveBeenCalledWith({ to: "/volumes", replace: true });
 });
+
+test("shared onboarding does not offer configuration import", async () => {
+	const { DownloadRecoveryKeyPage } = await import("../download-recovery-key");
+	render(
+		<DownloadRecoveryKeyPage
+			configurationImportAllowed={false}
+			passwordAuthSupported
+			hasPassword={false}
+			recoveryProviders={["google"]}
+			userId="tenant"
+			runtime="server"
+		/>,
+	);
+
+	expect(screen.getByLabelText("Create Your Recovery Password")).toBeTruthy();
+	expect(screen.queryByText("Import configuration")).toBeNull();
+});

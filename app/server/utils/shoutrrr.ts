@@ -1,3 +1,4 @@
+import { assertSharedOperationAllowed } from "~/server/lib/shared-instance-policy";
 import { logger, safeExec, sanitizeSensitiveData } from "@zerobyte/core/node";
 import { toMessage } from "./errors";
 
@@ -20,6 +21,7 @@ const truncateUtf8 = (value: string, maxBytes: number, suffix: string) => {
 };
 
 export async function sendNotification(params: SendNotificationParams) {
+	assertSharedOperationAllowed("notifications");
 	const { shoutrrrUrl } = params;
 	let { title, body } = params;
 

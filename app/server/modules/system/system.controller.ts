@@ -1,3 +1,4 @@
+import { assertSharedOperationAllowed } from "~/server/lib/shared-instance-policy";
 import { Hono } from "hono";
 import { validator } from "hono-openapi";
 import {
@@ -237,6 +238,7 @@ export const systemController = new Hono()
 		},
 	)
 	.post("/config-import", requireOrgAdmin, importConfigDto, validator("json", importConfigBodySchema), async (c) => {
+		assertSharedOperationAllowed("configurationImport");
 		const user = c.get("user");
 		const organizationId = getOrganizationId();
 		const body = c.req.valid("json");

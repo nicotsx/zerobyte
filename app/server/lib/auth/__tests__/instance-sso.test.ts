@@ -281,24 +281,33 @@ describe.each(["google", "github"] as const)("%s instance sign-in", (provider) =
 		expect(await db.query.account.findFirst({ where: { providerId: "credential" } })).toBeUndefined();
 	});
 
-	test("social provider signup creates a personal organization and an owner session with recovery-key onboarding", async () => {
-		const response = await signInWithSocial();
+	test.each([false, true])(
+		"social signup preserves organization ownership and recovery onboarding with shared mode=%s",
+		async (shared) => {
+			const originalPolicy = config.sharedInstance;
+			config.sharedInstance = { ...originalPolicy, enabled: shared };
+			try {
+				const response = await signInWithSocial();
 
-		expect(response.status).toBe(302);
-		expect(response.headers.get("location")).toBe("/download-recovery-key");
-		const user = await db.query.usersTable.findFirst({ where: { email: "alice@example.com" } });
-		expect(user).toMatchObject({ role: "user", emailVerified: true, hasDownloadedResticPassword: false });
-		expect(user?.username).toBeTruthy();
+				expect(response.status).toBe(302);
+				expect(response.headers.get("location")).toBe("/download-recovery-key");
+				const user = await db.query.usersTable.findFirst({ where: { email: "alice@example.com" } });
+				expect(user).toMatchObject({ role: "user", emailVerified: true, hasDownloadedResticPassword: false });
+				expect(user?.username).toBeTruthy();
 
-		const membership = await db.query.member.findFirst({
-			where: { userId: user!.id },
-			with: { organization: { with: { secrets: true } } },
-		});
-		expect(membership).toMatchObject({ role: "owner", organization: { name: "Alice's Workspace" } });
-		expect(membership?.organization.secrets?.resticPassword).toBeTruthy();
-		const session = await db.query.sessionsTable.findFirst({ where: { userId: user!.id } });
-		expect(session?.activeOrganizationId).toBe(membership?.organizationId);
-	});
+				const membership = await db.query.member.findFirst({
+					where: { userId: user!.id },
+					with: { organization: { with: { secrets: true } } },
+				});
+				expect(membership).toMatchObject({ role: "owner", organization: { name: "Alice's Workspace" } });
+				expect(membership?.organization.secrets?.resticPassword).toBeTruthy();
+				const session = await db.query.sessionsTable.findFirst({ where: { userId: user!.id } });
+				expect(session?.activeOrganizationId).toBe(membership?.organizationId);
+			} finally {
+				config.sharedInstance = originalPolicy;
+			}
+		},
+	);
 
 	test("social signup and recovery remain available when password login is disabled and registration is enabled", async () => {
 		const originalOverrides = config.authPolicyOverrides;
