@@ -4,6 +4,7 @@ import { db } from "./helpers/db";
 import { gotoAndWaitForAppReady } from "./helpers/page";
 
 const origin = `http://${process.env.SERVER_IP ?? "localhost"}:4096`;
+const linkOrigin = "http://zerobyte-http.example.test:4096";
 const issuer = process.env.E2E_TINYAUTH_ORIGIN ?? "https://tinyauth.example.com:5557";
 const providerId = "test-oidc-member-link";
 const email = "explicitlink@example.com";
@@ -17,13 +18,29 @@ async function post<T = unknown>(api: APIRequestContext, url: string, data: Reco
 	return (await response.json()) as T;
 }
 
-async function signInAtProvider(page: Page, providerEmail: string) {
+async function postAsMember(page: Page, url: string, data: Record<string, string>) {
+	const result = await page.evaluate(
+		async ({ url, data }) => {
+			const response = await fetch(url, {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify(data),
+			});
+
+			return { ok: response.ok, body: await response.text() };
+		},
+		{ url, data },
+	);
+	expect(result.ok, `${url}: ${result.body}`).toBe(true);
+}
+
+async function signInAtProvider(page: Page, providerEmail: string, appOrigin = origin) {
 	await page.locator('input[name="username"]').fill(providerEmail);
 	await page.locator('input[name="password"]').fill(password);
 	await page.locator('button[type="submit"]').click();
 
 	const authorize = page.getByRole("button", { name: /authorize|allow/i });
-	const returnedToApp = () => new URL(page.url()).origin === origin;
+	const returnedToApp = () => new URL(page.url()).origin === appOrigin;
 	await expect.poll(async () => returnedToApp() || (await authorize.isVisible())).toBe(true);
 	if (!returnedToApp()) await authorize.click();
 }
@@ -67,9 +84,10 @@ async function setupExistingMembers(page: Page, otherPage: Page) {
 			);
 			organizationId = invitation.organizationId;
 
-			await post(memberPage.request, "/api/auth/sign-in/email", { email: memberEmail, password });
-			await post(memberPage.request, "/api/auth/organization/accept-invitation", { invitationId: invitation.id });
-			await post(memberPage.request, "/api/auth/organization/set-active", { organizationId });
+			await gotoAndWaitForAppReady(memberPage, "/login");
+			await postAsMember(memberPage, "/api/auth/sign-in/email", { email: memberEmail, password });
+			await postAsMember(memberPage, "/api/auth/organization/accept-invitation", { invitationId: invitation.id });
+			await postAsMember(memberPage, "/api/auth/organization/set-active", { organizationId });
 		}
 
 		await post(owner, "/api/auth/sso/register", {
@@ -91,26 +109,40 @@ async function setupExistingMembers(page: Page, otherPage: Page) {
 	}
 }
 
-async function linkSso(page: Page, providerEmail: string) {
+async function linkSso(page: Page, providerEmail: string, appOrigin = origin) {
 	await gotoAndWaitForAppReady(page, "/settings?scope=personal");
-	await page.getByRole("button", { name: "Link SSO" }).click();
+	const [authorizationRequest] = await Promise.all([
+		page.waitForRequest((request) => {
+			const url = new URL(request.url());
+			return request.isNavigationRequest() && url.origin === issuer && url.searchParams.has("redirect_uri");
+		}),
+		page.getByRole("button", { name: "Link SSO" }).click(),
+	]);
+
+	const authorizationUrl = new URL(authorizationRequest.url());
+	expect(authorizationUrl.searchParams.get("redirect_uri")).toBe(`${appOrigin}/api/auth/sso/callback/${providerId}`);
+
 	await page.waitForURL((url) => url.origin === issuer);
-	await signInAtProvider(page, providerEmail);
+	await signInAtProvider(page, providerEmail, appOrigin);
 }
 
 async function getSessionId(page: Page) {
 	const response = await page.request.get("/api/auth/get-session");
 	expect(response.ok()).toBe(true);
 	const { session } = (await response.json()) as { session: { id: string } };
+
 	return session.id;
 }
 
-test("an existing member can link their own SSO identity from personal settings", async ({ browser, page }) => {
-	const otherContext = await browser.newContext({ baseURL: origin, ignoreHTTPSErrors: true });
+test("an existing member can link their own SSO identity over HTTP on a non-loopback hostname", async ({
+	browser,
+	page,
+}) => {
+	const otherContext = await browser.newContext({ baseURL: linkOrigin, ignoreHTTPSErrors: true });
 	const otherPage = await otherContext.newPage();
 	const organizationId = await setupExistingMembers(page, otherPage);
 
-	await linkSso(otherPage, otherEmail);
+	await linkSso(otherPage, otherEmail, linkOrigin);
 	await expect(otherPage.getByText("Linked", { exact: true })).toBeVisible();
 	await otherContext.close();
 

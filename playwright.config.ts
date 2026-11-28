@@ -26,7 +26,7 @@ export default defineConfig({
 			use: {
 				...devices["Desktop Chrome"],
 				launchOptions: {
-					args: ["--host-rules=MAP tinyauth.example.com 127.0.0.1"],
+					args: ["--host-rules=MAP tinyauth.example.com 127.0.0.1, MAP zerobyte-http.example.test 127.0.0.1"],
 				},
 			},
 			dependencies: ["setup"],

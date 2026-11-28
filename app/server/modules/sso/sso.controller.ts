@@ -105,6 +105,7 @@ export const ssoController = new Hono()
 				{ userId: session.user.id, sessionId: session.session.id, email, organizationId, providerId },
 				() =>
 					auth.api.signInSSO({
+						request: c.req.raw,
 						headers,
 						asResponse: true,
 						body: {
