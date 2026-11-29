@@ -35,6 +35,7 @@ export const createControllerSession = (
 		builtinLocal?: boolean;
 		excludedPaths?: string[];
 		resticVersion?: string;
+		resticCommand?: string;
 		updateJobs?: UpdateJobs;
 		updateTrial?: AgentCapabilities["updateTrial"];
 	},
@@ -166,7 +167,7 @@ export const createControllerSession = (
 	};
 
 	const sessionResticDeps = (password: string) => {
-		const deps = resticDeps(password);
+		const deps = resticDeps(password, options.resticCommand);
 
 		return { ...deps, defaultExcludes: [...deps.defaultExcludes, ...excludedPaths] };
 	};

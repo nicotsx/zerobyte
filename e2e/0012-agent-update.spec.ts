@@ -15,7 +15,7 @@ async function json<T>(response: APIResponse): Promise<T> {
 	return response.json();
 }
 
-test("a systemd agent updates from Machines and runs its next backup", async ({ page }) => {
+test("a systemd agent adopts bundled Restic through Machines and runs its next backup", async ({ page }) => {
 	test.setTimeout(180_000);
 	const {
 		E2E_AGENT_UPDATE_ORIGIN: origin,
@@ -23,8 +23,9 @@ test("a systemd agent updates from Machines and runs its next backup", async ({ 
 		E2E_AGENT_UPDATE_INITIAL: initial,
 		E2E_AGENT_UPDATE_TARGET: target,
 		E2E_AGENT_UPDATE_DIGEST: digest,
+		E2E_AGENT_UPDATE_RESTIC: resticVersion,
 	} = process.env;
-	if (!origin || !container || !initial || !target || !digest) {
+	if (!origin || !container || !initial || !target || !digest || !resticVersion) {
 		throw new Error("Missing agent update test configuration. Run `bun run test:e2e:agent-update`.");
 	}
 
@@ -64,7 +65,15 @@ test("a systemd agent updates from Machines and runs its next backup", async ({ 
 		[
 			"sh",
 			"-ec",
-			`mkdir -p /backup-source /etc/systemd/system/${service}.d
+			`mkdir -p /backup-source /etc/systemd/system/${service}.d /agent-test-bin
+		 cat > /agent-test-bin/restic <<'RESTIC'
+#!/bin/sh
+if [ "$1" = version ]; then exec /usr/bin/restic version; fi
+echo "Host Restic is disabled for agent jobs in this test" >&2
+exit 1
+RESTIC
+		 chmod 755 /agent-test-bin/restic
+		 printf '[Service]\\nEnvironment=PATH=/agent-test-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\\n' > /etc/systemd/system/${service}.d/test-restic.conf
 		 printf 'updated agent backup fixture\\n' > /backup-source/example.txt
 		 printf '[Service]\\nEnvironment=NODE_EXTRA_CA_CERTS=/e2e/tls.pem\\n' > /etc/systemd/system/${service}.d/test-ca.conf
 		 NODE_EXTRA_CA_CERTS=/e2e/tls.pem /e2e/zerobyte-agent-old install --controller https://127.0.0.1:8443 --code-stdin --root /backup-source`,
@@ -72,12 +81,14 @@ test("a systemd agent updates from Machines and runs its next backup", async ({ 
 		`${token}\n`,
 	);
 	const mainPid = () => Number(docker(["systemctl", "show", service, "--property=MainPID", "--value"]));
+	const hostRestic = docker(["/usr/bin/restic", "version"]);
 	const oldPid = mainPid();
 	expect(oldPid).toBeGreaterThan(0);
 
 	await gotoAndWaitForAppReady(page, "/settings/organization/machines");
 	const row = page.getByRole("listitem").filter({ has: page.getByRole("heading", { name, exact: true }) });
 	await expect(row.getByText(`Agent ${initial}`)).toBeVisible();
+	await expect(row.getByText(`Restic ${hostRestic.split(" ")[1]}`)).toBeVisible();
 	await expect(row.getByText("Update available")).toBeVisible();
 	await row.getByRole("button", { name: `Update agent for ${name}` }).click();
 	const dialog = page.getByRole("alertdialog");
@@ -88,6 +99,7 @@ test("a systemd agent updates from Machines and runs its next backup", async ({ 
 		timeout: 90_000,
 	});
 	await expect(row.getByText(`Agent ${target}`)).toBeVisible();
+	await expect(row.getByText(`Restic ${resticVersion}`)).toBeVisible();
 	await expect.poll(() => docker(["systemctl", "show", service, "--property=ActiveState", "--value"])).toBe("active");
 	await expect
 		.poll(
@@ -100,8 +112,22 @@ test("a systemd agent updates from Machines and runs its next backup", async ({ 
 		.toBe(true);
 	expect(docker(["sha256sum", "/usr/local/bin/zerobyte-agent"]).split(/\s+/, 1)[0]).toBe(digest);
 
-	const agents = await json<ListAgentsResponse>(await page.request.get("/api/v1/agents"));
-	const updated = agents.find(({ id }) => id === agent.id);
+	expect(docker(["/usr/bin/restic", "version"])).toBe(hostRestic);
+
+	const getAgent = async () => {
+		const agents = await json<ListAgentsResponse>(await page.request.get("/api/v1/agents"));
+		return agents.find(({ id }) => id === agent.id);
+	};
+	const previousReadyAt = (await getAgent())?.lastReadyAt ?? 0;
+	const updatedPid = mainPid();
+
+	docker(["chmod", "0755", "/usr/local/bin/.zerobyte-agent-update"]);
+	docker(["systemctl", "restart", service]);
+	expect(mainPid()).toBeGreaterThan(0);
+	expect(mainPid()).not.toBe(updatedPid);
+	await expect.poll(async () => (await getAgent())?.lastReadyAt ?? 0).toBeGreaterThan(previousReadyAt);
+
+	const updated = await getAgent();
 	expect(updated?.status).toBe("online");
 	expect(updated?.capabilities.agentVersion).toBe(target);
 	const root = updated?.capabilities.trustedRoots?.[0];

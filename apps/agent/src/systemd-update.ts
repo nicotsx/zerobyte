@@ -93,6 +93,11 @@ export function assertTrustedUpdateDirectory(installDir: string, directory: stri
 	if (!safeSystemPath(directory, "directory")) throw new Error("Untrusted agent update directory");
 }
 
+export function assertPrivateUpdateDirectory(installDir: string, directory: string) {
+	assertTrustedUpdateDirectory(installDir, directory);
+	if ((lstatSync(directory).mode & 0o077) !== 0) throw new Error("Agent update directory must be private");
+}
+
 export function detectManagedSystemd(config: string, builtinLocal: boolean) {
 	if (process.platform !== "linux" || builtinLocal || process.getuid?.() !== 0) return undefined;
 	if (process.env[SYSTEMD_UPDATE_ENV] !== "1" || !process.env.INVOCATION_ID || !process.env.NOTIFY_SOCKET)
@@ -125,13 +130,12 @@ export function canUpdateSystemd(service: ManagedSystemd) {
 	if (!isSystemdServiceCgroup(readFileSync("/proc/self/cgroup", "utf8"))) return false;
 
 	const { binary, directory } = service;
-	assertTrustedUpdateDirectory(dirname(binary), directory);
+	assertPrivateUpdateDirectory(dirname(binary), directory);
 
 	return (
 		realpathSync(binary) === binary &&
 		realpathSync(directory) === directory &&
 		safeSystemPath(binary, "file") &&
-		(lstatSync(directory).mode & 0o077) === 0 &&
 		safeSystemPath(join(directory, "recover"), "file") &&
 		sameFile(binary, "/proc/self/exe")
 	);

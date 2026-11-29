@@ -52,7 +52,7 @@ const options = (overrides: Partial<AgentOptions["configuration"]> = {}): AgentO
 		roots: [],
 		...overrides,
 	},
-	resticVersion: "0.18.1",
+	restic: { command: "restic", version: "0.18.1" },
 	builtinLocal: false,
 });
 
@@ -162,6 +162,7 @@ test("each connection gets a session with the configured roots and versions", as
 	expect(createControllerSession).toHaveBeenCalledTimes(2);
 	expect(createControllerSession).toHaveBeenLastCalledWith(expect.any(TestWebSocket), {
 		resticVersion: "0.18.1",
+		resticCommand: "restic",
 		trustedRoots: roots,
 		builtinLocal: false,
 		excludedPaths: ["/var/lib/zerobyte-agent/agent.json"],

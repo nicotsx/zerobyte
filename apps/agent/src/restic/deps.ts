@@ -6,7 +6,7 @@ import { unquote } from "@zerobyte/core/utils";
 
 export const getResticCommand = () => unquote(process.env.RESTIC_COMMAND ?? "restic");
 
-export const resticDeps = (password: string): ResticDeps => {
+export const resticDeps = (password: string, resticCommand = getResticCommand()): ResticDeps => {
 	const local = process.env.ZEROBYTE_BUILTIN_LOCAL_AGENT === "1";
 	const stateDirectory = local ? "/var/lib/zerobyte" : path.join(homedir(), ".cache", "zerobyte-agent");
 	const repositoryBase = process.env.ZEROBYTE_REPOSITORIES_DIR || path.join(stateDirectory, "repositories");
@@ -14,8 +14,6 @@ export const resticDeps = (password: string): ResticDeps => {
 	const resticPassFile = process.env.RESTIC_PASS_FILE || path.join(stateDirectory, "data", "restic.pass");
 	const rcloneDirectory = process.env.RCLONE_CONFIG_DIR || "/root/.config/rclone";
 	const rcloneConfigFile = path.join(rcloneDirectory, "rclone.conf");
-	const resticCommand = getResticCommand();
-
 	const defaultExcludes = [resticPassFile, repositoryBase, resticCacheDir];
 
 	return {

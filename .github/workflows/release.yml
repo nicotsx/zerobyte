@@ -116,21 +116,28 @@ jobs:
       - name: Build executable
         env:
           ZEROBYTE_AGENT_VERSION: ${{ github.ref_name }}
-        run: >-
-          bun run build:agent --target=${{ matrix.target }}
-          --outfile=.output/agent-binaries/zerobyte-agent-linux-${{ matrix.arch }}
+        run: |
+          bash apps/agent/scripts/download-restic.sh "${{ matrix.arch }}" "$RUNNER_TEMP/zerobyte-restic"
+          bun run build:agent --target=${{ matrix.target }} \
+            --bundle-restic="$RUNNER_TEMP/zerobyte-restic" \
+            --outfile=.output/agent-binaries/zerobyte-agent-linux-${{ matrix.arch }}
 
       - name: Test agent and compiled CLI
         env:
           AGENT_BINARY: ${{ github.workspace }}/.output/agent-binaries/zerobyte-agent-linux-${{ matrix.arch }}
           ZEROBYTE_AGENT_VERSION: ${{ github.ref_name }}
+          AGENT_BUNDLED_RESTIC: "1"
         run: bun run --cwd apps/agent test
 
       - name: Prepare release assets
         working-directory: .output/agent-binaries
         run: |
           sha256sum zerobyte-agent-linux-${{ matrix.arch }} > zerobyte-agent-linux-${{ matrix.arch }}.sha256
-          cp ../../LICENSE zerobyte-agent-linux-${{ matrix.arch }}.LICENSE.txt
+          {
+            cat ../../LICENSE
+            printf '\n\nRestic\n\n'
+            cat ../../LICENSES/BSD-2-Clause-Restic.txt
+          } > zerobyte-agent-linux-${{ matrix.arch }}.LICENSE.txt
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
