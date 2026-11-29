@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
+import { Link } from "@tanstack/react-router";
 import { ArrowRight, Check, CheckCircle2, ChevronRight, Loader2, TriangleAlert, XCircle } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
@@ -14,6 +14,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "~/client/components/ui
 import { cn } from "~/client/lib/utils";
 import { getMachineDisplayName } from "~/lib/machine-name";
 import { MachineConnectionSuccess } from "../components/machine-connection-success";
+import { machinesLink } from "../components/machine-links";
 import { MachineNotice, type MachineNoticeTone } from "../components/machine-notice";
 import { CreateMachineForm, DeploymentInstructions } from "../components/machine-setup-forms";
 import { getMachinePresence } from "../components/machine-status-indicator";
@@ -120,8 +121,32 @@ function SetupFooter({ children }: { children: ReactNode }) {
 	return <div className="flex justify-end gap-2 border-t pt-4">{children}</div>;
 }
 
+function BackToMachines() {
+	return (
+		<Button asChild variant="secondary">
+			<Link {...machinesLink}>Back to machines</Link>
+		</Button>
+	);
+}
+
+function MachineUnavailable() {
+	return (
+		<>
+			<Alert variant="destructive">
+				<AlertTitle>Machine unavailable</AlertTitle>
+				<AlertDescription>
+					This machine no longer exists or belongs to another organization. Return to Settings to choose a
+					machine.
+				</AlertDescription>
+			</Alert>
+			<SetupFooter>
+				<BackToMachines />
+			</SetupFooter>
+		</>
+	);
+}
+
 export function MachineSetupPage({ agentId, organizationId }: { agentId?: string; organizationId: string }) {
-	const navigate = useNavigate();
 	const [targetId, setTargetId] = useState(agentId);
 	const [credential, setCredential] = useState<CreateRemoteAgentResponse | null>(null);
 	const [enrollment, setEnrollment] = useState<Enrollment | null>(null);
@@ -199,8 +224,6 @@ export function MachineSetupPage({ agentId, organizationId }: { agentId?: string
 		setEnrollment(null);
 	}
 
-	const backToMachines = () =>
-		void navigate({ to: "/settings", search: { scope: "organization" }, hash: "machines" });
 	const replaceCode = () => {
 		setCredential(null);
 		setEnrollment(null);
@@ -217,7 +240,9 @@ export function MachineSetupPage({ agentId, organizationId }: { agentId?: string
 		((!target && agentsQuery.dataUpdatedAt >= enrollment.issuedAt) || target?.revokedAt != null || replaced);
 	const canDeploy = credential && !expired && !unavailable;
 	const machineName = getMachineDisplayName(connected?.name ?? enrollment?.name ?? target?.name ?? "");
-	const connectedAgent = connected && (target ?? connected);
+	// Keep the snapshot through failed refreshes, but not once a successful refresh no longer lists the machine.
+	const removed = !!connected && hasFreshStatus && !target;
+	const connectedAgent = connected && !removed ? (target ?? connected) : null;
 	const finishingSetup = !!target && getMachinePresence(target) === "pending";
 
 	let stepperIndex = 0;
@@ -237,7 +262,7 @@ export function MachineSetupPage({ agentId, organizationId }: { agentId?: string
 		if (finishingSetup) title = `Finish setting up ${machineName}`;
 	}
 	if (credential) title = `Connect ${machineName}`;
-	if (connected) title = `${machineName} is connected`;
+	if (connected) title = removed ? `${machineName} was removed` : `${machineName} is connected`;
 
 	const state = connectionStates[connectionState];
 
@@ -290,7 +315,6 @@ export function MachineSetupPage({ agentId, organizationId }: { agentId?: string
 							pending={createAgent.isPending}
 							failed={createAgent.isError}
 							onCreate={(name) => createAgent.mutate({ body: { name } })}
-							onCancel={backToMachines}
 						/>
 					)}
 
@@ -322,22 +346,7 @@ export function MachineSetupPage({ agentId, organizationId }: { agentId?: string
 								<output className="block text-sm text-muted-foreground">Loading machine…</output>
 							)}
 
-							{hasFreshStatus && !target && (
-								<>
-									<Alert variant="destructive">
-										<AlertTitle>Machine unavailable</AlertTitle>
-										<AlertDescription>
-											This machine no longer exists or belongs to another organization. Return to
-											Settings to choose a machine.
-										</AlertDescription>
-									</Alert>
-									<SetupFooter>
-										<Button variant="secondary" onClick={backToMachines}>
-											Back to machines
-										</Button>
-									</SetupFooter>
-								</>
-							)}
+							{hasFreshStatus && !target && <MachineUnavailable />}
 
 							{target && (
 								<>
@@ -364,8 +373,8 @@ export function MachineSetupPage({ agentId, organizationId }: { agentId?: string
 										</p>
 									)}
 									<SetupFooter>
-										<Button variant="secondary" onClick={backToMachines}>
-											Cancel
+										<Button asChild variant="secondary">
+											<Link {...machinesLink}>Cancel</Link>
 										</Button>
 										<Button
 											variant="primary"
@@ -407,20 +416,13 @@ export function MachineSetupPage({ agentId, organizationId }: { agentId?: string
 								/>
 							)}
 							<SetupFooter>
-								<Button variant="secondary" onClick={backToMachines}>
-									Back to machines
-								</Button>
+								<BackToMachines />
 							</SetupFooter>
 						</>
 					)}
 
-					{connectedAgent && (
-						<MachineConnectionSuccess
-							agent={connectedAgent}
-							onDone={backToMachines}
-							onCreateSource={() => void navigate({ to: "/volumes/create" })}
-						/>
-					)}
+					{connectedAgent && <MachineConnectionSuccess agent={connectedAgent} />}
+					{removed && <MachineUnavailable />}
 				</CardContent>
 			</Card>
 		</div>

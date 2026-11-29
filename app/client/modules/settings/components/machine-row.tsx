@@ -1,4 +1,5 @@
 import { Clock, FolderPlus, Lock, MoreHorizontal, RotateCw, ShieldOff, Trash2, TriangleAlert } from "lucide-react";
+import { Link } from "@tanstack/react-router";
 import { useRef, type ReactNode } from "react";
 import type { ListAgentsResponse } from "~/client/api-client/types.gen";
 import { TimeAgo } from "~/client/components/time-ago";
@@ -14,13 +15,14 @@ import {
 import { getMachineUpdate } from "~/client/lib/agent-updates";
 import { cn } from "~/client/lib/utils";
 import { getMachineDisplayName } from "~/lib/machine-name";
+import { connectionLink } from "./machine-links";
 import { MachineNotice } from "./machine-notice";
 import { getMachinePresence, MachineStatusBadge } from "./machine-status-indicator";
 import { hasUpdateNotice, MachineUpdateNotice } from "./machine-update";
 
 type Agent = ListAgentsResponse[number];
 
-export type MachineAction = "rotate" | "revoke" | "delete";
+export type MachineAction = "revoke" | "delete";
 
 /** Shared by the row and the list's column header so they always line up. */
 export const machineGridColumns = "lg:grid-cols-[minmax(0,1.4fr)_10rem_minmax(0,1fr)_minmax(0,1.6fr)_4rem]";
@@ -92,13 +94,8 @@ export function MachineRow({
 				icon={<ShieldOff />}
 				title="Connection revoked"
 				action={
-					<Button
-						type="button"
-						variant="outline"
-						size="sm"
-						onClick={(event) => select("rotate", event.currentTarget)}
-					>
-						Reconnect
+					<Button asChild variant="outline" size="sm">
+						<Link {...connectionLink(agent.id)}>Reconnect</Link>
 					</Button>
 				}
 			>
@@ -115,13 +112,8 @@ export function MachineRow({
 				icon={<Clock />}
 				title="Setup not finished"
 				action={
-					<Button
-						type="button"
-						variant="outline"
-						size="sm"
-						onClick={(event) => select("rotate", event.currentTarget)}
-					>
-						Finish setup
+					<Button asChild variant="outline" size="sm">
+						<Link {...connectionLink(agent.id)}>Finish setup</Link>
 					</Button>
 				}
 			>
@@ -202,9 +194,11 @@ export function MachineRow({
 								</Button>
 							</DropdownMenuTrigger>
 							<DropdownMenuContent align="end">
-								<DropdownMenuItem onSelect={() => select("rotate")}>
-									<RotateCw aria-hidden="true" />
-									Get connection command
+								<DropdownMenuItem asChild>
+									<Link {...connectionLink(agent.id)}>
+										<RotateCw aria-hidden="true" />
+										Get connection command
+									</Link>
 								</DropdownMenuItem>
 								<DropdownMenuSeparator />
 								{presence !== "revoked" && (

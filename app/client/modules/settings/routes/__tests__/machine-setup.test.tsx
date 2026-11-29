@@ -6,10 +6,9 @@ import { act, cleanup, fireEvent, render, screen, userEvent, waitFor } from "~/t
 import { DeploymentInstructions } from "../../components/machine-setup-forms";
 import { MachineSetupPage } from "../machine-setup";
 
-const { navigate } = vi.hoisted(() => ({ navigate: vi.fn() }));
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@tanstack/react-router")>()),
-	useNavigate: () => navigate,
+	Link: (await import("~/test/helpers/router-link")).MockLink,
 }));
 
 type Agent = ListAgentsResponse[number];
@@ -62,7 +61,6 @@ const getCachedMutationData = (queryClient: ReturnType<typeof render>["queryClie
 afterEach(() => {
 	cleanup();
 	vi.restoreAllMocks();
-	navigate.mockClear();
 });
 
 const credential = (agent = createAgent(), expiresAt = Date.now() + 900_000) => ({
@@ -180,11 +178,54 @@ test("waits for the newly enrolled credential to be ready before showing success
 	expect(screen.getByText(/archive-host/)).toBeTruthy();
 	expect(screen.getByText("v1.0.0-beta.2")).toBeTruthy();
 	expect(screen.getByRole("list", { name: "Allowed locations" }).textContent).toContain("Files");
-	expect(screen.getByRole("button", { name: "Create a Source" })).toBeTruthy();
+	expect(screen.getByRole("link", { name: "Create a Source" }).getAttribute("href")).toBe("/volumes/create");
 	expect(screen.queryByRole("textbox", { name: "Connection command" })).toBeNull();
 	expect(JSON.stringify(getCachedMutationData(queryClient))).not.toContain("one-time-token");
-	await userEvent.click(screen.getByRole("button", { name: "Done" }));
-	expect(navigate).toHaveBeenCalledWith({ to: "/settings", search: { scope: "organization" }, hash: "machines" });
+	expect(screen.getByRole("link", { name: "Done" }).getAttribute("href")).toBe(
+		"/settings?scope=organization#machines",
+	);
+});
+
+test("stops showing a connected machine once a successful refresh no longer lists it", async () => {
+	const connectedAgent = createAgent({
+		status: "online",
+		credentialVersion: 2,
+		lastSeenAt: 42,
+		capabilities: {
+			...emptyCapabilities,
+			trustedRoots: [
+				{ id: "files-1", label: "Files", canBackup: true },
+				{ id: "media-1", label: "Media", canBackup: false },
+			],
+		},
+	});
+	let agents = [localAgent, createAgent()];
+	let refreshFails = false;
+	server.use(
+		http.get("/api/v1/agents", () =>
+			refreshFails ? HttpResponse.json({ message: "Unavailable" }, { status: 503 }) : HttpResponse.json(agents),
+		),
+		http.post("/api/v1/agents/agent-remote/token/rotate", () => HttpResponse.json(credential())),
+	);
+	const { queryClient } = render(<MachineSetupPage organizationId="org-one" agentId="agent-remote" />);
+	await userEvent.click(await screen.findByRole("button", { name: /Get new connection code/ }));
+	await screen.findByRole("textbox", { name: "Connection command" });
+
+	agents = [localAgent, connectedAgent];
+	await refreshAgents(queryClient);
+	expect(await screen.findByRole("heading", { name: "Archive node is connected" })).toBeTruthy();
+	expect(screen.getByText(/Locked folders can be browsed but not backed up/)).toBeTruthy();
+
+	refreshFails = true;
+	await refreshAgents(queryClient);
+	expect(screen.getByRole("heading", { name: "Archive node is connected" })).toBeTruthy();
+
+	refreshFails = false;
+	agents = [localAgent];
+	await refreshAgents(queryClient);
+	expect(await screen.findByRole("heading", { name: "Archive node was removed" })).toBeTruthy();
+	expect(screen.getByText("Machine unavailable")).toBeTruthy();
+	expect(screen.queryByRole("link", { name: "Create a Source" })).toBeNull();
 });
 
 test("hides instructions for an expired code and replaces it in place", async () => {

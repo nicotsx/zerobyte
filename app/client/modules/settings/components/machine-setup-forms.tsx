@@ -1,3 +1,4 @@
+import { Link } from "@tanstack/react-router";
 import { toControllerOrigin } from "@zerobyte/contracts/agent-connection";
 import { ArrowRight, Check, Copy, TriangleAlert } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -16,6 +17,7 @@ import {
 } from "~/lib/machine-name";
 import { createConnectionCommand } from "./connection-command";
 import { createDockerCompose } from "./connection-docker";
+import { machinesLink } from "./machine-links";
 
 const installationGuide = "https://zerobyte.app/docs/guides/remote-agents";
 
@@ -240,12 +242,10 @@ export function CreateMachineForm({
 	pending,
 	failed,
 	onCreate,
-	onCancel,
 }: {
 	pending: boolean;
 	failed: boolean;
 	onCreate: (name: string) => void;
-	onCancel: () => void;
 }) {
 	const [machineName, setMachineName] = useState("");
 
@@ -304,8 +304,8 @@ export function CreateMachineForm({
 			)}
 
 			<div className="flex justify-end gap-2 border-t pt-4">
-				<Button type="button" variant="secondary" onClick={onCancel}>
-					Cancel
+				<Button asChild variant="secondary">
+					<Link {...machinesLink}>Cancel</Link>
 				</Button>
 				<Button type="submit" variant="primary" loading={pending} disabled={!isValid}>
 					Continue

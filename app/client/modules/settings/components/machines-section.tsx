@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
+import { Link } from "@tanstack/react-router";
 import { MonitorCog, Plus, RefreshCw } from "lucide-react";
 import { useRef, useState } from "react";
 import {
@@ -14,10 +14,11 @@ import { cn } from "~/client/lib/utils";
 import { getMachineDisplayName } from "~/lib/machine-name";
 import { ConfirmActionDialog, type ConfirmActionDialogProps } from "./confirm-action-dialog";
 import { MachineRow, machineGridColumns, type MachineAction } from "./machine-row";
+import { connectionLink } from "./machine-links";
 import { useMachineUpdateConfirmation } from "./use-machine-update-confirmation";
 
 /** Kept after closing so the dialog can animate out with its content intact. */
-type Confirmation = { action: Exclude<MachineAction, "rotate">; agentId: string; machineName: string; open: boolean };
+type Confirmation = { action: MachineAction; agentId: string; machineName: string; open: boolean };
 
 type ActionDialog = Omit<ConfirmActionDialogProps, "open" | "onOpenChange" | "returnFocusRef"> & { reset: () => void };
 
@@ -26,7 +27,6 @@ export function MachinesSection({ organizationId }: { organizationId: string }) 
 }
 
 function OrganizationMachines({ organizationId }: { organizationId: string }) {
-	const navigate = useNavigate();
 	const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
 
 	const agentsQuery = useQuery({
@@ -38,7 +38,7 @@ function OrganizationMachines({ organizationId }: { organizationId: string }) {
 
 	const hasRemoteMachines = agents.some((agent) => agent.kind === "remote");
 
-	const connectButtonRef = useRef<HTMLButtonElement>(null);
+	const connectButtonRef = useRef<HTMLAnchorElement>(null);
 	const returnFocusRef = useRef<HTMLElement | null>(null);
 
 	const update = useMachineUpdateConfirmation(connectButtonRef);
@@ -58,7 +58,7 @@ function OrganizationMachines({ organizationId }: { organizationId: string }) {
 	const machineName = confirmation?.machineName ?? "";
 	const path = { agentId: confirmation?.agentId ?? "" };
 
-	const actionDialogs: Record<Exclude<MachineAction, "rotate">, ActionDialog> = {
+	const actionDialogs: Record<MachineAction, ActionDialog> = {
 		revoke: {
 			title: `Revoke ${machineName}`,
 			description:
@@ -86,7 +86,7 @@ function OrganizationMachines({ organizationId }: { organizationId: string }) {
 		},
 	};
 
-	const confirm = (action: Exclude<MachineAction, "rotate">, agentId: string, name: string) => {
+	const confirm = (action: MachineAction, agentId: string, name: string) => {
 		actionDialogs[action].reset();
 		setConfirmation({ action, agentId, machineName: name, open: true });
 	};
@@ -104,17 +104,11 @@ function OrganizationMachines({ organizationId }: { organizationId: string }) {
 							Machines that run backups for this organization
 						</CardDescription>
 					</div>
-					<Button
-						ref={connectButtonRef}
-						type="button"
-						variant="primary"
-						className="w-full shrink-0 sm:w-auto"
-						onClick={() =>
-							void navigate({ to: "/settings/machines/connect", search: { scope: "organization" } })
-						}
-					>
-						<Plus className="mr-2 size-4" aria-hidden="true" />
-						Connect machine
+					<Button asChild variant="primary" className="w-full shrink-0 sm:w-auto">
+						<Link ref={connectButtonRef} {...connectionLink()}>
+							<Plus className="mr-2 size-4" aria-hidden="true" />
+							Connect machine
+						</Link>
 					</Button>
 				</div>
 
@@ -164,14 +158,6 @@ function OrganizationMachines({ organizationId }: { organizationId: string }) {
 									agent={agent}
 									onUpdate={update.open}
 									onAction={(action, target, trigger) => {
-										if (action === "rotate") {
-											void navigate({
-												to: "/settings/machines/connect",
-												search: { agentId: target.id, scope: "organization" },
-											});
-											return;
-										}
-
 										returnFocusRef.current = trigger;
 										confirm(action, target.id, getMachineDisplayName(target.name));
 									}}

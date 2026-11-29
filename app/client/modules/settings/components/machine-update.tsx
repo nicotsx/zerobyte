@@ -1,4 +1,5 @@
 import { ArrowUpCircle, ExternalLink, Loader2, OctagonAlert, TriangleAlert } from "lucide-react";
+import type { ReactNode } from "react";
 import type { ListAgentsResponse } from "~/client/api-client/types.gen";
 import { Button } from "~/client/components/ui/button";
 import { getRemoteUpdateTarget, isAgentUpdateActive } from "~/client/lib/agent-updates";
@@ -24,8 +25,16 @@ function getRequestMessage(request: UpdateRequest) {
 	}
 }
 
+/**
+ * Both notice branches render this at the same position, so React keeps one live region across polls
+ * and a queued update that fails is announced instead of silently swapped in.
+ */
+function UpdateStatus({ children }: { children: ReactNode }) {
+	return <output className="block space-y-1">{children}</output>;
+}
+
 export const hasUpdateNotice = (update: Agent["update"]) =>
-	isAgentUpdateActive(update.request) || update.availability !== "none";
+	isAgentUpdateActive(update.request) || update.availability !== "none" || update.request?.status === "failed";
 
 export function MachineUpdateNotice({
 	agent,
@@ -44,15 +53,17 @@ export function MachineUpdateNotice({
 				icon={<Loader2 className="animate-spin" />}
 				title={request.status === "queued" ? "Update queued" : "Update in progress"}
 			>
-				<output className="block">{getRequestMessage(request)}</output>
+				<UpdateStatus>
+					<p>{getRequestMessage(request)}</p>
+				</UpdateStatus>
 			</MachineNotice>
 		);
 	}
 
-	if (availability === "none") return null;
+	const failed = request?.status === "failed";
+	if (availability === "none" && !failed) return null;
 
 	const required = availability === "required";
-	const failed = request?.status === "failed";
 	const remoteTarget = getRemoteUpdateTarget(agent.update);
 	const manual = delivery === "manual";
 	const retry = failed && request.targetTag === remoteTarget;
@@ -100,10 +111,12 @@ export function MachineUpdateNotice({
 
 	return (
 		<MachineNotice tone={required || failed ? "error" : "info"} icon={icon} title={title} action={action}>
-			{failed && <p>{getRequestMessage(request)}</p>}
-			{required && <p>Backups from this machine are blocked until the agent is updated.</p>}
-			{targetTag && manual && <p>Target version {targetTag}</p>}
-			{targetTag && !manual && !failed && <p>Agent {targetTag} is ready to install.</p>}
+			<UpdateStatus>
+				{failed && <p>{getRequestMessage(request)}</p>}
+				{required && <p>Backups from this machine are blocked until the agent is updated.</p>}
+				{targetTag && manual && <p>Target version {targetTag}</p>}
+				{targetTag && !manual && !failed && <p>Agent {targetTag} is ready to install.</p>}
+			</UpdateStatus>
 		</MachineNotice>
 	);
 }

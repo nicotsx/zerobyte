@@ -17,10 +17,9 @@ import {
 
 import { MachinesSection } from "../machines-section";
 
-const { navigate } = vi.hoisted(() => ({ navigate: vi.fn() }));
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@tanstack/react-router")>()),
-	useNavigate: () => navigate,
+	Link: (await import("~/test/helpers/router-link")).MockLink,
 }));
 
 type Agent = ListAgentsResponse[number];
@@ -64,7 +63,6 @@ const localAgent = createAgent({
 afterEach(() => {
 	cleanup();
 	vi.restoreAllMocks();
-	navigate.mockClear();
 });
 
 describe("MachinesSection", () => {
@@ -150,17 +148,15 @@ describe("MachinesSection", () => {
 	});
 });
 
-test("opens the dedicated wizard for new machines and reconnects", async () => {
+test("links to the setup flow for new machines and reconnects", async () => {
 	server.use(http.get("/api/v1/agents", () => HttpResponse.json([localAgent, createAgent()])));
 	render(<MachinesSection organizationId="org-one" />);
-	await userEvent.click(await screen.findByRole("button", { name: "Connect machine" }));
-	expect(navigate).toHaveBeenCalledWith({ to: "/settings/machines/connect", search: { scope: "organization" } });
-	await userEvent.click(screen.getByRole("button", { name: "Actions for Archive node" }));
-	await userEvent.click(screen.getByRole("menuitem", { name: "Get connection command" }));
-	expect(navigate).toHaveBeenCalledWith({
-		to: "/settings/machines/connect",
-		search: { agentId: "agent-remote", scope: "organization" },
-	});
+	const connect = await screen.findByRole("link", { name: "Connect machine" });
+	expect(connect.getAttribute("href")).toBe("/settings/machines/connect?scope=organization");
+	await userEvent.click(await screen.findByRole("button", { name: "Actions for Archive node" }));
+	expect(screen.getByRole("menuitem", { name: "Get connection command" }).getAttribute("href")).toBe(
+		"/settings/machines/connect?agentId=agent-remote&scope=organization",
+	);
 });
 
 test("surfaces unfinished, revoked, and folderless machines with a direct next step", async () => {
@@ -172,18 +168,14 @@ test("surfaces unfinished, revoked, and folderless machines with a direct next s
 
 	expect(await screen.findByText("Setup not finished")).toBeTruthy();
 	expect(screen.getByText("Not connected")).toBeTruthy();
-	await userEvent.click(screen.getByRole("button", { name: "Finish setup" }));
-	expect(navigate).toHaveBeenLastCalledWith({
-		to: "/settings/machines/connect",
-		search: { agentId: "pending", scope: "organization" },
-	});
+	expect(screen.getByRole("link", { name: "Finish setup" }).getAttribute("href")).toBe(
+		"/settings/machines/connect?agentId=pending&scope=organization",
+	);
 
 	expect(screen.getByText("Connection revoked")).toBeTruthy();
-	await userEvent.click(screen.getByRole("button", { name: "Reconnect" }));
-	expect(navigate).toHaveBeenLastCalledWith({
-		to: "/settings/machines/connect",
-		search: { agentId: "revoked", scope: "organization" },
-	});
+	expect(screen.getByRole("link", { name: "Reconnect" }).getAttribute("href")).toBe(
+		"/settings/machines/connect?agentId=revoked&scope=organization",
+	);
 
 	await userEvent.click(screen.getByRole("button", { name: "Actions for Revoked node" }));
 	expect(screen.queryByRole("menuitem", { name: "Revoke connection" })).toBeNull();
@@ -293,7 +285,7 @@ test("deletion uses the safe row name and restores focus after Cancel, Escape, a
 	await userEvent.click(screen.getByRole("menuitem", { name: "Delete machine" }));
 	await userEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Delete machine" }));
 	await waitFor(() => expect(screen.queryByRole("heading", { name: "Archive node" })).toBeNull());
-	expect(document.activeElement).toBe(screen.getByRole("button", { name: "Connect machine" }));
+	expect(document.activeElement).toBe(screen.getByRole("link", { name: "Connect machine" }));
 });
 
 test.each(["online", "offline"] as const)(
@@ -361,6 +353,27 @@ test("explains a required manual update for an incompatible machine that never b
 	expect(screen.queryByRole("button", { name: /Update agent/ })).toBeNull();
 });
 
+test("keeps a failed update visible when no newer update is available", async () => {
+	const update: Agent["update"] = {
+		protocolVersion: 1,
+		availability: "none",
+		delivery: null,
+		targetTag: null,
+		request: { id: "request-1", targetTag: "v1.2.3", status: "failed", requestedAt: 1 },
+	};
+	server.use(
+		http.get("/api/v1/agents", () =>
+			HttpResponse.json([createAgent({ status: "online", lastSeenAt: 42, update })]),
+		),
+	);
+
+	render(<MachinesSection organizationId="org-one" />);
+
+	expect(await screen.findByText("Update failed")).toBeTruthy();
+	expect(screen.getByText("Update to v1.2.3 failed.")).toBeTruthy();
+	expect(screen.queryByRole("button", { name: /update/i })).toBeNull();
+});
+
 test("pins an offline machine's update, blocks duplicate requests, and follows progress through reconnect", async () => {
 	let update = availableUpdate;
 	const bodies: unknown[] = [];
@@ -412,7 +425,7 @@ test("pins an offline machine's update, blocks duplicate requests, and follows p
 	expect(await screen.findByText(/queued. Waiting for the agent to check in/)).toBeTruthy();
 	expect(trigger.isConnected).toBe(false);
 	expect(screen.queryByRole("button", { name: /Update agent for/ })).toBeNull();
-	await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Connect machine" })));
+	await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("link", { name: "Connect machine" })));
 
 	const request = { id: "request-1", targetTag: "v1.2.3", requestedAt: 100 };
 	update = { ...update, request: { ...request, status: "started" } };
@@ -663,5 +676,5 @@ test("shows the server error if the target machine is removed and restores focus
 	expect((await within(dialog).findByRole("alert")).textContent).toBe("Remote agent not found");
 
 	await userEvent.keyboard("{Escape}");
-	await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Connect machine" })));
+	await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("link", { name: "Connect machine" })));
 });

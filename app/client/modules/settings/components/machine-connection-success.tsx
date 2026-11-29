@@ -1,9 +1,11 @@
 import { Loader2, Plus, ShieldOff } from "lucide-react";
+import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import type { ListAgentsResponse } from "~/client/api-client/types.gen";
 import { Button } from "~/client/components/ui/button";
 import { getMachineDisplayName } from "~/lib/machine-name";
 import { MachineNotice } from "./machine-notice";
+import { machinesLink } from "./machine-links";
 import { AllowedLocations } from "./machine-row";
 import { CopyField } from "./machine-setup-forms";
 import { MachineStatusBadge } from "./machine-status-indicator";
@@ -19,19 +21,18 @@ function Detail({ label, children }: { label: string; children: ReactNode }) {
 	);
 }
 
-export function MachineConnectionSuccess({
-	agent,
-	onDone,
-	onCreateSource,
-}: {
-	agent: Agent;
-	onDone: () => void;
-	onCreateSource: () => void;
-}) {
+export function MachineConnectionSuccess({ agent }: { agent: Agent }) {
 	const machineName = getMachineDisplayName(agent.name);
 	const capabilities = agent.capabilities;
 	const hasFolders = capabilities.trustedRoots.length > 0;
 	const canCreateSource = capabilities.trustedRoots.some((root) => root.canBackup);
+	const hasBlockedFolders = capabilities.trustedRoots.some((root) => !root.canBackup);
+
+	let foldersDescription = `${machineName} isn’t sharing any folders yet. Run this command on it to choose what Zerobyte can back up.`;
+	if (hasFolders) foldersDescription = `Zerobyte can browse and back up these folders on ${machineName}.`;
+	if (hasBlockedFolders) {
+		foldersDescription = `${machineName} shares these folders with Zerobyte. Locked folders can be browsed but not backed up.`;
+	}
 
 	return (
 		<>
@@ -58,11 +59,7 @@ export function MachineConnectionSuccess({
 					<h2 id="allowed-locations-heading" className="text-sm font-medium">
 						Allowed locations
 					</h2>
-					<p className="text-sm text-pretty text-muted-foreground">
-						{hasFolders
-							? `Zerobyte can browse and back up these folders on ${machineName}.`
-							: `${machineName} isn’t sharing any folders yet. Run this command on it to choose what Zerobyte can back up.`}
-					</p>
+					<p className="text-sm text-pretty text-muted-foreground">{foldersDescription}</p>
 				</div>
 
 				{hasFolders ? (
@@ -79,13 +76,15 @@ export function MachineConnectionSuccess({
 			</section>
 
 			<div className="flex justify-end gap-2 border-t pt-4">
-				<Button variant="secondary" onClick={onDone}>
-					Done
+				<Button asChild variant="secondary">
+					<Link {...machinesLink}>Done</Link>
 				</Button>
 				{canCreateSource && (
-					<Button variant="primary" onClick={onCreateSource}>
-						<Plus className="mr-2 size-4" aria-hidden="true" />
-						Create a Source
+					<Button asChild variant="primary">
+						<Link to="/volumes/create">
+							<Plus className="mr-2 size-4" aria-hidden="true" />
+							Create a Source
+						</Link>
 					</Button>
 				)}
 			</div>
