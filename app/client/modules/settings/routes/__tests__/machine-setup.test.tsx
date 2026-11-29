@@ -12,10 +12,6 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
 	useNavigate: () => navigate,
 }));
 
-vi.mock("~/client/lib/datetime", () => ({
-	useTimeFormat: () => ({ formatDateTime: (value: number) => new Date(value).toISOString() }),
-}));
-
 type Agent = ListAgentsResponse[number];
 
 const agentsOptions = listAgentsOptions({ query: { expectedOrganizationId: "org-one" } });
@@ -105,7 +101,7 @@ test("creates a named machine and lets both deployment methods use the same sing
 
 	expect(submittedName).toBe("Archive node");
 	expect(screen.getByText(/Waiting for Archive node/)).toBeTruthy();
-	expect(screen.getByRole("tab", { name: "Linux installer" }).getAttribute("aria-selected")).toBe("true");
+	expect(screen.getByRole("tab", { name: /Linux installer/ }).getAttribute("aria-selected")).toBe("true");
 	const command = screen.getByRole("textbox", { name: "Connection command" }) as HTMLTextAreaElement;
 	expect(command.value).toContain("--prompt-code");
 	expect(command.value).not.toContain("one-time-token");
@@ -113,12 +109,12 @@ test("creates a named machine and lets both deployment methods use the same sing
 		"one-time-token",
 	);
 	expect(command.value).toContain("https://zerobyte.app/install.sh");
-	expect(screen.getByText(/then paste the connection code when prompted/)).toBeTruthy();
-	expect(screen.getByRole("link", { name: "Setup guide" })).toBeTruthy();
+	expect(screen.getByText("Paste the connection code when prompted")).toBeTruthy();
+	expect(screen.getByRole("link", { name: "setup guide" })).toBeTruthy();
 	await userEvent.click(screen.getByRole("button", { name: "Copy connection command" }));
 	expect(await screen.findByText("Connection command copied.")).toBeTruthy();
 
-	await userEvent.click(screen.getByRole("tab", { name: "Docker" }));
+	await userEvent.click(screen.getByRole("tab", { name: /Docker/ }));
 	const compose = screen.getByRole("textbox", { name: "Docker Compose configuration" }) as HTMLTextAreaElement;
 	expect(compose.value).toContain('ZEROBYTE_CONTROLLER_URL: "https://canonical.example.test"');
 	expect(compose.value).toContain('ZEROBYTE_AGENT_ENROLLMENT_CODE: "one-time-token"');
@@ -158,12 +154,12 @@ test("waits for the newly enrolled credential to be ready before showing success
 	expect(rotations).toBe(0);
 	await userEvent.click(screen.getByRole("button", { name: /Get new connection code/ }));
 	await screen.findByRole("textbox", { name: "Connection command" });
-	expect(screen.queryByText("Connection successful")).toBeNull();
+	expect(screen.queryByText(/is connected/)).toBeNull();
 
 	for (const status of ["offline", "connecting", "degraded"] as const) {
 		agent = createAgent({ status, credentialVersion: 7 });
 		await refreshAgents(queryClient);
-		expect(screen.queryByText("Connection successful")).toBeNull();
+		expect(screen.queryByText(/is connected/)).toBeNull();
 	}
 	expect(await screen.findByText(/Couldn’t finish connecting/)).toBeTruthy();
 
@@ -180,10 +176,9 @@ test("waits for the newly enrolled credential to be ready before showing success
 		},
 	});
 	await refreshAgents(queryClient);
-	expect(await screen.findByRole("heading", { name: "Connection successful" })).toBeTruthy();
-	expect(screen.getByText("Archive node is connected")).toBeTruthy();
+	expect(await screen.findByRole("heading", { name: "Archive node is connected" })).toBeTruthy();
 	expect(screen.getByText(/archive-host/)).toBeTruthy();
-	expect(screen.getByText("Agent v1.0.0-beta.2")).toBeTruthy();
+	expect(screen.getByText("v1.0.0-beta.2")).toBeTruthy();
 	expect(screen.getByRole("list", { name: "Allowed locations" }).textContent).toContain("Files");
 	expect(screen.getByRole("button", { name: "Create a Source" })).toBeTruthy();
 	expect(screen.queryByRole("textbox", { name: "Connection command" })).toBeNull();
@@ -192,7 +187,7 @@ test("waits for the newly enrolled credential to be ready before showing success
 	expect(navigate).toHaveBeenCalledWith({ to: "/settings", search: { scope: "organization" }, hash: "machines" });
 });
 
-test("shows expired codes without deployment instructions and confirms before reissuing", async () => {
+test("hides instructions for an expired code and replaces it in place", async () => {
 	const agent = createAgent();
 	let calls = 0;
 	server.use(
@@ -203,15 +198,16 @@ test("shows expired codes without deployment instructions and confirms before re
 		}),
 	);
 	render(<MachineSetupPage organizationId="org-one" agentId={agent.id} />);
-	await userEvent.click(await screen.findByRole("button", { name: /Get new connection code/ }));
+	expect(await screen.findByText("Archive node hasn’t connected yet")).toBeTruthy();
+	expect(screen.queryByText(/This disconnects the machine/)).toBeNull();
+	await userEvent.click(screen.getByRole("button", { name: /Get new connection code/ }));
 	await screen.findByRole("textbox", { name: "Connection command" });
 	expect(await screen.findByText("Connection code expired", {}, { timeout: 2500 })).toBeTruthy();
 	expect(screen.queryByRole("textbox", { name: "Connection command" })).toBeNull();
-	await userEvent.click(screen.getByRole("button", { name: "Reconnect machine" }));
-	expect(screen.getByText(/This disconnects the machine until you finish setup/)).toBeTruthy();
 	expect(calls).toBe(1);
-	await userEvent.click(screen.getByRole("button", { name: /Get new connection code/ }));
+	await userEvent.click(screen.getByRole("button", { name: "Get a new code" }));
 	expect(await screen.findByRole("textbox", { name: "Connection command" })).toBeTruthy();
+	expect(screen.queryByText("Connection code expired")).toBeNull();
 	expect(calls).toBe(2);
 });
 
@@ -234,8 +230,15 @@ test.each(["revoked", "replaced", "deleted"])("does not report success when enro
 				});
 	await refreshAgents(queryClient);
 	expect(await screen.findByText("Connection code no longer valid")).toBeTruthy();
-	expect(screen.queryByText("Connection successful")).toBeNull();
+	expect(screen.queryByText(/is connected/)).toBeNull();
 	expect(screen.queryByRole("textbox", { name: "Connection command" })).toBeNull();
+	if (change === "deleted") {
+		expect(screen.queryByRole("button", { name: "Reconnect machine" })).toBeNull();
+		return;
+	}
+
+	await userEvent.click(screen.getByRole("button", { name: "Reconnect machine" }));
+	expect(screen.getByRole("button", { name: /Get new connection code/ })).toBeTruthy();
 });
 
 test("a failed status check offers retry and cannot declare success from cached state", async () => {
@@ -252,7 +255,7 @@ test("a failed status check offers retry and cannot declare success from cached 
 	fail = true;
 	await refreshAgents(queryClient);
 	expect(await screen.findByText("Could not check the connection")).toBeTruthy();
-	expect(screen.queryByText("Connection successful")).toBeNull();
+	expect(screen.queryByText(/is connected/)).toBeNull();
 	fail = false;
 	await userEvent.click(screen.getByRole("button", { name: "Retry connection check" }));
 	await waitFor(() => expect(screen.queryByText("Could not check the connection")).toBeNull());

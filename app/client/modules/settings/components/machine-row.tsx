@@ -1,6 +1,7 @@
-import { AlertTriangle, ChevronDown, Laptop, RotateCw, Server, ShieldOff, Trash2 } from "lucide-react";
-import { useRef } from "react";
+import { Clock, FolderPlus, Lock, MoreHorizontal, RotateCw, ShieldOff, Trash2, TriangleAlert } from "lucide-react";
+import { useRef, type ReactNode } from "react";
 import type { ListAgentsResponse } from "~/client/api-client/types.gen";
+import { TimeAgo } from "~/client/components/time-ago";
 import { Badge } from "~/client/components/ui/badge";
 import { Button } from "~/client/components/ui/button";
 import {
@@ -11,24 +12,51 @@ import {
 	DropdownMenuTrigger,
 } from "~/client/components/ui/dropdown-menu";
 import { getMachineUpdate } from "~/client/lib/agent-updates";
-import { useTimeFormat } from "~/client/lib/datetime";
-import { getMachineDisplayName } from "~/lib/machine-name";
-import { getMachineStatus, machineStatusLabels } from "~/client/lib/machine-status";
 import { cn } from "~/client/lib/utils";
-
-import { MachineUpdate } from "./machine-update";
+import { getMachineDisplayName } from "~/lib/machine-name";
+import { MachineNotice } from "./machine-notice";
+import { getMachinePresence, MachineStatusBadge } from "./machine-status-indicator";
+import { hasUpdateNotice, MachineUpdateNotice } from "./machine-update";
 
 type Agent = ListAgentsResponse[number];
 
-const statusStyles = {
-	online: "border-emerald-600/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
-	connecting: "border-sky-600/25 bg-sky-500/10 text-sky-700 dark:text-sky-400",
-	degraded: "border-amber-600/25 bg-amber-500/10 text-amber-700 dark:text-amber-400",
-	offline: "border-border bg-muted/60 text-muted-foreground",
-	revoked: "border-destructive/25 bg-destructive/10 text-destructive",
-} as const;
-
 export type MachineAction = "rotate" | "revoke" | "delete";
+
+/** Shared by the row and the list's column header so they always line up. */
+export const machineGridColumns = "lg:grid-cols-[minmax(0,1.4fr)_10rem_minmax(0,1fr)_minmax(0,1.6fr)_4rem]";
+
+function Cell({ label, children, className }: { label: string; children: ReactNode; className?: string }) {
+	return (
+		<div className={cn("min-w-0", className)}>
+			<dt className="mb-1 text-xs text-muted-foreground lg:sr-only">{label}</dt>
+			<dd className="min-w-0 text-sm">{children}</dd>
+		</div>
+	);
+}
+
+export function AllowedLocations({ agent }: { agent: Agent }) {
+	const roots = agent.capabilities.trustedRoots;
+	const label = getMachinePresence(agent) === "online" ? "Allowed locations" : "Allowed locations (last reported)";
+
+	if (roots.length === 0) return <span className="text-muted-foreground">None</span>;
+
+	return (
+		<ul className="flex min-w-0 flex-wrap gap-1.5" aria-label={label}>
+			{roots.map((root, index) => (
+				<li key={`${root.id}-${index}`} className="flex max-w-full">
+					<Badge
+						variant={root.canBackup ? "secondary" : "outline"}
+						className={cn("max-w-full shrink", { "text-muted-foreground": !root.canBackup })}
+					>
+						{!root.canBackup && <Lock aria-hidden="true" />}
+						<span className="truncate">{root.label}</span>
+						<span className="sr-only">{root.canBackup ? ", backup allowed" : ", backup blocked"}</span>
+					</Badge>
+				</li>
+			))}
+		</ul>
+	);
+}
 
 export function MachineRow({
 	agent,
@@ -36,159 +64,195 @@ export function MachineRow({
 	onUpdate,
 }: {
 	agent: Agent;
-	onUpdate?: (agent: Agent, tag: string, trigger: HTMLButtonElement) => void;
-	onAction?: (action: MachineAction, agent: Agent, trigger: HTMLElement) => void;
+	onUpdate: (agent: Agent, tag: string, trigger: HTMLButtonElement) => void;
+	onAction: (action: MachineAction, agent: Agent, trigger: HTMLElement) => void;
 }) {
 	const actionsTriggerRef = useRef<HTMLButtonElement>(null);
 
-	const { formatDateTime } = useTimeFormat();
-
-	const presentation = agent.capabilities;
-	const status = getMachineStatus(agent);
-	const statusLabel = machineStatusLabels[status];
+	const capabilities = agent.capabilities;
+	const presence = getMachinePresence(agent);
 	const isLocal = agent.kind === "local";
-	const isRevoked = status === "revoked";
-	const update = onAction ? getMachineUpdate(agent) : null;
-	const isInsecure = !isLocal && presentation.connectionSecurity === "insecure";
-	const lastSeen = agent.lastSeenAt === null ? "Never" : formatDateTime(agent.lastSeenAt);
-	const rootsPrefix = status === "online" ? "Allowed locations" : "Allowed locations (last reported)";
-	const machineDetails = [presentation.hostname, presentation.platform].filter(Boolean).join(" · ");
-	const machineDisplayName = getMachineDisplayName(agent.name);
+	const machineName = getMachineDisplayName(agent.name);
+	const update = getMachineUpdate(agent);
+	const isInsecure = !isLocal && capabilities.connectionSecurity === "insecure";
+	const reportsLocations = !isLocal && presence !== "pending";
+	const subtitle = isLocal ? "This Zerobyte server" : capabilities.hostname;
 
-	let insecureDescription =
-		"Last connection used HTTP without TLS. Credentials and controller traffic were sent unencrypted.";
-	if (status === "online") {
-		insecureDescription = "Connected without TLS. Credentials and controller traffic are sent unencrypted.";
-	}
-
-	const select = (action: MachineAction) => {
-		if (actionsTriggerRef.current) onAction?.(action, agent, actionsTriggerRef.current);
+	const select = (action: MachineAction, trigger: HTMLElement | null = actionsTriggerRef.current) => {
+		if (trigger) onAction(action, agent, trigger);
 	};
 
-	return (
-		<li className="min-w-0 px-4 py-5 sm:px-5">
-			<div className="flex min-w-0 flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-				<div className="min-w-0 space-y-3">
-					<div className="flex min-w-0 flex-wrap items-center gap-2">
-						<Server className={cn("size-4 shrink-0", { hidden: !isLocal })} aria-hidden="true" />
-						<Laptop className={cn("size-4 shrink-0", { hidden: isLocal })} aria-hidden="true" />
-						<h3 className="min-w-0 max-w-full [overflow-wrap:anywhere] font-medium text-balance">
-							{machineDisplayName}
-						</h3>
-						<Badge variant="outline">{isLocal ? "Local" : "Remote"}</Badge>
-						<Badge variant="outline" className={statusStyles[status]}>
-							<span className="size-1.5 rounded-full bg-current" aria-hidden="true" />
-							{statusLabel}
-						</Badge>
-						{update?.availability === "required" && <Badge variant="destructive">Update required</Badge>}
-						{update?.availability === "available" && <Badge variant="secondary">Update available</Badge>}
-						{isInsecure && (
-							<Badge variant="outline" className={statusStyles.degraded}>
-								<ShieldOff className="size-3" aria-hidden="true" />
-								Insecure HTTP
-							</Badge>
-						)}
-					</div>
-					{update && onUpdate && (
-						<MachineUpdate agent={agent} onRequest={(tag, trigger) => onUpdate(agent, tag, trigger)} />
-					)}
-					{isInsecure && (
-						<p className="flex items-start gap-2 text-sm text-amber-700 dark:text-amber-400">
-							<AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-							<span>{insecureDescription} Use HTTPS to secure this connection.</span>
-						</p>
-					)}
-					<p className="text-sm text-muted-foreground">
-						Last seen: <span className="tabular-nums text-foreground">{lastSeen}</span>
-					</p>
-					<div
-						className={cn("flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted-foreground", {
-							hidden: !presentation.agentVersion && !presentation.resticVersion,
-						})}
-					>
-						<span className={cn({ hidden: !presentation.agentVersion })}>
-							Agent {presentation.agentVersion}
-						</span>
-						<span className={cn({ hidden: !presentation.resticVersion })}>
-							Restic {presentation.resticVersion}
-						</span>
-					</div>
+	const notices: ReactNode[] = [];
 
-					{isLocal ? (
-						<p className="text-pretty text-sm text-muted-foreground">This Zerobyte server.</p>
-					) : (
-						<div className="space-y-2 text-sm">
-							{machineDetails && <p className="break-words text-muted-foreground">{machineDetails}</p>}
-							{presentation.trustedRoots.length > 0 && (
-								<div className="space-y-2">
-									<p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
-										{rootsPrefix}
-									</p>
-									<ul className="flex flex-wrap gap-2" aria-label={rootsPrefix}>
-										{presentation.trustedRoots.map((root, index) => {
-											const rootKey = `${root.label}-${index}`;
-											return (
-												<li
-													key={rootKey}
-													className="max-w-full rounded-md bg-muted/60 px-2.5 py-1.5 text-xs"
-												>
-													<span className="break-words font-medium">{root.label}</span>
-													<span className="ml-2 text-muted-foreground">
-														Backup {root.canBackup ? "allowed" : "blocked"}
-													</span>
-												</li>
-											);
-										})}
-									</ul>
-								</div>
-							)}
-							{status === "online" && presentation.trustedRoots.length === 0 && (
-								<p className="flex items-start gap-2 text-amber-700 dark:text-amber-400">
-									<AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-									<span>
-										Choose Allowed locations on this machine with{" "}
-										<code>sudo zerobyte-agent folders add</code>, then create a Source.
-									</span>
-								</p>
-							)}
-						</div>
+	if (presence === "revoked") {
+		notices.push(
+			<MachineNotice
+				key="revoked"
+				tone="error"
+				icon={<ShieldOff />}
+				title="Connection revoked"
+				action={
+					<Button
+						type="button"
+						variant="outline"
+						size="sm"
+						onClick={(event) => select("rotate", event.currentTarget)}
+					>
+						Reconnect
+					</Button>
+				}
+			>
+				<p>This machine can’t connect until you reconnect it. Its sources are kept.</p>
+			</MachineNotice>,
+		);
+	}
+
+	if (presence === "pending") {
+		notices.push(
+			<MachineNotice
+				key="pending"
+				tone="info"
+				icon={<Clock />}
+				title="Setup not finished"
+				action={
+					<Button
+						type="button"
+						variant="outline"
+						size="sm"
+						onClick={(event) => select("rotate", event.currentTarget)}
+					>
+						Finish setup
+					</Button>
+				}
+			>
+				<p>The agent on this machine hasn’t connected yet.</p>
+			</MachineNotice>,
+		);
+	}
+
+	if (update && hasUpdateNotice(update)) {
+		notices.push(
+			<MachineUpdateNotice
+				key="update"
+				agent={agent}
+				onRequest={(tag, trigger) => onUpdate(agent, tag, trigger)}
+			/>,
+		);
+	}
+
+	if (presence === "degraded") {
+		notices.push(
+			<MachineNotice key="degraded" tone="warning" icon={<TriangleAlert />} title="Connected, but not ready">
+				<p>
+					Check the agent on this machine with <code>sudo zerobyte-agent logs</code>.
+				</p>
+			</MachineNotice>,
+		);
+	}
+
+	if (isInsecure) {
+		notices.push(
+			<MachineNotice key="insecure" tone="warning" icon={<ShieldOff />} title="Insecure HTTP">
+				<p>
+					{presence === "online"
+						? "Connected without TLS. Credentials and controller traffic are sent unencrypted."
+						: "Last connection used HTTP without TLS. Credentials and controller traffic were sent unencrypted."}{" "}
+					Use HTTPS to secure this connection.
+				</p>
+			</MachineNotice>,
+		);
+	}
+
+	if (!isLocal && presence === "online" && capabilities.trustedRoots.length === 0) {
+		notices.push(
+			<MachineNotice key="no-roots" tone="warning" icon={<FolderPlus />} title="No folders shared yet">
+				<p>
+					Run <code>sudo zerobyte-agent folders add</code> on this machine to choose what Zerobyte can back
+					up.
+				</p>
+			</MachineNotice>,
+		);
+	}
+
+	return (
+		<li className="min-w-0 space-y-2 p-2">
+			<div
+				className={cn(
+					"grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-4 gap-y-3 lg:items-center",
+					machineGridColumns,
+				)}
+			>
+				<div className="flex min-h-9 min-w-0 flex-col justify-center lg:col-start-1 lg:row-start-1">
+					<h3 className="truncate text-sm font-medium">{machineName}</h3>
+					{subtitle && <p className="truncate text-sm text-muted-foreground">{subtitle}</p>}
+				</div>
+
+				<div className="flex justify-end lg:col-start-5 lg:row-start-1">
+					{!isLocal && (
+						<DropdownMenu>
+							<DropdownMenuTrigger asChild>
+								<Button
+									ref={actionsTriggerRef}
+									type="button"
+									variant="ghost"
+									size="icon"
+									aria-label={`Actions for ${machineName}`}
+								>
+									<MoreHorizontal aria-hidden="true" />
+								</Button>
+							</DropdownMenuTrigger>
+							<DropdownMenuContent align="end">
+								<DropdownMenuItem onSelect={() => select("rotate")}>
+									<RotateCw aria-hidden="true" />
+									Get connection command
+								</DropdownMenuItem>
+								<DropdownMenuSeparator />
+								{presence !== "revoked" && (
+									<DropdownMenuItem variant="destructive" onSelect={() => select("revoke")}>
+										<ShieldOff aria-hidden="true" />
+										Revoke connection
+									</DropdownMenuItem>
+								)}
+								<DropdownMenuItem variant="destructive" onSelect={() => select("delete")}>
+									<Trash2 aria-hidden="true" />
+									Delete machine
+								</DropdownMenuItem>
+							</DropdownMenuContent>
+						</DropdownMenu>
 					)}
 				</div>
 
-				{!isLocal && onAction && (
-					<DropdownMenu>
-						<DropdownMenuTrigger asChild>
-							<Button
-								ref={actionsTriggerRef}
-								type="button"
-								variant="outline"
-								className="self-start shrink-0"
-								aria-label={`Actions for ${machineDisplayName}`}
-							>
-								Actions
-								<ChevronDown className="h-4 w-4 ml-1" aria-hidden="true" />
-							</Button>
-						</DropdownMenuTrigger>
-						<DropdownMenuContent align="end">
-							<DropdownMenuItem onSelect={() => select("rotate")}>
-								<RotateCw aria-hidden="true" />
-								Get connection command
-							</DropdownMenuItem>
-							<DropdownMenuSeparator />
-							{!isRevoked && (
-								<DropdownMenuItem variant="destructive" onSelect={() => select("revoke")}>
-									<ShieldOff aria-hidden="true" />
-									Revoke connection
-								</DropdownMenuItem>
-							)}
-							<DropdownMenuItem variant="destructive" onSelect={() => select("delete")}>
-								<Trash2 aria-hidden="true" />
-								Delete machine
-							</DropdownMenuItem>
-						</DropdownMenuContent>
-					</DropdownMenu>
-				)}
+				<dl className="col-span-full grid min-w-0 grid-cols-2 gap-x-4 gap-y-3 lg:contents">
+					<Cell label="Status" className="lg:col-start-2 lg:row-start-1">
+						<MachineStatusBadge agent={agent} />
+						{presence === "offline" && agent.lastSeenAt !== null && (
+							<p className="mt-1 text-xs text-muted-foreground">
+								Last seen <TimeAgo date={agent.lastSeenAt} />
+							</p>
+						)}
+					</Cell>
+					<Cell label="Agent" className="lg:col-start-3 lg:row-start-1">
+						<p>{capabilities.agentVersion ?? <span className="text-muted-foreground">—</span>}</p>
+						{capabilities.resticVersion && (
+							<p className="text-muted-foreground">Restic {capabilities.resticVersion}</p>
+						)}
+					</Cell>
+					<Cell
+						label="Allowed locations"
+						className={cn("col-span-2 lg:col-span-1 lg:col-start-4 lg:row-start-1", {
+							"hidden lg:block": !reportsLocations,
+						})}
+					>
+						{reportsLocations ? (
+							<AllowedLocations agent={agent} />
+						) : (
+							<span className="text-muted-foreground">—</span>
+						)}
+					</Cell>
+				</dl>
 			</div>
+
+			{notices}
 		</li>
 	);
 }

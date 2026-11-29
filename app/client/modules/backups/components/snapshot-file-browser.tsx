@@ -1,7 +1,7 @@
 import type { MouseEvent } from "react";
 import { RotateCcw, Trash2 } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "~/client/components/ui/card";
-import { Button, buttonVariants } from "~/client/components/ui/button";
+import { Button } from "~/client/components/ui/button";
 import type { Snapshot } from "~/client/lib/types";
 import { useTimeFormat } from "~/client/lib/datetime";
 import { cn } from "~/client/lib/utils";
@@ -55,27 +55,31 @@ export const SnapshotFileBrowser = (props: Props) => {
 							>{`Viewing ${snapshot.hostname ? `${snapshot.hostname} from ` : "snapshot from "}${formatDateTime(snapshot.time)}`}</CardDescription>
 						</div>
 						<div className="flex gap-2 flex-wrap sm:flex-nowrap">
-							<Link
-								to={
-									backupId
-										? "/backups/$backupId/$snapshotId/restore"
-										: "/repositories/$repositoryId/$snapshotId/restore"
-								}
-								params={
-									backupId
-										? { backupId, snapshotId: snapshot.short_id }
-										: { repositoryId: repositoryId, snapshotId: snapshot.short_id }
-								}
-								aria-disabled={isRestoreDisabled}
-								className={cn(buttonVariants({ variant: "primary", size: "sm" }), {
-									"pointer-events-none opacity-50": isRestoreDisabled,
-								})}
-								onClick={handleRestoreClick}
-								tabIndex={isRestoreDisabled ? -1 : undefined}
+							<Button
+								asChild
+								variant="primary"
+								size="sm"
+								className={cn({ "pointer-events-none opacity-50": isRestoreDisabled })}
 							>
-								<RotateCcw className="h-4 w-4" />
-								Restore
-							</Link>
+								<Link
+									to={
+										backupId
+											? "/backups/$backupId/$snapshotId/restore"
+											: "/repositories/$repositoryId/$snapshotId/restore"
+									}
+									params={
+										backupId
+											? { backupId, snapshotId: snapshot.short_id }
+											: { repositoryId: repositoryId, snapshotId: snapshot.short_id }
+									}
+									aria-disabled={isRestoreDisabled}
+									onClick={handleRestoreClick}
+									tabIndex={isRestoreDisabled ? -1 : undefined}
+								>
+									<RotateCcw className="h-4 w-4" />
+									Restore
+								</Link>
+							</Button>
 							{onDeleteSnapshot && (
 								<Button
 									variant="destructive"

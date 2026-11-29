@@ -2,7 +2,7 @@ import { LifeBuoy, LogOut } from "lucide-react";
 import { toast } from "sonner";
 import { type AppContext } from "~/context";
 import { GridBackground } from "./grid-background";
-import { Button, buttonVariants } from "./ui/button";
+import { Button } from "./ui/button";
 import { SidebarProvider, SidebarTrigger } from "./ui/sidebar";
 import { AppSidebar } from "./app-sidebar";
 import { authClient } from "../lib/auth-client";
@@ -78,19 +78,20 @@ export function Layout({ loaderData }: Props) {
 									)}
 									<Tooltip>
 										<TooltipTrigger asChild>
-											<a
-												href="https://github.com/nicotsx/zerobyte/issues/new/choose"
-												target="_blank"
-												rel="noreferrer"
-												className={buttonVariants({
-													variant: "ghost",
-													size: "icon",
-													className:
-														"relative overflow-hidden hidden lg:inline-flex rounded-full h-7 w-7 text-muted-foreground hover:text-foreground",
-												})}
+											<Button
+												asChild
+												variant="ghost"
+												size="icon"
+												className="relative overflow-hidden hidden lg:inline-flex rounded-full h-7 w-7 text-muted-foreground hover:text-foreground"
 											>
-												<LifeBuoy className="w-4 h-4" />
-											</a>
+												<a
+													href="https://github.com/nicotsx/zerobyte/issues/new/choose"
+													target="_blank"
+													rel="noreferrer"
+												>
+													<LifeBuoy className="w-4 h-4" />
+												</a>
+											</Button>
 										</TooltipTrigger>
 										<TooltipContent>Report an issue</TooltipContent>
 									</Tooltip>

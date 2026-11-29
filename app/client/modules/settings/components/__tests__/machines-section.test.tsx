@@ -23,10 +23,6 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
 	useNavigate: () => navigate,
 }));
 
-vi.mock("~/client/lib/datetime", () => ({
-	useTimeFormat: () => ({ formatDateTime: (value: number) => new Date(value).toISOString() }),
-}));
-
 type Agent = ListAgentsResponse[number];
 
 const agentsOptions = listAgentsOptions({ query: { expectedOrganizationId: "org-one" } });
@@ -101,7 +97,7 @@ describe("MachinesSection", () => {
 		const error = await screen.findByRole("alert");
 		expect(within(error).getByText("Could not refresh machines")).toBeTruthy();
 		expect(screen.getByRole("heading", { name: "Archive node" })).toBeTruthy();
-		expect(screen.getByText("1 remote machine")).toBeTruthy();
+		expect(screen.getByText("Showing the last known details.")).toBeTruthy();
 	});
 
 	test("renders safe responsive machine details and keeps the local machine immutable", async () => {
@@ -122,13 +118,16 @@ describe("MachinesSection", () => {
 		render(<MachinesSection organizationId="org-one" />);
 
 		expect(await screen.findByRole("heading", { name: "Zerobyte server" })).toBeTruthy();
-		expect(screen.getByText("This Zerobyte server.")).toBeTruthy();
+		expect(screen.getByText("This Zerobyte server")).toBeTruthy();
 		expect(screen.getByRole("heading", { name: "Archive node" })).toBeTruthy();
-		expect(screen.getByText("Allowed locations (last reported)")).toBeTruthy();
-		expect(screen.getByText("Agent v0.30.0")).toBeTruthy();
+		expect(screen.getByText("archive-01")).toBeTruthy();
+		expect(screen.getByText(/Last seen/)).toBeTruthy();
+		expect(screen.getByText("Offline")).toBeTruthy();
+		const locations = screen.getByRole("list", { name: "Allowed locations (last reported)" });
+		expect(within(locations).getByText("Documents")).toBeTruthy();
+		expect(within(locations).getByText(/backup allowed/)).toBeTruthy();
+		expect(screen.getByText("v0.30.0")).toBeTruthy();
 		expect(screen.getByText("Restic 0.18.1")).toBeTruthy();
-		expect(screen.getByText("Documents")).toBeTruthy();
-		expect(screen.getByText(/Backup allowed/)).toBeTruthy();
 		expect(screen.queryByRole("button", { name: /Zerobyte server/ })).toBeNull();
 	});
 
@@ -162,6 +161,36 @@ test("opens the dedicated wizard for new machines and reconnects", async () => {
 		to: "/settings/machines/connect",
 		search: { agentId: "agent-remote", scope: "organization" },
 	});
+});
+
+test("surfaces unfinished, revoked, and folderless machines with a direct next step", async () => {
+	const pending = createAgent({ id: "pending", name: "Pending node" });
+	const revoked = createAgent({ id: "revoked", name: "Revoked node", lastSeenAt: 42, revokedAt: 43 });
+	const folderless = createAgent({ id: "folderless", name: "Folderless node", status: "online", lastSeenAt: 42 });
+	server.use(http.get("/api/v1/agents", () => HttpResponse.json([pending, revoked, folderless])));
+	render(<MachinesSection organizationId="org-one" />);
+
+	expect(await screen.findByText("Setup not finished")).toBeTruthy();
+	expect(screen.getByText("Not connected")).toBeTruthy();
+	await userEvent.click(screen.getByRole("button", { name: "Finish setup" }));
+	expect(navigate).toHaveBeenLastCalledWith({
+		to: "/settings/machines/connect",
+		search: { agentId: "pending", scope: "organization" },
+	});
+
+	expect(screen.getByText("Connection revoked")).toBeTruthy();
+	await userEvent.click(screen.getByRole("button", { name: "Reconnect" }));
+	expect(navigate).toHaveBeenLastCalledWith({
+		to: "/settings/machines/connect",
+		search: { agentId: "revoked", scope: "organization" },
+	});
+
+	await userEvent.click(screen.getByRole("button", { name: "Actions for Revoked node" }));
+	expect(screen.queryByRole("menuitem", { name: "Revoke connection" })).toBeNull();
+	await userEvent.keyboard("{Escape}");
+
+	expect(screen.getByText("No folders shared yet")).toBeTruthy();
+	expect(screen.getByText("sudo zerobyte-agent folders add")).toBeTruthy();
 });
 
 test.each([
@@ -381,14 +410,15 @@ test("pins an offline machine's update, blocks duplicate requests, and follows p
 	resolve();
 	await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
 	expect(await screen.findByText(/queued. Waiting for the agent to check in/)).toBeTruthy();
-	expect(trigger.disabled).toBe(true);
+	expect(trigger.isConnected).toBe(false);
+	expect(screen.queryByRole("button", { name: /Update agent for/ })).toBeNull();
 	await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Connect machine" })));
 
 	const request = { id: "request-1", targetTag: "v1.2.3", requestedAt: 100 };
 	update = { ...update, request: { ...request, status: "started" } };
 	await queryClient.refetchQueries(agentsOptions);
 	expect(await screen.findByText(/started. Zerobyte will confirm completion/)).toBeTruthy();
-	expect(trigger.disabled).toBe(true);
+	expect(screen.queryByRole("button", { name: /Update agent for/ })).toBeNull();
 
 	update = { ...update, request: { ...request, status: "failed" } };
 	await queryClient.refetchQueries(agentsOptions);
@@ -416,7 +446,7 @@ test("pins an offline machine's update, blocks duplicate requests, and follows p
 		request: { ...request, id: "request-2", status: "completed", requestedAt: 200 },
 	};
 	await queryClient.refetchQueries(agentsOptions);
-	expect(await screen.findByText("Update to v1.2.3 completed. The updated agent reconnected.")).toBeTruthy();
+	await waitFor(() => expect(screen.queryByText(/Update to v1\.2\.3/)).toBeNull());
 	expect(screen.queryByText("Update available")).toBeNull();
 });
 
@@ -551,7 +581,7 @@ test("keeps the cached machines when returning to an organization before its ses
 
 	activeOrganizationId = "org-two";
 	rerender(<MachinesSection organizationId="org-two" />);
-	await screen.findByText("No remote machines");
+	await screen.findByText(/No remote machines yet/);
 	expect(screen.queryByRole("heading", { name: "Archive node" })).toBeNull();
 
 	rerender(<MachinesSection organizationId="org-one" />);
@@ -628,7 +658,7 @@ test("shows the server error if the target machine is removed and restores focus
 
 	agents = [];
 	await queryClient.refetchQueries(agentsOptions);
-	await screen.findByText("No remote machines");
+	await screen.findByText(/No remote machines yet/);
 	await userEvent.click(within(dialog).getByRole("button", { name: "Queue update" }));
 	expect((await within(dialog).findByRole("alert")).textContent).toBe("Remote agent not found");
 

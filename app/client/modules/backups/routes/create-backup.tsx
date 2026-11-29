@@ -7,7 +7,7 @@ import {
 	listRepositoriesOptions,
 	listVolumesOptions,
 } from "~/client/api-client/@tanstack/react-query.gen";
-import { Button, buttonVariants } from "~/client/components/ui/button";
+import { Button } from "~/client/components/ui/button";
 import { Card, CardContent } from "~/client/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "~/client/components/ui/select";
 import { parseError } from "~/client/lib/errors";
@@ -99,9 +99,9 @@ export function CreateBackupPage() {
 				title="No source to back up"
 				description="Create a source to choose the files you want to back up."
 				button={
-					<Link to="/volumes" className={buttonVariants({ variant: "primary" })}>
-						Go to sources
-					</Link>
+					<Button asChild variant="primary">
+						<Link to="/volumes">Go to sources</Link>
+					</Button>
 				}
 			/>
 		);
@@ -114,9 +114,9 @@ export function CreateBackupPage() {
 				title="No repository"
 				description="To create a backup job, you need to set up a backup repository first. Backup repositories are the destinations where your backups will be stored."
 				button={
-					<Link to="/repositories" className={buttonVariants({ variant: "primary" })}>
-						Go to repositories
-					</Link>
+					<Button asChild variant="primary">
+						<Link to="/repositories">Go to repositories</Link>
+					</Button>
 				}
 			/>
 		);
@@ -149,9 +149,9 @@ export function CreateBackupPage() {
 					title="No compatible repository"
 					description="Sources on another machine need a repository it can reach directly, such as S3, Azure or Google Cloud Storage. Local and rclone repositories only work for sources on this server."
 					button={
-						<Link to="/repositories/create" className={buttonVariants({ variant: "primary" })}>
-							Create repository
-						</Link>
+						<Button asChild variant="primary">
+							<Link to="/repositories/create">Create repository</Link>
+						</Button>
 					}
 				/>
 			)}

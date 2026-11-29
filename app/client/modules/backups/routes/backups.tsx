@@ -85,8 +85,8 @@ export function BackupsPage() {
 				title="No backup job"
 				description="Backup jobs help you automate the process of backing up your volumes on a regular schedule to ensure your data is safe and secure."
 				button={
-					<Button>
-						<Link to="/backups/create" className="flex items-center">
+					<Button asChild>
+						<Link to="/backups/create">
 							<Plus className="h-4 w-4 mr-2" />
 							Create a backup job
 						</Link>
