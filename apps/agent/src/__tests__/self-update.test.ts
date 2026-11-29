@@ -197,7 +197,7 @@ test.each(["stale", "cancelled", "accepted"])(
 				expect(request).toEqual({ action: "start", requestId, attemptId });
 				expect(readUpdateAttempt(directory)?.attemptId).toBe(attemptId);
 				expect(await readFile(join(directory, "staged"), "utf8")).toBe(binary);
-				expect(jobs.admit("schedule-1")).toMatchObject({ _tag: "UpdateCommitting" });
+				expect(jobs.admit("job-1", "schedule-1")).toMatchObject({ _tag: "UpdateCommitting" });
 				starts++;
 				if (authorization === "stale") return new Response(null, { status: 409 });
 				if (authorization === "cancelled") {
@@ -216,8 +216,8 @@ test.each(["stale", "cancelled", "accepted"])(
 			await vi.waitFor(() => expect(starts).toBe(1));
 			if (authorization === "stale") {
 				await vi.waitFor(() => {
-					expect(jobs.admit("schedule-1")).toBeUndefined();
-					jobs.finish("schedule-1");
+					expect(jobs.admit("job-1", "schedule-1")).toBeUndefined();
+					jobs.finish("job-1");
 				});
 			}
 			shutdown.abort();
@@ -227,12 +227,12 @@ test.each(["stale", "cancelled", "accepted"])(
 		expect(starts).toBe(1);
 		if (authorization === "accepted") {
 			expect(committed).toEqual(Exit.succeed(true));
-			expect(jobs.admit("schedule-1")).toMatchObject({ _tag: "UpdateCommitting" });
+			expect(jobs.admit("job-1", "schedule-1")).toMatchObject({ _tag: "UpdateCommitting" });
 			expect(await readFile(installed, "utf8")).toBe(binary);
 			expect(await readFile(join(directory, "pending"), "utf8")).toBe("installed");
 		} else {
 			expect(Exit.isFailure(committed)).toBe(true);
-			expect(jobs.admit("schedule-1")).toBeUndefined();
+			expect(jobs.admit("job-1", "schedule-1")).toBeUndefined();
 			expect(await readFile(installed, "utf8")).toBe("installed");
 		}
 		expect(readUpdateAttempt(directory)?.attemptId).toBe(attemptId);
@@ -288,7 +288,7 @@ test("reports failed staging while a backup is active without starting the updat
 	vi.stubEnv("ZEROBYTE_AGENT_VERSION", "v1.0.0");
 	const requestId = randomUUID();
 	const jobs = createUpdateJobs();
-	expect(jobs.admit("schedule-1")).toBeUndefined();
+	expect(jobs.admit("job-1", "schedule-1")).toBeUndefined();
 
 	const actions: string[] = [];
 	const failures: object[] = [];
@@ -316,7 +316,7 @@ test("reports failed staging while a backup is active without starting the updat
 	expect(actions).toEqual(["poll", "failPreparation", "poll", "failPreparation"]);
 	expect(failures).toEqual([{ action: "failPreparation", requestId, attemptId: expect.any(String) }, failures[0]]);
 	expect(readLocalUpdateState(directory)).toMatchObject({ phase: "idle" });
-	jobs.finish("schedule-1");
+	jobs.finish("job-1");
 });
 
 test("an unreadable trial record cannot advertise readiness or remove the rollback marker", async () => {
@@ -426,8 +426,8 @@ test.each([200, 410])(
 				requestId: attempt.requestId,
 				attemptId: attempt.attemptId,
 			});
-			expect(jobs.admit("schedule-1")).toBeUndefined();
-			jobs.finish("schedule-1");
+			expect(jobs.admit("job-1", "schedule-1")).toBeUndefined();
+			jobs.finish("job-1");
 
 			if (++acknowledgments === 1) throw new Error("response lost");
 			if (acknowledgments === 2) return new Response(null, { status: 409 });
