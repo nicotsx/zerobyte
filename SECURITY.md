@@ -74,6 +74,12 @@ Only report issues when they violate this trust model, for example:
 - Vulnerabilities in parsing untrusted external data from repositories/backends/notifications
 - Persistence corruption, data loss, or workflow bypass not intended by operator actions
 
+### Explicitly enabled insecure settings
+
+The expected security consequences of an insecure setting are out of scope when an operator explicitly enables it. For example, setting `ZEROBYTE_AGENT_ALLOW_INSECURE_HTTP=true` to allow cleartext HTTP or WebSocket connections between a remote agent and its controller means that credentials and other traffic on that connection are sent without TLS.
+
+Report cases where insecure behavior bypasses the documented opt-in or where an independent security control fails, such as agent authentication.
+
 ### Restore operations and mistake prevention
 
 Users authorized to perform restores are trusted machine operators, including organization members with restore access. Restoring selected snapshots to their original locations, including snapshots sourced from `/`, is intentional behavior.
