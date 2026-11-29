@@ -13,6 +13,7 @@ import {
 import { eq, ne, and, count, inArray } from "drizzle-orm";
 import type { UserDeletionImpactDto } from "./auth.dto";
 import { parseApiKeyOrganizationId } from "../api-keys/api-key-metadata";
+import { hasRemainingSignInMethod } from "./sign-in-methods";
 
 class AuthService {
 	/**
@@ -288,40 +289,26 @@ class AuthService {
 		return !!membership;
 	}
 
-	/**
-	 * Delete a single account for a user, refusing if it is the last one
-	 */
 	async deleteUserAccount(userId: string, accountId: string) {
-		return db.transaction((tx) => {
-			const targetAccount = tx.query.account
-				.findFirst({
-					where: {
-						AND: [{ id: accountId }, { userId }],
-					},
-				})
-				.sync();
+		return db.transaction(
+			(tx) => {
+				const targetAccount = tx.query.account
+					.findFirst({ where: { id: accountId, userId }, columns: { id: true } })
+					.sync();
+				if (!targetAccount) return { lastAccount: false, notFound: true };
 
-			if (!targetAccount) {
-				return { lastAccount: false, notFound: true };
-			}
+				if (!hasRemainingSignInMethod(tx, userId, ne(account.id, accountId))) {
+					return { lastAccount: true, notFound: false };
+				}
 
-			const userAccounts = tx.query.account
-				.findMany({
-					where: { userId },
-					columns: { id: true },
-				})
-				.sync();
+				tx.delete(account)
+					.where(and(eq(account.id, accountId), eq(account.userId, userId)))
+					.run();
 
-			if (userAccounts.length <= 1) {
-				return { lastAccount: true, notFound: false };
-			}
-
-			tx.delete(account)
-				.where(and(eq(account.id, accountId), eq(account.userId, userId)))
-				.run();
-
-			return { lastAccount: false, notFound: false };
-		});
+				return { lastAccount: false, notFound: false };
+			},
+			{ behavior: "immediate" },
+		);
 	}
 }
 

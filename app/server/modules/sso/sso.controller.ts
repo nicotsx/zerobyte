@@ -185,6 +185,12 @@ export const ssoController = new Hono()
 				return c.json({ message: "Sign in to your account to unlink SSO" }, 401);
 			}
 
+			const { sessionConfig } = await auth.$context;
+			const freshAgeMs = sessionConfig.freshAge * 1_000;
+			if (freshAgeMs !== 0 && Date.now() - session.session.createdAt.getTime() >= freshAgeMs) {
+				return c.json({ message: "Sign in again before unlinking this provider." }, 403);
+			}
+
 			const result = ssoService.unlinkAccount(
 				session.user.id,
 				c.get("organizationId"),

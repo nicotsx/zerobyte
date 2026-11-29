@@ -104,7 +104,7 @@ export const deleteUserAccountDto = describeRoute({
 			description: "Account not found",
 		},
 		409: {
-			description: "Cannot delete the last account",
+			description: "The user needs another sign-in method before removal",
 		},
 	},
 });

@@ -179,6 +179,10 @@ export const unlinkSsoAccountDto = describeRoute({
 			content: { "application/json": { schema: resolver(z.object({ success: z.boolean() })) } },
 		},
 		401: { description: "Browser session required" },
+		403: {
+			description: "A recent sign-in is required",
+			content: { "application/json": { schema: resolver(z.object({ message: z.string() })) } },
+		},
 		404: { description: "Linked provider account not found" },
 		409: {
 			description: "The user needs another sign-in method before unlinking",

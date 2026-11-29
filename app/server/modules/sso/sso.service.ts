@@ -1,16 +1,7 @@
 import { db } from "~/server/db/db";
-import { PASSWORD_LOGIN_DISABLED_KEY } from "~/server/core/constants";
-import {
-	account,
-	invitation,
-	member,
-	organization,
-	passkey,
-	sessionsTable,
-	ssoProvider,
-	verification,
-} from "~/server/db/schema";
-import { and, eq, gt, inArray, isNotNull, ne, sql } from "drizzle-orm";
+import { account, invitation, organization, sessionsTable, ssoProvider, verification } from "~/server/db/schema";
+import { and, eq, gt, inArray, ne, sql } from "drizzle-orm";
+import { hasRemainingSignInMethod } from "../auth/sign-in-methods";
 import { isReservedSsoProviderId } from "./utils/sso-provider-id";
 import { normalizeEmail } from "./utils/sso-context";
 import { parse as parseCookie } from "hono/utils/cookie";
@@ -205,40 +196,7 @@ class SsoService {
 
 				if (!provider || !binding) return "unavailable";
 
-				const passwordPolicy = tx.query.appMetadataTable
-					.findFirst({
-						where: { key: PASSWORD_LOGIN_DISABLED_KEY },
-						columns: { value: true },
-					})
-					.sync();
-				const passwordAccount = tx.query.account
-					.findFirst({
-						where: { userId, providerId: "credential", accountId: userId },
-						columns: { password: true },
-					})
-					.sync();
-				const hasPassword = passwordPolicy?.value !== "true" && Boolean(passwordAccount?.password);
-				const hasPasskey = tx.select({ id: passkey.id }).from(passkey).where(eq(passkey.userId, userId)).get();
-
-				if (!hasPassword && !hasPasskey) {
-					const otherOidcAccount = tx
-						.select({ id: account.id })
-						.from(account)
-						.innerJoin(ssoProvider, eq(account.providerId, ssoProvider.providerId))
-						.innerJoin(
-							member,
-							and(eq(member.organizationId, ssoProvider.organizationId), eq(member.userId, userId)),
-						)
-						.where(
-							and(
-								eq(account.userId, userId),
-								ne(account.providerId, providerId),
-								isNotNull(ssoProvider.oidcConfig),
-							),
-						)
-						.get();
-					if (!otherOidcAccount) return "last-method";
-				}
+				if (!hasRemainingSignInMethod(tx, userId, ne(account.providerId, providerId))) return "last-method";
 
 				tx.delete(account)
 					.where(and(eq(account.userId, userId), eq(account.providerId, providerId)))

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, test } from "vitest";
 import { db, sqlite } from "~/server/db/db";
-import { account, apikey, member, organization, sessionsTable, usersTable } from "~/server/db/schema";
+import { account, apikey, member, organization, sessionsTable, ssoProvider, usersTable } from "~/server/db/schema";
 import {
 	createMembership,
 	createOrganization,
@@ -12,6 +12,7 @@ import {
 	randomSlug,
 } from "~/test/helpers/user-org";
 import { authService } from "../auth.service";
+import { systemService } from "../../system/system.service";
 
 const DELETE_USER_ACCOUNT_ROLLBACK_TRIGGER = "delete_user_account_abort";
 const REMOVE_ORG_MEMBER_ROLLBACK_TRIGGER = "remove_org_member_reassign_abort";
@@ -28,6 +29,23 @@ async function createAccount({ userId, providerId }: { userId: string; providerI
 	});
 
 	return id;
+}
+
+async function createUsableSsoAccount(userId: string) {
+	const organizationId = await createOrganization("SSO organization");
+	await createMembership({ userId, organizationId, role: "member" });
+
+	const providerId = randomSlug("oidc");
+	await db.insert(ssoProvider).values({
+		id: randomId(),
+		providerId,
+		organizationId,
+		issuer: "https://issuer.example.com",
+		domain: "example.com",
+		oidcConfig: { clientId: "test-client" },
+	});
+
+	return createAccount({ userId, providerId });
 }
 
 async function createApiKeyRecord({ userId, organizationId }: { userId: string; organizationId: string }) {
@@ -49,6 +67,7 @@ describe("authService account and membership management", () => {
 		dropTrigger(REMOVE_ORG_MEMBER_ROLLBACK_TRIGGER);
 		await db.delete(apikey);
 		await db.delete(account);
+		await db.delete(ssoProvider);
 		await db.delete(member);
 		await db.delete(sessionsTable);
 		await db.delete(organization);
@@ -61,7 +80,7 @@ describe("authService account and membership management", () => {
 			userId,
 			providerId: "credential",
 		});
-		await createAccount({ userId, providerId: "oidc-acme" });
+		await createUsableSsoAccount(userId);
 		await createSession({ userId, activeOrganizationId: null });
 
 		const result = await authService.deleteUserAccount(userId, credentialAccountId);
@@ -110,13 +129,30 @@ describe("authService account and membership management", () => {
 		expect(existingAccount).toEqual({ id: onlyAccountId });
 	});
 
+	test("deleteUserAccount refuses to remove the only usable method when password login is disabled", async () => {
+		const userId = await createUser(`${randomSlug("user")}@example.com`);
+		await createAccount({ userId, providerId: "credential" });
+		const oidcAccountId = await createUsableSsoAccount(userId);
+		await systemService.setPasswordLoginDisabled(true);
+
+		try {
+			expect(await authService.deleteUserAccount(userId, oidcAccountId)).toEqual({
+				lastAccount: true,
+				notFound: false,
+			});
+			expect(await db.query.account.findFirst({ where: { id: oidcAccountId } })).toBeDefined();
+		} finally {
+			await systemService.setPasswordLoginDisabled(false);
+		}
+	});
+
 	test("deleteUserAccount leaves accounts untouched when deletion fails", async () => {
 		const userId = await createUser(`${randomSlug("user")}@example.com`);
 		const credentialAccountId = await createAccount({
 			userId,
 			providerId: "credential",
 		});
-		const oidcAccountId = await createAccount({ userId, providerId: "oidc-acme" });
+		const oidcAccountId = await createUsableSsoAccount(userId);
 		await createSession({ userId, activeOrganizationId: null });
 
 		sqlite.exec(`

@@ -3,6 +3,7 @@ import { expect, test } from "vitest";
 import { createApp } from "~/server/app";
 import { config } from "~/server/core/config";
 import { db } from "~/server/db/db";
+import { auth } from "~/server/lib/auth";
 import { account, member, passkey, sessionsTable, ssoProvider } from "~/server/db/schema";
 import { systemService } from "~/server/modules/system/system.service";
 import { createTestSession } from "~/test/helpers/auth";
@@ -141,5 +142,25 @@ test("members can only unlink their own bindings from the browser session they c
 	await db.update(sessionsTable).set({ impersonatedBy: other.user.id }).where(eq(sessionsTable.id, session.id));
 
 	expect((await unlink(providerId, headers)).status).toBe(401);
+	expect(await findLink(bindingId)).toEqual({ userId: user.id });
+});
+
+test("requires a recent sign-in even when the browser session is otherwise valid", async () => {
+	const { headers, user, session, organizationId } = await createTestSession();
+	const providerId = await createProvider(organizationId);
+	const bindingId = await linkProvider(user.id, providerId);
+	const { sessionConfig } = await auth.$context;
+	await db
+		.update(sessionsTable)
+		.set({
+			createdAt: new Date(Date.now() - sessionConfig.freshAge * 1_000 - 60_000),
+			expiresAt: new Date(Date.now() + 60_000),
+		})
+		.where(eq(sessionsTable.id, session.id));
+
+	const response = await unlink(providerId, headers);
+
+	expect(response.status).toBe(403);
+	expect(await response.json()).toEqual({ message: "Sign in again before unlinking this provider." });
 	expect(await findLink(bindingId)).toEqual({ userId: user.id });
 });

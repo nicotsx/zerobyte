@@ -68,7 +68,7 @@ export type DeleteUserAccountErrors = {
      */
     404: unknown;
     /**
-     * Cannot delete the last account
+     * The user needs another sign-in method before removal
      */
     409: unknown;
 };
@@ -508,6 +508,12 @@ export type UnlinkSsoAccountErrors = {
      * Browser session required
      */
     401: unknown;
+    /**
+     * A recent sign-in is required
+     */
+    403: {
+        message: string;
+    };
     /**
      * Linked provider account not found
      */
