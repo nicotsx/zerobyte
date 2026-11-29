@@ -2,17 +2,15 @@ import { Link, type ParsedLocation, type RegisteredRouter, useLocation, useNavig
 import {
 	ArrowLeft,
 	Bell,
-	Building2,
 	CalendarClock,
 	Database,
 	HardDrive,
 	ListChecks,
+	type LucideIcon,
 	RefreshCw,
-	Server,
 	Settings,
-	User,
 } from "lucide-react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type MouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Badge } from "~/client/components/ui/badge";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "~/client/components/ui/hover-card";
@@ -22,6 +20,7 @@ import {
 	SidebarFooter,
 	SidebarGroup,
 	SidebarGroupContent,
+	SidebarGroupLabel,
 	SidebarHeader,
 	SidebarMenu,
 	SidebarMenuButton,
@@ -32,12 +31,13 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "~/clie
 import { usePermissions } from "~/client/hooks/use-permissions";
 import { useSystemInfo } from "~/client/hooks/use-system-info";
 import { useUpdates } from "~/client/hooks/use-updates";
+import { useOrganizationContext } from "~/client/hooks/use-org-context";
 import {
-	getActiveSettingsScope,
-	getSettingsScopeAvailability,
-	getVisibleSettingsScopeNavigationItems,
-	type SettingsScope,
-} from "~/client/modules/settings/settings-scope";
+	findSettingsPageByPath,
+	getVisibleSettingsGroups,
+	type SettingsGroupId,
+	type SettingsPage,
+} from "~/client/modules/settings/settings-navigation";
 import { cn } from "~/client/lib/utils";
 import { APP_VERSION, RCLONE_VERSION, RESTIC_VERSION, SHOUTRRR_VERSION } from "~/client/lib/version";
 import { OrganizationSwitcher } from "./organization-switcher";
@@ -50,12 +50,6 @@ const items = [
 	{ title: "Notifications", url: "/notifications", icon: Bell },
 	{ title: "Activity", url: "/activity", icon: ListChecks },
 ] as const;
-
-const settingsScopeIcons: Record<SettingsScope, typeof User> = {
-	personal: User,
-	organization: Building2,
-	instance: Server,
-};
 
 const footerActionClassName =
 	"relative flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground outline-none transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring disabled:pointer-events-none disabled:opacity-50";
@@ -71,17 +65,25 @@ export function AppSidebar() {
 	const [showReleaseNotes, setShowReleaseNotes] = useState(false);
 	const openBeforeSettingsRef = useRef<boolean | null>(null);
 	const settingsReturnLocationRef = useRef("/volumes");
+	const lastSettingsPageRef = useRef<SettingsPage["to"] | null>(null);
+	const { organizations, activeOrganization } = useOrganizationContext();
 
 	const location = useLocation<RegisteredRouter, ParsedLocation, false>({ structuralSharing: false });
 	const isCollapsed = state === "collapsed";
 	const isDesktopRuntime = runtime === "desktop";
-	const isSettingsMode =
-		!isDesktopRuntime && (location.pathname === "/settings" || location.pathname.startsWith("/settings/"));
+	const isSettingsMode = location.pathname === "/settings" || location.pathname.startsWith("/settings/");
 	const footerOverlaySide = isCollapsed ? "right" : "top";
 
-	const scopeAvailability = getSettingsScopeAvailability(permissions);
-	const activeSettingsScope = getActiveSettingsScope(location.search, scopeAvailability);
-	const visibleSettingsItems = getVisibleSettingsScopeNavigationItems(scopeAvailability);
+	const settingsGroups = getVisibleSettingsGroups(permissions);
+	const activeSettingsPage = findSettingsPageByPath(location.pathname);
+
+	const getSettingsGroupLabel = (group: { id: SettingsGroupId; title: string }) => {
+		if (group.id === "organization" && organizations.length > 1) {
+			return `${group.title} · ${activeOrganization.name}`;
+		}
+
+		return group.title;
+	};
 
 	let displayVersion;
 	if (APP_VERSION.startsWith("v") || APP_VERSION === "dev") {
@@ -124,6 +126,12 @@ export function AppSidebar() {
 		}
 	}, [isMobile, isSettingsMode, open, setOpen]);
 
+	useEffect(() => {
+		if (activeSettingsPage) {
+			lastSettingsPageRef.current = activeSettingsPage.to;
+		}
+	}, [activeSettingsPage]);
+
 	const closeMobileSidebar = () => {
 		if (isMobile) {
 			setOpenMobile(false);
@@ -134,6 +142,19 @@ export function AppSidebar() {
 		const { pathname, search, hash } = window.location;
 		const returnLocation = `${pathname}${search}${hash}`;
 		settingsReturnLocationRef.current = returnLocation;
+	};
+
+	const openSettings = (event: MouseEvent<HTMLAnchorElement>) => {
+		rememberSettingsReturnLocation();
+
+		const lastSettingsPage = lastSettingsPageRef.current;
+		if (!lastSettingsPage) {
+			return;
+		}
+
+		// Reopen the page the user last had open; a stale one falls back through the route guard.
+		event.preventDefault();
+		void navigate({ to: lastSettingsPage });
 	};
 
 	const handleSettingsBack = () => {
@@ -224,8 +245,7 @@ export function AppSidebar() {
 								<TooltipTrigger asChild>
 									<Link
 										to="/settings"
-										search={{ scope: "personal" }}
-										onClick={rememberSettingsReturnLocation}
+										onClick={openSettings}
 										className={footerActionClassName}
 										activeProps={{ className: activeFooterActionClassName }}
 										aria-label="Settings"
@@ -293,41 +313,47 @@ export function AppSidebar() {
 						</div>
 					</SidebarHeader>
 					<SidebarContent className="border-r p-2">
-						<SidebarGroup>
-							<SidebarGroupContent>
-								<SidebarMenu>
-									{visibleSettingsItems.map((item) => {
-										const isActive = activeSettingsScope === item.scope;
-										const icon = settingsScopeIcons[item.scope];
+						{settingsGroups.map((group) => (
+							<SidebarGroup key={group.id}>
+								{!isDesktopRuntime && (
+									<SidebarGroupLabel className="truncate">
+										{getSettingsGroupLabel(group)}
+									</SidebarGroupLabel>
+								)}
+								<SidebarGroupContent>
+									<SidebarMenu>
+										{group.pages.map((page) => {
+											const isActive = activeSettingsPage?.id === page.id;
 
-										return (
-											<SidebarNavigationItem
-												key={item.title}
-												title={item.title}
-												isCollapsed={isCollapsed}
-											>
-												<Link
-													to="/settings"
-													search={{ scope: item.scope }}
-													replace
-													onClick={closeMobileSidebar}
-													className={cn("w-full flex items-center gap-2", {
-														"bg-strong-accent/10": isActive,
-													})}
+											return (
+												<SidebarNavigationItem
+													key={page.id}
+													title={page.title}
+													isCollapsed={isCollapsed}
 												>
-													<SidebarItemContent
-														active={isActive}
-														isCollapsed={isCollapsed}
-														icon={icon}
-														label={item.title}
-													/>
-												</Link>
-											</SidebarNavigationItem>
-										);
-									})}
-								</SidebarMenu>
-							</SidebarGroupContent>
-						</SidebarGroup>
+													<Link
+														to={page.to}
+														replace
+														onClick={closeMobileSidebar}
+														aria-current={isActive ? "page" : undefined}
+														className={cn("w-full flex items-center gap-2", {
+															"bg-strong-accent/10": isActive,
+														})}
+													>
+														<SidebarItemContent
+															active={isActive}
+															isCollapsed={isCollapsed}
+															icon={page.icon}
+															label={page.title}
+														/>
+													</Link>
+												</SidebarNavigationItem>
+											);
+										})}
+									</SidebarMenu>
+								</SidebarGroupContent>
+							</SidebarGroup>
+						))}
 					</SidebarContent>
 					<SidebarFooter className="border-t border-r border-border/80 p-2 dark:border-border/50">
 						<SidebarMenu>
@@ -381,7 +407,7 @@ function SidebarItemContent({
 }: {
 	active: boolean;
 	isCollapsed: boolean;
-	icon: typeof User;
+	icon: LucideIcon;
 	label: string;
 }) {
 	return (

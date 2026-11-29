@@ -75,7 +75,7 @@ test("a systemd agent updates from Machines and runs its next backup", async ({ 
 	const oldPid = mainPid();
 	expect(oldPid).toBeGreaterThan(0);
 
-	await gotoAndWaitForAppReady(page, "/settings?scope=organization#machines");
+	await gotoAndWaitForAppReady(page, "/settings/organization/machines");
 	const row = page.getByRole("listitem").filter({ has: page.getByRole("heading", { name, exact: true }) });
 	await expect(row.getByText(`Agent ${initial}`)).toBeVisible();
 	await expect(row.getByText("Update available")).toBeVisible();

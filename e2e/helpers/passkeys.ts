@@ -60,7 +60,7 @@ export const test = authTest.extend<PasskeyFixtures>({
 });
 
 export async function addPasskey(page: Page, name: string) {
-	await gotoAndWaitForAppReady(page, "/settings");
+	await gotoAndWaitForAppReady(page, "/settings/security");
 	await page.getByRole("button", { name: "Add passkey", exact: true }).click();
 	const dialog = page.getByRole("dialog", { name: "Add a passkey" });
 	await dialog.getByRole("textbox", { name: "Name (optional)" }).fill(name);

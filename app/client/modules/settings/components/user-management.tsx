@@ -16,7 +16,6 @@ import {
 	DialogHeader,
 	DialogTitle,
 } from "~/client/components/ui/dialog";
-import { CreateUserDialog } from "./create-user-dialog";
 import {
 	getAdminUsersOptions,
 	getUserDeletionImpactOptions,
@@ -115,18 +114,16 @@ export function UserManagement({ currentUser }: { currentUser: { id: string } | 
 	});
 
 	return (
-		<div className="space-y-4 p-6">
-			<div className="flex items-center justify-between gap-4">
-				<div className="relative flex-1 max-w-sm">
-					<Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-					<Input
-						placeholder="Search users..."
-						className="pl-8"
-						value={search}
-						onChange={(e) => setSearch(e.target.value)}
-					/>
-				</div>
-				<CreateUserDialog />
+		<div className="space-y-4">
+			<div className="relative max-w-sm">
+				<Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+				<Input
+					placeholder="Search users..."
+					aria-label="Search users"
+					className="pl-8"
+					value={search}
+					onChange={(e) => setSearch(e.target.value)}
+				/>
 			</div>
 
 			<div className="rounded-md border">

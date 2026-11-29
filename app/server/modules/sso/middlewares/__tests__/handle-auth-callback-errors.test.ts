@@ -102,14 +102,13 @@ test("preserves a linking failure's original diagnostic strings in the Settings 
 	const code = '"unknown error"';
 	const description = '{ "reason": "configuration" }';
 	const params = new URLSearchParams({
-		scope: "personal",
 		ssoLinkId: linkId,
 		error: code,
 		error_description: description,
 	});
 	const app = new Hono();
 	app.use("*", handleAuthCallbackErrors);
-	app.get("*", (c) => c.redirect(`/settings?${params}`));
+	app.get("*", (c) => c.redirect(`/settings/security?${params}`));
 
 	const response = await app.request("/api/auth/sso/callback/provider");
 	const location = new URL(response.headers.get("Location")!, config.baseUrl);

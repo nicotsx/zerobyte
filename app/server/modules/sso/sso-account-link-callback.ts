@@ -59,7 +59,7 @@ export function prepareSsoAccountLinkCallback(
 }
 
 export function normalizeSsoLinkRedirect(location: string | null) {
-	if (!location?.startsWith(`${SSO_ACCOUNT_LINK_RETURN_PATH}&`)) return null;
+	if (!location?.startsWith(`${SSO_ACCOUNT_LINK_RETURN_PATH}?`)) return null;
 
 	const query = new URL(location, "http://localhost").searchParams;
 	const linkId = query.get("ssoLinkId");
@@ -77,5 +77,5 @@ export function normalizeSsoLinkRedirect(location: string | null) {
 
 	const search = new URLSearchParams({ ssoLink: JSON.stringify(outcome) });
 
-	return `${SSO_ACCOUNT_LINK_RETURN_PATH}&${search}`;
+	return `${SSO_ACCOUNT_LINK_RETURN_PATH}?${search}`;
 }

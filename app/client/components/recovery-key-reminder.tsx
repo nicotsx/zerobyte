@@ -59,9 +59,7 @@ export function RecoveryKeyReminder({ organization, canDownloadRecoveryKey }: Pr
 				</AlertDescription>
 				<div className="flex shrink-0 items-center gap-2">
 					<Button asChild size="sm" variant="outline">
-						<Link to="/settings" search={{ scope: "organization" }} hash="recovery-key">
-							Review recovery key
-						</Link>
+						<Link to="/settings/organization/recovery">Review recovery key</Link>
 					</Button>
 					<Button
 						type="button"

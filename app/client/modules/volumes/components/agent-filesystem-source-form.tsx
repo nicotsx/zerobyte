@@ -130,12 +130,7 @@ export const AgentFilesystemSourceForm = ({ formId, initialValues, onSubmit }: P
 									This machine does not share any folder yet. On {machine?.name}, run{" "}
 									<code>sudo zerobyte-agent folders add</code> to choose folders.
 								</span>{" "}
-								<Link
-									to="/settings"
-									search={{ scope: "organization" }}
-									hash="machines"
-									className="underline underline-offset-4"
-								>
+								<Link to="/settings/organization/machines" className="underline underline-offset-4">
 									Manage machines
 								</Link>
 							</p>

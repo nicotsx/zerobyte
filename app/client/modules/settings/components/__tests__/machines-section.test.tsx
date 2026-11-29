@@ -152,10 +152,10 @@ test("links to the setup flow for new machines and reconnects", async () => {
 	server.use(http.get("/api/v1/agents", () => HttpResponse.json([localAgent, createAgent()])));
 	render(<MachinesSection organizationId="org-one" />);
 	const connect = await screen.findByRole("link", { name: "Connect machine" });
-	expect(connect.getAttribute("href")).toBe("/settings/machines/connect?scope=organization");
+	expect(connect.getAttribute("href")).toBe("/settings/organization/machines/connect");
 	await userEvent.click(await screen.findByRole("button", { name: "Actions for Archive node" }));
 	expect(screen.getByRole("menuitem", { name: "Get connection command" }).getAttribute("href")).toBe(
-		"/settings/machines/connect?agentId=agent-remote&scope=organization",
+		"/settings/organization/machines/connect?agentId=agent-remote",
 	);
 });
 
@@ -169,12 +169,12 @@ test("surfaces unfinished, revoked, and folderless machines with a direct next s
 	expect(await screen.findByText("Setup not finished")).toBeTruthy();
 	expect(screen.getByText("Not connected")).toBeTruthy();
 	expect(screen.getByRole("link", { name: "Finish setup" }).getAttribute("href")).toBe(
-		"/settings/machines/connect?agentId=pending&scope=organization",
+		"/settings/organization/machines/connect?agentId=pending",
 	);
 
 	expect(screen.getByText("Connection revoked")).toBeTruthy();
 	expect(screen.getByRole("link", { name: "Reconnect" }).getAttribute("href")).toBe(
-		"/settings/machines/connect?agentId=revoked&scope=organization",
+		"/settings/organization/machines/connect?agentId=revoked",
 	);
 
 	await userEvent.click(screen.getByRole("button", { name: "Actions for Revoked node" }));

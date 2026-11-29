@@ -294,7 +294,7 @@ export function MachineSetupPage({ agentId, organizationId }: { agentId?: string
 	}
 
 	return (
-		<div className="container mx-auto space-y-6">
+		<div className="mx-auto w-full max-w-5xl space-y-6">
 			<Card>
 				<CardHeader className="gap-3">
 					<CardTitle className="min-w-0">

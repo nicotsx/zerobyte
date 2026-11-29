@@ -1,5 +1,4 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Link2 } from "lucide-react";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { useRef, useState, type RefObject } from "react";
 import { toast } from "sonner";
@@ -12,9 +11,9 @@ import {
 } from "~/client/api-client/@tanstack/react-query.gen";
 import { Alert, AlertDescription } from "~/client/components/ui/alert";
 import { Button } from "~/client/components/ui/button";
-import { CardContent, CardDescription, CardTitle } from "~/client/components/ui/card";
 import { parseError } from "~/client/lib/errors";
 import { ConfirmActionDialog } from "./confirm-action-dialog";
+import { SettingsSection } from "./settings-layout";
 
 function getLinkFailureMessage(error?: string) {
 	switch (error) {
@@ -34,9 +33,9 @@ function getLinkFailureMessage(error?: string) {
 }
 
 export function SsoAccountLinkSection() {
-	const { ssoLink } = useSearch({ from: "/(dashboard)/settings/" });
-	const navigate = useNavigate({ from: "/settings/" });
-	const sectionHeading = useRef<HTMLDivElement>(null);
+	const { ssoLink } = useSearch({ from: "/(dashboard)/settings/security" });
+	const navigate = useNavigate({ from: "/settings/security" });
+	const sectionHeading = useRef<HTMLHeadingElement>(null);
 
 	const { data: providers, isError } = useQuery(getSsoAccountLinkProvidersOptions());
 
@@ -60,62 +59,53 @@ export function SsoAccountLinkSection() {
 	if (!providers?.length && !isError && !ssoLink) return null;
 
 	return (
-		<>
-			<div ref={sectionHeading} tabIndex={-1} className="border-t border-border/50 bg-card-header p-6">
-				<CardTitle className="flex items-center gap-2">
-					<Link2 className="size-5" />
-					Single Sign-On
-				</CardTitle>
-				<CardDescription className="mt-1.5">
-					Link a provider you trust to sign in to your Zerobyte account.
-				</CardDescription>
-			</div>
-			<CardContent className="space-y-3 p-6">
-				{ssoLink?.kind === "failed" && <SsoLinkFailure code={ssoLink.code} description={ssoLink.description} />}
-				{ssoLink?.kind === "confirm" && (
-					<SsoLinkConfirmation
-						key={ssoLink.linkId}
-						linkId={ssoLink.linkId}
-						onDismiss={dismissConfirmation}
-						returnFocusRef={sectionHeading}
-					/>
-				)}
-				{isError && <p role="alert">Could not load SSO providers.</p>}
-				{providers?.map((provider) => (
-					<div
-						key={provider.providerId}
-						className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-3"
-					>
-						<div className="min-w-0">
-							<div className="font-medium">{provider.providerId}</div>
-							<div className="break-all text-sm text-muted-foreground">{provider.issuer}</div>
-						</div>
-						{provider.linked ? (
-							<div className="flex items-center gap-3">
-								<span className="text-sm text-muted-foreground">Linked</span>
-								<UnlinkSsoAccountButton
-									providerId={provider.providerId}
-									sectionHeading={sectionHeading}
-								/>
-							</div>
-						) : (
-							<Button
-								type="button"
-								size="sm"
-								variant="outline"
-								disabled={startLink.isPending}
-								loading={
-									startLink.isPending && startLink.variables?.body.providerId === provider.providerId
-								}
-								onClick={() => startLink.mutate({ body: { providerId: provider.providerId } })}
-							>
-								Link SSO
-							</Button>
-						)}
+		<SettingsSection
+			title="Single sign-on"
+			description="Link a provider you trust to sign in to your Zerobyte account."
+			headingRef={sectionHeading}
+			contentClassName="space-y-3"
+		>
+			{ssoLink?.kind === "failed" && <SsoLinkFailure code={ssoLink.code} description={ssoLink.description} />}
+			{ssoLink?.kind === "confirm" && (
+				<SsoLinkConfirmation
+					key={ssoLink.linkId}
+					linkId={ssoLink.linkId}
+					onDismiss={dismissConfirmation}
+					returnFocusRef={sectionHeading}
+				/>
+			)}
+			{isError && <p role="alert">Could not load SSO providers.</p>}
+			{providers?.map((provider) => (
+				<div
+					key={provider.providerId}
+					className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-3"
+				>
+					<div className="min-w-0">
+						<div className="font-medium">{provider.providerId}</div>
+						<div className="break-all text-sm text-muted-foreground">{provider.issuer}</div>
 					</div>
-				))}
-			</CardContent>
-		</>
+					{provider.linked ? (
+						<div className="flex items-center gap-3">
+							<span className="text-sm text-muted-foreground">Linked</span>
+							<UnlinkSsoAccountButton providerId={provider.providerId} sectionHeading={sectionHeading} />
+						</div>
+					) : (
+						<Button
+							type="button"
+							size="sm"
+							variant="outline"
+							disabled={startLink.isPending}
+							loading={
+								startLink.isPending && startLink.variables?.body.providerId === provider.providerId
+							}
+							onClick={() => startLink.mutate({ body: { providerId: provider.providerId } })}
+						>
+							Link SSO
+						</Button>
+					)}
+				</div>
+			))}
+		</SettingsSection>
 	);
 }
 

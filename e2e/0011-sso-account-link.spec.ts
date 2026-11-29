@@ -111,7 +111,7 @@ async function setupExistingMembers(page: Page, otherPage: Page) {
 }
 
 async function linkSso(page: Page, providerEmail: string, appOrigin = origin) {
-	await gotoAndWaitForAppReady(page, "/settings?scope=personal");
+	await gotoAndWaitForAppReady(page, "/settings/security");
 	const [authorizationRequest] = await Promise.all([
 		page.waitForRequest((request) => {
 			const url = new URL(request.url());
@@ -184,7 +184,7 @@ test("members can confirm SSO links with matching or different emails", async ({
 	expect(user.email).toBe(email);
 
 	const ssoSessionId = await getSessionId(page);
-	await gotoAndWaitForAppReady(page, "/settings?scope=personal");
+	await gotoAndWaitForAppReady(page, "/settings/security");
 	await page.getByRole("button", { name: `Unlink ${providerId}` }).click();
 	await page
 		.getByRole("alertdialog", { name: `Unlink ${providerId}?` })

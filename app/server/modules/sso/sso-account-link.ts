@@ -10,7 +10,7 @@ import { getSsoProviderIdentity } from "./sso-configuration";
 import { normalizeEmail } from "./utils/sso-context";
 
 export const SSO_LINK_CONFIRMATION_REQUIRED = "SSO_LINK_CONFIRMATION_REQUIRED";
-export const SSO_ACCOUNT_LINK_RETURN_PATH = "/settings?scope=personal";
+export const SSO_ACCOUNT_LINK_RETURN_PATH = "/settings/security";
 
 const STATE_KEY = "zerobyteAccountLink";
 const INTENT_IDENTIFIER = "sso-account-link";

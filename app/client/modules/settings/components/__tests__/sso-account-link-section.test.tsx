@@ -19,13 +19,13 @@ function renderSection(initialPath: string, queryClient = createTestQueryClient(
 	const root = createRootRoute();
 	const dashboard = createRoute({ getParentRoute: () => root, id: "(dashboard)" });
 	const settings = createRoute({ getParentRoute: () => dashboard, path: "settings" });
-	const index = createRoute({
+	const security = createRoute({
 		getParentRoute: () => settings,
-		path: "/",
+		path: "security",
 		validateSearch: z.object({ ssoLink: ssoLinkOutcomeSchema.optional() }),
 		component: SsoAccountLinkSection,
 	});
-	const routeTree = root.addChildren([dashboard.addChildren([settings.addChildren([index])])]);
+	const routeTree = root.addChildren([dashboard.addChildren([settings.addChildren([security])])]);
 	const router = createRouter({
 		routeTree,
 		history: createMemoryHistory({ initialEntries: [initialPath] }),
@@ -40,7 +40,7 @@ async function renderFailure(code?: string, description?: string) {
 	const { queryKey } = getSsoAccountLinkProvidersOptions();
 	queryClient.setQueryDefaults(queryKey, { staleTime: Infinity });
 	queryClient.setQueryData(queryKey, []);
-	renderSection(`/settings?${search}`, queryClient);
+	renderSection(`/settings/security?${search}`, queryClient);
 
 	return within(await screen.findByRole("alert"));
 }
@@ -85,7 +85,7 @@ test("explains why the only sign-in method cannot be unlinked", async () => {
 		),
 	);
 
-	renderSection("/settings");
+	renderSection("/settings/security");
 	await userEvent.click(await screen.findByRole("button", { name: "Unlink pocket-id" }));
 	const dialog = within(screen.getByRole("alertdialog", { name: "Unlink pocket-id?" }));
 	await userEvent.click(dialog.getByRole("button", { name: "Unlink provider" }));

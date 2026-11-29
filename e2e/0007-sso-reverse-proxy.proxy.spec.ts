@@ -21,7 +21,7 @@ test("SSO signs in with the public HTTPS callback behind an HTTP upstream", asyn
 	await downloadPromise;
 	await expect(page).toHaveURL(`${appOrigin}/volumes`);
 
-	await gotoAndWaitForAppReady(page, "/settings/sso/new");
+	await gotoAndWaitForAppReady(page, "/settings/organization/sso/new");
 	await page.getByRole("textbox", { name: "Provider ID" }).fill(providerId);
 	await page.getByRole("textbox", { name: "Organization Domain" }).fill("example.com");
 	await page.getByRole("textbox", { name: "Issuer URL" }).fill(issuer);

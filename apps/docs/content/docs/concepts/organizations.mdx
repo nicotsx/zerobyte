@@ -10,7 +10,7 @@ Zerobyte is organization-scoped. Repositories, volumes, backup schedules, notifi
 - Every request runs inside an active organization context.
 - Resource lists and mutations are filtered to that active organization.
 - Membership determines who can access organization-scoped features.
-- The organization ID shown in **Settings > Organization** is the same ID used by provisioning.
+- The organization ID shown in **Settings > Organization > General** is the same ID used by provisioning.
 
 ## How organizations are created
 
@@ -51,7 +51,7 @@ Organization invitations carry four important pieces of data:
 - The invitation status
 - The expiration time
 
-In the current UI, invitation management lives inside **Settings > Organization > Single Sign-On** because SSO access is invite-oriented.
+Invitation management lives in **Settings > Organization > Members**. Invited people join by signing in with one of the organization's SSO providers.
 
 ### Role assignment by invitation
 
@@ -75,7 +75,7 @@ If the removed user belongs to another organization, Zerobyte rehomes their acti
 
 ## Organization ID
 
-The **Organization ID** shown in **Settings > Organization** is primarily a reference value, but it is important for operator-managed setups because provisioning entries must point at an existing organization ID.
+The **Organization ID** shown in **Settings > Organization > General** is primarily a reference value, but it is important for operator-managed setups because provisioning entries must point at an existing organization ID.
 
 See [Provisioning](/docs/guides/provisioning) if you manage repositories and volumes declaratively.
 
