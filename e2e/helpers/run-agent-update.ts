@@ -65,19 +65,34 @@ export const verifyAgentReleaseAttestation = createFixtureVerifier(${JSON.string
 	const releaseDir = join(fixture, "assets", "agent", target);
 	await mkdir(releaseDir, { recursive: true });
 	const newBinary = join(releaseDir, executable);
-	for (const [version, output] of [
-		[initial, oldBinary],
-		[target, newBinary],
-	]) {
-		await run(["bun", "run", "build:agent", `--target=bun-linux-${arch}`, `--outfile=${output}`], {
+	const resticBinary = join(temporary, "restic");
+	const resticVersion = (
+		await run(["bash", "apps/agent/scripts/download-restic.sh", arch, resticBinary], {
 			cwd: source,
-			env: { ZEROBYTE_AGENT_VERSION: version },
-		});
-	}
+			capture: true,
+		})
+	).trim();
 
-	const digest = createHash("sha256")
-		.update(await readFile(newBinary))
-		.digest("hex");
+	const buildArgs = ["bun", "run", "build:agent", `--target=bun-linux-${arch}`];
+	await run([...buildArgs, `--outfile=${oldBinary}`], {
+		cwd: source,
+		env: { ZEROBYTE_AGENT_VERSION: initial },
+	});
+	const buildReleaseAgent = () =>
+		run([...buildArgs, `--outfile=${newBinary}`, `--bundle-restic=${resticBinary}`], {
+			cwd: source,
+			env: { ZEROBYTE_AGENT_VERSION: target },
+		});
+	const releaseDigest = async () =>
+		createHash("sha256")
+			.update(await readFile(newBinary))
+			.digest("hex");
+
+	await buildReleaseAgent();
+	const digest = await releaseDigest();
+
+	await buildReleaseAgent();
+	if ((await releaseDigest()) !== digest) throw new Error("The bundled agent build is not reproducible");
 	const statement = Buffer.from(
 		JSON.stringify({
 			_type: "https://in-toto.io/Statement/v1",
@@ -116,7 +131,7 @@ export const verifyAgentReleaseAttestation = createFixtureVerifier(${JSON.string
 	await rename(join(source, "app/drizzle"), join(fixture, "migrations"));
 	await copyFile(join(repo, "e2e/fixtures/agent-update/Caddyfile"), join(fixture, "Caddyfile"));
 
-	return digest;
+	return { digest, resticVersion };
 }
 
 let started = false;
@@ -133,7 +148,7 @@ try {
 	if (release.status === "rejected") throw release.reason;
 	if (imageBuild.status === "rejected") throw imageBuild.reason;
 
-	const digest = release.value;
+	const { digest, resticVersion } = release.value;
 
 	await run([
 		"docker",
@@ -208,6 +223,7 @@ try {
 			E2E_AGENT_UPDATE_INITIAL: initial,
 			E2E_AGENT_UPDATE_TARGET: target,
 			E2E_AGENT_UPDATE_DIGEST: digest,
+			E2E_AGENT_UPDATE_RESTIC: resticVersion,
 		},
 	});
 } catch (error) {

@@ -10,7 +10,7 @@ import { enrollMachine, parseControllerUrl } from "./enrollment";
 import { addFolders, chooseFolders, listFolders } from "./folders";
 import * as fs from "./fs";
 import { HostLive, type Host } from "./host";
-import { checkRestic, MIN_RESTIC_VERSION } from "./restic/prerequisites";
+import { checkRestic, MIN_RESTIC_VERSION, prepareRestic } from "./restic/prerequisites";
 import { loadStartupConfiguration } from "./startup";
 import { controlService, defaultServicePaths, installSystemService, SERVICE_CONFIG, showLogs } from "./system-service";
 
@@ -63,7 +63,7 @@ const waitForShutdown = (builtinLocal: boolean) =>
 		});
 	});
 
-export const program = new Command()
+const program = new Command()
 	.name("zerobyte-agent")
 	.description(`Zerobyte backup agent (requires Restic ${MIN_RESTIC_VERSION} or newer)`)
 	.version(process.env.ZEROBYTE_AGENT_VERSION ?? "dev");
@@ -85,14 +85,14 @@ program
 		await runCommand(
 			Effect.gen(function* () {
 				const startupStartedAt = yield* Clock.monotonicTimeNanos;
-				const resticVersion = yield* checkRestic;
-				const configuration = yield* loadStartupConfiguration(options.config, options.allowInsecure);
 				const managedService = detectManagedSystemd(options.config, builtinLocal);
+				const restic = yield* prepareRestic(managedService);
+				const configuration = yield* loadStartupConfiguration(options.config, options.allowInsecure);
 
 				yield* Effect.raceFirst(
 					runAgent({
 						configuration,
-						resticVersion,
+						restic,
 						builtinLocal,
 						managedService: managedService && { ...managedService, startupStartedAt },
 					}).pipe(
@@ -110,7 +110,7 @@ program
 						}),
 					),
 				);
-			}),
+			}).pipe(Effect.scoped),
 		);
 	});
 

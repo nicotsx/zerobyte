@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, test } from "vitest";
 
 const binary = process.env.AGENT_BINARY;
+const bundled = process.env.AGENT_BUNDLED_RESTIC === "1";
 let directory: string;
 beforeEach(async () => {
 	directory = await mkdtemp(join(tmpdir(), "zerobyte-cli-"));
@@ -146,6 +147,21 @@ test.skipIf(!binary)("compiled agents ignore dotenv and bunfig files in their wo
 	expect(result.status).toBe(0);
 	expect(result.stdout.trim()).toBe(process.env.ZEROBYTE_AGENT_VERSION ?? "dev");
 	const check = run(["check"], { PATH: directory, RESTIC_COMMAND: undefined });
-	expect(check.status).toBe(1);
-	expect(check.stderr).toContain("Cannot run Restic (restic)");
+	if (bundled) {
+		expect(check.status).toBe(0);
+		expect(check.stdout).toMatch(/^Restic \d+\.\d+\.\d+: ready/m);
+	} else {
+		expect(check.status).toBe(1);
+		expect(check.stderr).toContain("Cannot run Restic (restic)");
+	}
+});
+
+test.skipIf(!binary || !bundled)("a released agent honors the operator's explicit Restic executable", async () => {
+	const restic = join(directory, "custom-restic");
+	await writeFile(restic, "#!/bin/sh\nprintf 'restic 0.18.7\\n'\n", { mode: 0o700 });
+
+	const result = run(["check"], { PATH: directory, RESTIC_COMMAND: restic });
+
+	expect(result.status).toBe(0);
+	expect(result.stdout).toContain("Restic 0.18.7: ready");
 });

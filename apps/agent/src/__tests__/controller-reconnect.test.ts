@@ -36,7 +36,7 @@ test("a silent WebSocket is replaced and the agent announces readiness again", a
 		runAgent({
 			configuration: { controllerUrl: `ws://127.0.0.1:${server.port}/agents/connect`, roots: [], token: "test" },
 			builtinLocal: true,
-			resticVersion: "0.18.1",
+			restic: { command: "restic", version: "0.18.1" },
 		}),
 	);
 
