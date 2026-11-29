@@ -75,7 +75,7 @@ You need Docker and Docker Compose. Create a `compose.yaml` file:
 ```yaml
 services:
   zerobyte:
-    image: ghcr.io/nicotsx/zerobyte:v0.45
+    image: ghcr.io/nicotsx/zerobyte:v0.46
     container_name: zerobyte
     restart: unless-stopped
     cap_add:
