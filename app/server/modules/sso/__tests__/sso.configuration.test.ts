@@ -2,9 +2,11 @@ import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { createApp } from "~/server/app";
 import { auth } from "~/server/lib/auth";
+import { cryptoUtils } from "~/server/utils/crypto";
 import { config } from "~/server/core/config";
-import { db } from "~/server/db/db";
+import { db, sqlite } from "~/server/db/db";
 import { account, member, ssoProvider } from "~/server/db/schema";
+import { v00010 } from "~/server/modules/lifecycle/migrations/00010-encrypt-oidc-configurations";
 import { createTestSession } from "~/test/helpers/auth";
 import { http, HttpResponse, server } from "~/test/msw/server";
 
@@ -236,6 +238,100 @@ test("redirects to configured endpoints without checking discovery", async () =>
 	expect(discoveryRequest).not.toHaveBeenCalled();
 });
 
+test.each(["registered", "edited", "field-encrypted", "encrypted serialized", "fully encrypted"] as const)(
+	"encrypts a legacy %s provider and signs in a linked user",
+	async (kind) => {
+		const provider = await setup(true);
+		const saved = await db.query.ssoProvider.findFirst({ where: { providerId: provider.providerId } });
+		const expectedSecret = "stored-secret";
+		const config = {
+			...saved?.oidcConfig,
+			clientSecret: expectedSecret,
+			tokenEndpointAuthentication: "client_secret_post",
+			userInfoEndpoint: `${issuer}/userinfo`,
+		};
+		const serialized = JSON.stringify(config);
+		const legacyValues = {
+			registered: () => JSON.stringify(serialized),
+			edited: () => serialized,
+			"field-encrypted": () =>
+				JSON.stringify({
+					...config,
+					clientSecret: { ciphertext: cryptoUtils.sealSecretSync(expectedSecret) },
+				}),
+			"encrypted serialized": () => cryptoUtils.sealSecretSync(JSON.stringify(serialized)),
+			"fully encrypted": () => cryptoUtils.sealSecretSync(serialized),
+		};
+		const legacyValue = legacyValues[kind]();
+
+		sqlite.run("UPDATE sso_provider SET oidc_config = ? WHERE provider_id = ?", [legacyValue, provider.providerId]);
+
+		const readColumn = sqlite.query<{ oidc_config: string }, [string]>(
+			"SELECT oidc_config FROM sso_provider WHERE provider_id = ?",
+		);
+		await expect(v00010.execute()).resolves.toEqual({ success: true, errors: [] });
+
+		const encrypted = readColumn.get(provider.providerId)?.oidc_config;
+		expect(encrypted).toMatch(/^encv1:/);
+		expect(encrypted).not.toContain("client-id");
+		expect(encrypted).not.toContain(expectedSecret);
+		expect(JSON.parse(cryptoUtils.resolveSecretSync(encrypted ?? ""))).toEqual(config);
+		if (kind === "fully encrypted") expect(encrypted).toBe(legacyValue);
+
+		await expect(v00010.execute()).resolves.toEqual({ success: true, errors: [] });
+		expect(readColumn.get(provider.providerId)?.oidc_config).toBe(encrypted);
+
+		server.use(
+			http.post(`${issuer}/token`, async ({ request }) => {
+				const form = new URLSearchParams(await request.text());
+				if (form.get("client_secret") !== expectedSecret) {
+					return HttpResponse.json({ error: "invalid_client" }, { status: 401 });
+				}
+
+				return HttpResponse.json({ access_token: "test-access-token", token_type: "Bearer" });
+			}),
+			http.get(`${issuer}/userinfo`, ({ request }) => {
+				if (request.headers.get("Authorization") !== "Bearer test-access-token") {
+					return HttpResponse.json({ error: "invalid_token" }, { status: 401 });
+				}
+
+				return HttpResponse.json({
+					sub: "existing-subject",
+					mail: provider.user.email,
+					email_verified: true,
+				});
+			}),
+		);
+
+		const signIn = await app.request("http://localhost:3000/api/auth/sign-in/sso", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ providerId: provider.providerId, callbackURL: "/login" }),
+		});
+		expect(signIn.status).toBe(200);
+
+		const authorizationUrl = new URL((await signIn.json()).url);
+		const callbackUrl = new URL(authorizationUrl.searchParams.get("redirect_uri") ?? "");
+		callbackUrl.searchParams.set("code", "test-authorization-code");
+		callbackUrl.searchParams.set("state", authorizationUrl.searchParams.get("state") ?? "");
+		const cookie = signIn.headers
+			.getSetCookie()
+			.map((value) => value.split(";")[0])
+			.join("; ");
+
+		const completedSignIn = await app.request(callbackUrl, { headers: { cookie } });
+		expect(completedSignIn.status).toBe(302);
+		expect(completedSignIn.headers.get("Location")).toBe("/login");
+
+		const sessionCookie = completedSignIn.headers
+			.getSetCookie()
+			.map((value) => value.split(";")[0])
+			.join("; ");
+		const session = await app.request("/api/auth/get-session", { headers: { cookie: sessionCookie } });
+		expect(await session.json()).toMatchObject({ user: { id: provider.user.id } });
+	},
+);
+
 test("rejects a trailing-slash mismatch during registration with the exact correction", async () => {
 	const provider = await setup();
 	const response = await app.request("http://localhost:3000/api/auth/sso/register", {
@@ -309,6 +405,11 @@ test("rotates a linked provider's secret without changing its identity", async (
 	});
 
 	expect(response.status).toBe(200);
+	const row = sqlite
+		.query<{ oidc_config: string }, [string]>("SELECT oidc_config FROM sso_provider WHERE provider_id = ?")
+		.get(provider.providerId);
+	expect(row?.oidc_config).toMatch(/^encv1:/);
+	expect(row?.oidc_config).not.toContain("client-id");
 	expect(
 		(await db.query.ssoProvider.findFirst({ where: { providerId: provider.providerId } }))?.oidcConfig,
 	).toMatchObject({
@@ -317,6 +418,7 @@ test("rotates a linked provider's secret without changing its identity", async (
 		issuer: `${issuer}/`,
 		mapping: { email: "mail" },
 	});
+	expect(row?.oidc_config).not.toContain("replacement-secret");
 });
 
 test("updates discovered endpoints when editing an unlinked provider", async () => {
@@ -429,4 +531,37 @@ test("keeps discovery diagnostics scoped to organization owners", async () => {
 	expect((await app.request(url, { headers: other.headers })).status).toBe(404);
 	await db.update(member).set({ role: "member" }).where(eq(member.userId, provider.user.id));
 	expect((await app.request(url, { headers: provider.headers })).status).toBe(403);
+});
+
+test("lists metadata for the active organization even when another provider cannot be decoded", async () => {
+	const provider = await setup();
+	const other = await setup();
+	sqlite.run("UPDATE sso_provider SET oidc_config = ? WHERE provider_id = ?", [
+		JSON.stringify({ clientId: "legacy-client-id" }),
+		other.providerId,
+	]);
+
+	try {
+		await expect(db.query.ssoProvider.findFirst({ where: { providerId: other.providerId } })).rejects.toThrow(
+			"Stored OIDC configuration is not encrypted",
+		);
+
+		const response = await app.request("/api/v1/auth/sso-settings", { headers: provider.headers });
+
+		expect(response.status).toBe(200);
+		expect(await response.json()).toEqual({
+			providers: [
+				{
+					providerId: provider.providerId,
+					type: "oidc",
+					issuer: `${issuer}/`,
+					domain: "example.com",
+					organizationId: provider.organizationId,
+				},
+			],
+			invitations: [],
+		});
+	} finally {
+		await db.delete(ssoProvider).where(eq(ssoProvider.providerId, other.providerId));
+	}
 });

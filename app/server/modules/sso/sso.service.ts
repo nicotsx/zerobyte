@@ -1,6 +1,6 @@
 import { db } from "~/server/db/db";
 import { ssoProvider, account, invitation, organization, sessionsTable, verification } from "~/server/db/schema";
-import { eq, and, inArray, gt } from "drizzle-orm";
+import { eq, and, inArray, gt, sql } from "drizzle-orm";
 import { isReservedSsoProviderId } from "./utils/sso-provider-id";
 import { normalizeEmail } from "./utils/sso-context";
 import { parse as parseCookie } from "hono/utils/cookie";
@@ -143,6 +143,19 @@ class SsoService {
 				organizationId: true,
 			},
 		});
+	}
+
+	async listProviderMetadata(organizationId: string) {
+		return db
+			.select({
+				providerId: ssoProvider.providerId,
+				type: sql<string>`case when ${ssoProvider.samlConfig} is not null then 'saml' else 'oidc' end`,
+				issuer: ssoProvider.issuer,
+				domain: ssoProvider.domain,
+				organizationId: ssoProvider.organizationId,
+			})
+			.from(ssoProvider)
+			.where(eq(ssoProvider.organizationId, organizationId));
 	}
 
 	async listAccountLinkProviders(userId: string, organizationId: string) {

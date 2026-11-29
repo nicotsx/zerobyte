@@ -31,7 +31,7 @@ const isEncrypted = (val?: string): boolean => {
 /**
  * Given a string, encrypts it using a randomly generated salt and the APP_SECRET.
  */
-const encrypt = async (data: string) => {
+const sealSecretSync = (data: string) => {
 	if (!data) {
 		return data;
 	}
@@ -51,7 +51,7 @@ const encrypt = async (data: string) => {
  * Given an encrypted string, decrypts it using the salt stored in the string and the APP_SECRET.
  * Returns the input unchanged if it's not encrypted (for backward compatibility).
  */
-const decrypt = async (encryptedData: string) => {
+const resolveSecretSync = (encryptedData: string) => {
 	if (!isEncrypted(encryptedData)) {
 		return encryptedData;
 	}
@@ -79,18 +79,14 @@ const decrypt = async (encryptedData: string) => {
  * Resolves secret references and encrypted database values.
  */
 const resolveSecret = async (value: string): Promise<string> => {
-	if (isEncrypted(value)) {
-		return decrypt(value);
-	}
-
-	return value;
+	return resolveSecretSync(value);
 };
 
 /**
  * Prepares a secret value for storage.
  */
 const sealSecret = async (value: string): Promise<string> => {
-	return encrypt(value);
+	return sealSecretSync(value);
 };
 
 const sealOptionalSecret = async (value?: string): Promise<string | undefined> => {
@@ -118,6 +114,8 @@ function timingSafeEqualString(provided: string, expected: string): boolean {
 }
 
 export const cryptoUtils = {
+	resolveSecretSync,
+	sealSecretSync,
 	resolveSecret,
 	sealSecret,
 	sealOptionalSecret,
