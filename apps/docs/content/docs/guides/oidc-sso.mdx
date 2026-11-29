@@ -86,9 +86,12 @@ The invitation UI lets you assign `member`, `admin`, or `owner` at invite time. 
 
 1. Sign in to Zerobyte with your current sign-in method and switch to the organization that owns the provider.
 2. In **Settings → Personal → Single Sign-On**, choose **Link SSO** for the provider you want to trust with your account.
-3. Sign in at the provider using the same email address. Zerobyte returns you to Settings and displays **Linked**.
+3. Sign in at the provider. The provider account can use a different email address.
+4. Review the provider account shown in Zerobyte and choose **Confirm link**. Zerobyte displays **Linked**.
 
 You can now sign in with that provider.
+
+To remove the link, choose **Unlink** next to the provider in the same settings. Your Zerobyte account needs another available sign-in method before you can unlink.
 
 When replacing a provider, register the new provider and ask members to link it before removing the old one. If a member loses their only sign-in method, an instance operator can restore a local password with the `reset-password` CLI command. Password sign-in must be enabled for the member to use it.
 

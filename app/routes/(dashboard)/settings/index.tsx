@@ -15,6 +15,7 @@ import {
 } from "~/client/api-client/@tanstack/react-query.gen";
 import { getOrigin } from "~/client/functions/get-origin";
 import { getActiveSettingsScope, getSettingsScopeAvailability } from "~/client/modules/settings/settings-scope";
+import { ssoLinkOutcomeSchema } from "~/lib/sso-link-outcome";
 import type { Permission } from "~/lib/permission-policy";
 
 export const Route = createFileRoute("/(dashboard)/settings/")({
@@ -22,7 +23,7 @@ export const Route = createFileRoute("/(dashboard)/settings/")({
 	validateSearch: z.object({
 		scope: z.enum(["personal", "organization", "instance"]).optional(),
 		tab: z.enum(["account", "organization"]).optional(),
-		ssoLink: z.literal("failed").optional(),
+		ssoLink: ssoLinkOutcomeSchema.optional().catch(undefined),
 	}),
 	errorComponent: () => <div>Failed to load settings</div>,
 	loaderDeps: ({ search }) => {

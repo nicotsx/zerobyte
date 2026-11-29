@@ -21,7 +21,6 @@ import {
 	AlertDialogTitle,
 	AlertDialogTrigger,
 } from "~/client/components/ui/alert-dialog";
-import { Alert, AlertDescription } from "~/client/components/ui/alert";
 import { Button } from "~/client/components/ui/button";
 import { Input } from "~/client/components/ui/input";
 import { Label } from "~/client/components/ui/label";
@@ -141,13 +140,6 @@ export function SsoSettingsSection({ initialSettings, initialOrigin }: Props) {
 						Register new
 					</Button>
 				</div>
-
-				<Alert variant="warning">
-					<AlertDescription>
-						Only enable automatic account linking for identity providers you trust. You can change this per
-						provider at any time.
-					</AlertDescription>
-				</Alert>
 
 				<div className="rounded-md border">
 					<Table>

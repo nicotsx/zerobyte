@@ -1,6 +1,10 @@
-import { beforeEach, describe, expect, test } from "vitest";
+import { beforeEach, describe, expect, test, vi } from "vitest";
 import type { GenericEndpointContext } from "better-auth";
 import { eq } from "drizzle-orm";
+import { config } from "~/server/core/config";
+import { createApp } from "~/server/app";
+import { createTestSession } from "~/test/helpers/auth";
+import { ssoLinkOutcomeSchema } from "~/lib/sso-link-outcome";
 import { db, sqlite } from "~/server/db/db";
 import {
 	account,
@@ -12,7 +16,7 @@ import {
 	usersTable,
 	verification,
 } from "~/server/db/schema";
-import { saveSsoAccountLink, startSsoAccountLink } from "../sso-account-link";
+import { confirmSsoAccountLink, getSsoAccountLinkConfirmation } from "../sso-account-link";
 import { ssoIntegration } from "../sso.integration";
 import { ensureDefaultOrg } from "~/server/lib/auth/helpers/create-default-org";
 import { SSO_INVITATION_INTENT_COOKIE, ssoService } from "../sso.service";
@@ -588,20 +592,22 @@ async function createPendingAccountLink() {
 		.insert(sessionsTable)
 		.values({ id: sessionId, userId, token, activeOrganizationId: organizationId, expiresAt });
 
-	const linkDetails = { userId, email, sessionId, organizationId, providerId };
-	expect(await startSsoAccountLink(linkDetails, async () => true)).toBe(true);
-	const intent = db.query.verification.findFirst({ where: { value: userId } }).sync();
-	expect(intent).toBeDefined();
-	if (!intent) throw new Error("Link intent was not created");
+	const id = Bun.randomUUIDv7();
+	const accountId = randomId();
+	const providerEmail = "external@example.net";
+	const link = { id, userId, email, sessionId, organizationId, providerId, providerIdentity };
+	await db.insert(verification).values({
+		id,
+		identifier: "sso-account-link-confirmation",
+		value: JSON.stringify({ link, accountId, providerEmail }),
+		expiresAt,
+	});
 
-	const link = { ...linkDetails, id: intent.id, providerIdentity };
-	const binding = { userId, providerId, accountId: randomId(), createdAt: now, updatedAt: now };
-
-	return { link, binding, token };
+	return { link, accountId, providerEmail, token };
 }
 
 test("a failed SSO account insert rolls back the link intent so it can be retried", async () => {
-	const { link, binding, token } = await createPendingAccountLink();
+	const { link, token } = await createPendingAccountLink();
 	const { id, providerId, userId } = link;
 
 	sqlite.exec(`
@@ -613,7 +619,7 @@ test("a failed SSO account insert rolls back the link intent so it can be retrie
 		END;
 	`);
 	try {
-		expect(() => saveSsoAccountLink(link, binding, token)).toThrow();
+		expect(() => confirmSsoAccountLink(link.id, token)).toThrow();
 	} finally {
 		sqlite.exec("DROP TRIGGER fail_sso_account_link");
 	}
@@ -621,14 +627,14 @@ test("a failed SSO account insert rolls back the link intent so it can be retrie
 	expect(db.query.verification.findFirst({ where: { id } }).sync()).toBeDefined();
 	expect(db.query.account.findFirst({ where: { providerId } }).sync()).toBeUndefined();
 
-	saveSsoAccountLink(link, binding, token);
+	expect(confirmSsoAccountLink(link.id, token)).toBe("linked");
 
 	expect(db.query.verification.findFirst({ where: { id } }).sync()).toBeUndefined();
 	expect(db.query.account.findFirst({ where: { providerId } }).sync()).toMatchObject({ userId, providerId });
 });
 
 test("rejects an SSO link if the provider identity changed before the account write", async () => {
-	const { link, binding, token } = await createPendingAccountLink();
+	const { link, token } = await createPendingAccountLink();
 
 	await db
 		.update(ssoProvider)
@@ -637,25 +643,166 @@ test("rejects an SSO link if the provider identity changed before the account wr
 		})
 		.where(eq(ssoProvider.id, link.providerIdentity.id));
 
-	expect(() => saveSsoAccountLink(link, binding, token)).toThrow(
-		expect.objectContaining({ body: expect.objectContaining({ code: "ACCOUNT_LINK_REQUIRED" }) }),
-	);
+	expect(confirmSsoAccountLink(link.id, token)).toBe("unavailable");
 	expect(db.query.account.findFirst({ where: { providerId: link.providerId } }).sync()).toBeUndefined();
 	expect(db.query.verification.findFirst({ where: { id: link.id } }).sync()).toBeDefined();
 });
 
 test("allows an SSO link after a provider domain edit", async () => {
-	const { link, binding, token } = await createPendingAccountLink();
+	const { link, token } = await createPendingAccountLink();
 
 	await db
 		.update(ssoProvider)
 		.set({ domain: "renamed.example.com" })
 		.where(eq(ssoProvider.id, link.providerIdentity.id));
 
-	saveSsoAccountLink(link, binding, token);
+	expect(confirmSsoAccountLink(link.id, token)).toBe("linked");
 
 	expect(db.query.account.findFirst({ where: { providerId: link.providerId } }).sync()).toMatchObject({
 		userId: link.userId,
 		providerId: link.providerId,
 	});
+});
+
+test("only the initiating session can see or confirm a link and confirmation is single-use", async () => {
+	const { link, accountId, providerEmail, token } = await createPendingAccountLink();
+	const otherToken = randomId();
+	await db.insert(sessionsTable).values({
+		id: randomId(),
+		userId: link.userId,
+		token: otherToken,
+		activeOrganizationId: link.organizationId,
+		expiresAt: new Date(Date.now() + 60_000),
+	});
+
+	expect(getSsoAccountLinkConfirmation(link.id, otherToken)).toBeNull();
+	expect(confirmSsoAccountLink(link.id, otherToken)).toBe("unavailable");
+	expect(getSsoAccountLinkConfirmation(link.id, token)).toMatchObject({ email: providerEmail });
+	expect(confirmSsoAccountLink(link.id, token)).toBe("linked");
+	expect(confirmSsoAccountLink(link.id, token)).toBe("unavailable");
+	expect(db.query.account.findFirst({ where: { providerId: link.providerId } }).sync()).toMatchObject({
+		userId: link.userId,
+		accountId,
+	});
+});
+
+test("an expired confirmation cannot add an SSO account", async () => {
+	const { link, token } = await createPendingAccountLink();
+	await db
+		.update(verification)
+		.set({ expiresAt: new Date(0) })
+		.where(eq(verification.id, link.id));
+
+	expect(getSsoAccountLinkConfirmation(link.id, token)).toBeNull();
+	expect(confirmSsoAccountLink(link.id, token)).toBe("unavailable");
+	expect(db.query.account.findFirst({ where: { providerId: link.providerId } }).sync()).toBeUndefined();
+});
+
+test("confirmation preserves the existing owner if the provider account was linked in the meantime", async () => {
+	const { link, accountId, token } = await createPendingAccountLink();
+	const ownerId = await createUser("provider-owner@example.com", randomSlug("provider-owner"));
+	const binding = { providerId: link.providerId, accountId };
+
+	await db.insert(account).values({ id: randomId(), userId: ownerId, ...binding });
+
+	expect(confirmSsoAccountLink(link.id, token)).toBe("already-linked");
+	const owners = await db.query.account.findMany({ where: binding, columns: { userId: true } });
+	expect(owners).toEqual([{ userId: ownerId }]);
+});
+
+test.each([
+	{ name: "matching", matchesLocalEmail: true, emailVerified: true },
+	{ name: "different", matchesLocalEmail: false, emailVerified: true },
+	{
+		name: "already linked",
+		matchesLocalEmail: false,
+		emailVerified: true,
+		alreadyLinked: true,
+		error: "SSO_LINK_ALREADY_LINKED",
+	},
+	{ name: "unverified matching", matchesLocalEmail: true, emailVerified: false, error: "EMAIL_NOT_VERIFIED" },
+	{ name: "unverified different", matchesLocalEmail: false, emailVerified: false, error: "EMAIL_NOT_VERIFIED" },
+])("explicit SSO callback for a $name identity", async ({ matchesLocalEmail, emailVerified, alreadyLinked, error }) => {
+	const { headers, user, organizationId } = await createTestSession();
+	const providerId = randomSlug("oidc");
+	const subject = randomId();
+	const issuer = new URL("/fixture-oidc", config.baseUrl).href;
+	const providerEmail = matchesLocalEmail ? user.email : `${randomSlug("external")}@example.net`;
+
+	await db.insert(ssoProvider).values({
+		id: randomId(),
+		providerId,
+		organizationId,
+		issuer,
+		domain: "example.com",
+		oidcConfig: {
+			clientId: "fixture-client",
+			clientSecret: "fixture-secret",
+			skipDiscovery: true,
+			authorizationEndpoint: `${issuer}/authorize`,
+			tokenEndpoint: `${issuer}/token`,
+			userInfoEndpoint: `${issuer}/userinfo`,
+			jwksEndpoint: `${issuer}/jwks`,
+		},
+	});
+
+	let ownerId: string | undefined;
+	if (alreadyLinked) {
+		ownerId = await createUser(providerEmail, randomSlug("provider-owner"));
+		await db.insert(account).values({ id: randomId(), providerId, accountId: subject, userId: ownerId });
+	}
+
+	const app = createApp();
+	const start = await app.request(`${config.baseUrl}/api/v1/auth/sso-account-links`, {
+		method: "POST",
+		headers: { ...headers, "Content-Type": "application/json" },
+		body: JSON.stringify({ providerId }),
+	});
+	expect(start.status, await start.clone().text()).toBe(200);
+	const { url } = (await start.json()) as { url: string };
+	const authorization = new URL(url);
+	const callback = new URL(authorization.searchParams.get("redirect_uri")!);
+	callback.searchParams.set("state", authorization.searchParams.get("state")!);
+	callback.searchParams.set("code", "fixture-authorization-code");
+
+	const callbackHeaders = new Headers(headers);
+	const stateCookies = start.headers.getSetCookie().map((cookie) => cookie.split(";", 1)[0]);
+	callbackHeaders.set("Cookie", [callbackHeaders.get("Cookie"), ...stateCookies].filter(Boolean).join("; "));
+
+	const fetchOidc = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+		const target = input instanceof Request ? input.url : String(input);
+		switch (target) {
+			case `${issuer}/token`:
+				return Response.json({ access_token: "fixture-access-token", token_type: "Bearer" });
+			case `${issuer}/userinfo`:
+				return Response.json({ sub: subject, email: providerEmail, email_verified: emailVerified });
+			default:
+				throw new Error(`Unexpected fixture request: ${target}`);
+		}
+	});
+
+	try {
+		const response = await app.request(callback, { headers: callbackHeaders });
+		expect(response.status, await response.clone().text()).toBe(302);
+		const destination = new URL(response.headers.get("Location")!, config.baseUrl);
+		const outcome = ssoLinkOutcomeSchema.parse(JSON.parse(destination.searchParams.get("ssoLink")!));
+
+		if (error) {
+			expect(outcome).toMatchObject({ kind: "failed", code: error });
+		} else {
+			expect(outcome.kind).toBe("confirm");
+			if (outcome.kind !== "confirm") throw new Error("Expected a confirmation");
+
+			const preview = await app.request(`${config.baseUrl}/api/v1/auth/sso-account-links/${outcome.linkId}`, {
+				headers,
+			});
+			expect(preview.status).toBe(200);
+			expect(await preview.json()).toMatchObject({ email: providerEmail, providerId });
+		}
+
+		const bindings = await db.query.account.findMany({ where: { providerId }, columns: { userId: true } });
+		expect(bindings).toEqual(ownerId ? [{ userId: ownerId }] : []);
+	} finally {
+		fetchOidc.mockRestore();
+	}
 });

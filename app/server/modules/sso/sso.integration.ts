@@ -6,12 +6,8 @@ import { db } from "~/server/db/db";
 import { invitation, member } from "~/server/db/schema";
 import { authService } from "../auth/auth.service";
 import { ssoService } from "./sso.service";
-import {
-	accountLinkRequired,
-	attachSsoAccountLink,
-	completeSsoAccountLink,
-	getSsoAccountLink,
-} from "./sso-account-link";
+import { prepareSsoAccountLinkCallback } from "./sso-account-link-callback";
+import { accountLinkRequired, attachSsoAccountLink, getSsoAccountLink } from "./sso-account-link";
 import { validateSsoRegistrationIssuer } from "./middlewares/validate-registration-issuer";
 import { validateSsoProviderId } from "./middlewares/validate-provider-id";
 import { validateSsoCallbackUrls } from "./middlewares/validate-callback-urls";
@@ -107,8 +103,7 @@ async function rejectAccountLinkWrite(_data: object, ctx: GenericEndpointContext
 async function onAccountCreate(binding: Omit<Account, "id">, ctx: GenericEndpointContext | null) {
 	if (!ctx || !isSsoCallbackRequest(ctx)) return;
 
-	const link = await getSsoAccountLink();
-	if (link) return completeSsoAccountLink(ctx, link, binding);
+	await requireSsoSignIn();
 
 	const allowed = await canLinkSsoAccount(binding.userId, binding.providerId, ctx);
 	if (!allowed) throw accountLinkRequired();
@@ -217,14 +212,17 @@ export const ssoIntegration = {
 		},
 	}),
 
-	beforeMiddlewares: [
-		enforceOidcSso,
-		validateSsoProviderId,
-		validateSsoCallbackUrls,
-		authorizeSsoRegistration,
-		validateSsoRegistrationIssuer,
-		attachSsoAccountLink,
-	] as const,
+	async beforeAuthRequest(ctx: GenericEndpointContext) {
+		await enforceOidcSso(ctx);
+		await validateSsoProviderId(ctx);
+		await validateSsoCallbackUrls(ctx);
+		await authorizeSsoRegistration(ctx);
+		await validateSsoRegistrationIssuer(ctx);
+		await attachSsoAccountLink(ctx);
+
+		const callback = prepareSsoAccountLinkCallback(ctx);
+		if (callback) return { context: { context: callback } };
+	},
 
 	onAccountCreate,
 

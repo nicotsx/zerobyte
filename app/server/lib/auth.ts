@@ -32,7 +32,7 @@ export const auth = betterAuth({
 	secret: await cryptoUtils.deriveSecret("better-auth"),
 	baseURL: authBaseURL,
 	trustedOrigins: config.trustedOrigins,
-	disabledPaths: ["/sso/update-provider"],
+	disabledPaths: ["/sso/update-provider", "/unlink-account"],
 	rateLimit: {
 		enabled: !config.flags.disableRateLimiting,
 	},
@@ -50,13 +50,13 @@ export const auth = betterAuth({
 	},
 	hooks: {
 		before: createAuthMiddleware(async (ctx) => {
-			for (const mw of ssoIntegration.beforeMiddlewares) {
-				await mw(ctx);
-			}
+			const ssoContext = await ssoIntegration.beforeAuthRequest(ctx);
 
 			await ensureOnlyOneUser(ctx);
 			await enforcePasswordLoginPolicy(ctx);
 			await convertLegacyUserOnFirstLogin(ctx);
+
+			return ssoContext;
 		}),
 	},
 	database: drizzleAdapter(db, {
