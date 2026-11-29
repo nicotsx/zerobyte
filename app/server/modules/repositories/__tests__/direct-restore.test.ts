@@ -1,0 +1,236 @@
+import { eq } from "drizzle-orm";
+import { Effect } from "effect";
+import { afterEach, expect, test, vi } from "vitest";
+import { config } from "~/server/core/config";
+import { withContext } from "~/server/core/request-context";
+import { restic, resticDeps } from "~/server/core/restic";
+import { db } from "~/server/db/db";
+import { agentsTable, volumesTable } from "~/server/db/schema";
+import { taskStore } from "~/server/modules/tasks/tasks.store";
+import { agentManager } from "~/server/modules/agents/agents-manager";
+import { createTestSession } from "~/test/helpers/auth";
+import { createTestBackupSchedule } from "~/test/helpers/backup";
+import { createTestRepository } from "~/test/helpers/repository";
+import { createTestVolume } from "~/test/helpers/volume";
+import { encryptRepositoryConfig } from "../repository-config-secrets";
+import { repositoriesService } from "../repositories.service";
+
+afterEach(() => vi.restoreAllMocks());
+
+const setup = async ({ linked = true, useLocalRepository = false, recordBackup = true, allowRestore = true } = {}) => {
+	const { organizationId, user } = await createTestSession();
+	vi.spyOn(config, "flags", "get").mockReturnValue({ ...config.flags, enableRemoteAgents: true });
+
+	const agentId = crypto.randomUUID();
+	await db.insert(agentsTable).values({
+		id: agentId,
+		name: "The NAS",
+		kind: "remote",
+		organizationId,
+		capabilities: {
+			restore: true,
+			trustedRoots: [
+				{ id: "recovery", label: "Recovery", canBackup: false, canRestore: allowRestore },
+				{ id: "data", label: "Data", canBackup: true },
+			],
+		},
+	});
+	const repositoryConfig = await encryptRepositoryConfig({
+		backend: "rest",
+		url: "https://repository.example.test/backup",
+		isExistingRepository: true,
+		customPassword: "repository-password",
+	});
+	const repository = await createTestRepository(
+		useLocalRepository ? { organizationId } : { organizationId, type: "rest", config: repositoryConfig },
+	);
+	const volume = await createTestVolume({
+		organizationId,
+		agentId,
+		sourceKind: "filesystem",
+		config: null,
+		type: null,
+		trustedRootId: "data",
+		relativePath: "",
+	});
+	const schedule = await createTestBackupSchedule({
+		organizationId,
+		repositoryId: repository.id,
+		volumeId: volume.id,
+	});
+	const snapshotId = "12345678";
+	const fullSnapshotId = snapshotId.padEnd(64, "a");
+
+	if (recordBackup) {
+		const backup = taskStore.create({
+			organizationId,
+			resourceType: "backup_schedule",
+			resourceId: schedule.shortId,
+			targetDisplayName: schedule.name,
+			targetAgentId: agentId,
+			input: { kind: "backup", scheduleId: schedule.id, scheduleShortId: schedule.shortId, manual: false },
+		});
+		taskStore.markRunning(backup.id);
+		taskStore.complete(backup.id, {
+			kind: "backup",
+			exitCode: 0,
+			warningDetails: null,
+			result: {
+				message_type: "summary",
+				snapshot_id: fullSnapshotId,
+				files_new: 1,
+				files_changed: 0,
+				files_unmodified: 0,
+				dirs_new: 0,
+				dirs_changed: 0,
+				dirs_unmodified: 0,
+				data_blobs: 1,
+				tree_blobs: 1,
+				data_added: 1,
+				total_files_processed: 1,
+				total_bytes_processed: 1,
+				total_duration: 1,
+			},
+		});
+	}
+
+	const paths = ["/data/photos", "/srv/documents"];
+	vi.spyOn(restic, "snapshots").mockReturnValue(
+		Effect.succeed([
+			{
+				id: fullSnapshotId,
+				short_id: snapshotId,
+				hostname: "nas",
+				time: new Date().toISOString(),
+				paths,
+				tags: linked ? ["extra-tag", schedule.shortId] : [],
+			},
+		]),
+	);
+	vi.spyOn(agentManager, "isAgentReady").mockReturnValue(true);
+	const startRestore = vi.spyOn(agentManager, "startRestore").mockResolvedValue({
+		status: "started",
+		result: Promise.resolve({
+			status: "completed",
+			result: { message_type: "summary", files_restored: 1, files_skipped: 0 },
+		}),
+	});
+
+	const inOrganization = <T>(run: () => Promise<T>) => withContext({ organizationId, userId: user.id }, run);
+	const details = () =>
+		inOrganization(() => repositoriesService.getSnapshotDetailsWithRestorePlan(repository.shortId, snapshotId));
+	const restore = (options?: Parameters<typeof repositoriesService.restoreSnapshot>[2]) =>
+		inOrganization(() => repositoriesService.restoreSnapshot(repository.shortId, snapshotId, options));
+
+	return { agentId, organizationId, volume, details, restore, paths, startRestore, fullSnapshotId };
+};
+
+test("offers only the snapshot source and passes each original path to the agent", async () => {
+	const { agentId, details, restore, paths, startRestore, fullSnapshotId } = await setup();
+	const organizationPassword = vi.spyOn(resticDeps, "getOrganizationResticPassword");
+
+	expect((await details()).restore).toMatchObject({
+		queryBasePath: "/",
+		serverOriginalLocationUnavailableReason: expect.any(String),
+		sourceMachine: { id: agentId, name: "The NAS", roots: [{ id: "recovery", label: "Recovery" }] },
+	});
+
+	await restore({ targetAgentId: agentId });
+	await vi.waitFor(() =>
+		expect(startRestore).toHaveBeenCalledWith(
+			agentId,
+			expect.objectContaining({
+				payload: expect.objectContaining({
+					target: "/",
+					snapshotId: fullSnapshotId,
+					runtime: { password: "repository-password" },
+					options: expect.objectContaining({ include: paths }),
+				}),
+			}),
+		),
+	);
+	expect(organizationPassword).not.toHaveBeenCalled();
+});
+
+test("dispatches a custom restore as a root and relative path", async () => {
+	const { agentId, restore, startRestore } = await setup();
+
+	await restore({ targetAgentId: agentId, targetFolder: { rootId: "recovery", relativePath: "photos/" } });
+
+	await vi.waitFor(() =>
+		expect(startRestore).toHaveBeenCalledWith(
+			agentId,
+			expect.objectContaining({
+				payload: expect.objectContaining({ target: "photos", targetRootId: "recovery" }),
+			}),
+		),
+	);
+});
+
+test("rejects a different agent, a backup-only root, and an offline source", async () => {
+	const { agentId, restore, startRestore } = await setup();
+
+	await expect(restore({ targetAgentId: "another-agent" })).rejects.toThrow("requested source machine");
+	await expect(
+		restore({ targetAgentId: agentId, targetFolder: { rootId: "data", relativePath: "" } }),
+	).rejects.toThrow("does not allow restores");
+	vi.mocked(agentManager.isAgentReady).mockReturnValue(false);
+	await expect(restore({ targetAgentId: agentId })).rejects.toThrow("offline");
+
+	expect(startRestore).not.toHaveBeenCalled();
+});
+
+test.each([{ linked: false }, { useLocalRepository: true }, { recordBackup: false }])(
+	"omits remote restore when the repository or snapshot provenance is ineligible (%j)",
+	async (options) => {
+		const { agentId, details, restore, startRestore } = await setup(options);
+
+		expect((await details()).restore).toMatchObject({
+			sourceMachine: null,
+			serverOriginalLocationUnavailableReason: expect.any(String),
+		});
+		await expect(restore({ targetAgentId: agentId })).rejects.toThrow("requested source machine");
+		expect(startRestore).not.toHaveBeenCalled();
+	},
+);
+
+test("moving a source does not transfer direct restore eligibility for older snapshots", async () => {
+	const { agentId, organizationId, volume, details, restore, startRestore } = await setup();
+	const replacementId = crypto.randomUUID();
+	const agent = await db.query.agentsTable.findFirst({ where: { id: agentId } });
+	if (!agent) throw new Error("Expected the original agent");
+	await db.insert(agentsTable).values({
+		id: replacementId,
+		organizationId,
+		name: "Replacement NAS",
+		kind: "remote",
+		capabilities: agent.capabilities,
+	});
+	await db.update(volumesTable).set({ agentId: replacementId }).where(eq(volumesTable.id, volume.id));
+
+	expect((await details()).restore.sourceMachine).toBeNull();
+	await expect(restore({ targetAgentId: replacementId })).rejects.toThrow("requested source machine");
+	await expect(restore({ targetAgentId: agentId })).rejects.toThrow("requested source machine");
+	expect(startRestore).not.toHaveBeenCalled();
+});
+
+test("the restore plan explains how to enable restores for an eligible machine with no writable roots", async () => {
+	const { details, restore, agentId, startRestore } = await setup({ allowRestore: false });
+
+	expect((await details()).restore).toMatchObject({
+		sourceMachine: null,
+		sourceMachineUnavailable: { reason: "The NAS has no restore-enabled folders.", needsSetup: true },
+	});
+	await expect(restore({ targetAgentId: agentId })).rejects.toThrow("requested source machine");
+	expect(startRestore).not.toHaveBeenCalled();
+});
+
+test("the restore plan distinguishes a disconnected machine from one that needs setup", async () => {
+	const { details } = await setup();
+	vi.mocked(agentManager.isAgentReady).mockReturnValue(false);
+
+	expect((await details()).restore.sourceMachineUnavailable).toEqual({
+		reason: "The NAS is offline. Reconnect it and reload this page.",
+		needsSetup: false,
+	});
+});

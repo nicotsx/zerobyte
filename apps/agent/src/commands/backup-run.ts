@@ -129,7 +129,7 @@ export const handleBackupRunCommand = (context: ControllerCommandContext, payloa
 			}),
 		);
 
-		yield* context.startBackupJob(
+		yield* context.startJob(
 			payload.jobId,
 			{
 				kind: "backup",
@@ -139,7 +139,7 @@ export const handleBackupRunCommand = (context: ControllerCommandContext, payloa
 			run,
 		);
 	}).pipe(
-		Effect.catchTag(["UpdateCommitting", "BackupScheduleBusy"], (error) =>
+		Effect.catchTag(["UpdateCommitting", "BackupScheduleBusy", "JobAlreadyRunning"], (error) =>
 			context.offerOutbound({
 				type: "backup.failed",
 				payload: {

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MAX_AGENT_TRUSTED_ROOTS } from "@zerobyte/contracts/agent-protocol";
 import { afterEach, expect, test } from "vitest";
-import { addFolders, listFolders } from "../folders";
+import { addFolders, allowRestoreFolders, listFolders } from "../folders";
 import { runTest } from "./effect-test-support";
 
 const temporary: string[] = [];
@@ -50,8 +50,8 @@ test("folders added across commands keep earlier identities and the credential",
 	expect(saved.roots[0]).toEqual(original);
 	expect(saved.token).toBe("saved-identity");
 	expect(await list()).toEqual([
-		{ label: "first", path: first },
-		{ label: "second", path: second },
+		{ label: "first", path: first, allowBackup: true, allowRestore: false },
+		{ label: "second", path: second, allowBackup: true, allowRestore: false },
 	]);
 	expect((await stat(config)).mode & 0o777).toBe(0o600);
 });
@@ -104,4 +104,23 @@ test("the configured root limit is enforced before saving", async () => {
 
 	await expect(add([second])).rejects.toThrow("at most");
 	expect(await readFile(config, "utf8")).toBe(original);
+});
+
+test("enabling restore preserves a backup root's identity and adds new roots with restore access only", async () => {
+	const { directory, config, first, second, add, list, readSaved } = await setup();
+	const alias = join(directory, "alias");
+	await symlink(first, alias);
+	await add([first]);
+	const [backupRoot] = (await readSaved()).roots;
+
+	expect(await runTest(allowRestoreFolders(config, [alias, second, first]))).toEqual([first, second]);
+	expect(await runTest(allowRestoreFolders(config, [first, second]))).toEqual([]);
+	expect((await readSaved()).roots[0]).toEqual({ ...backupRoot, allowRestore: true });
+	expect(await list()).toEqual([
+		{ label: "first", path: first, allowBackup: true, allowRestore: true },
+		{ label: "second", path: second, allowBackup: false, allowRestore: true },
+	]);
+
+	expect(await add([second])).toEqual([second]);
+	expect((await list())[1]).toMatchObject({ allowBackup: true, allowRestore: true });
 });

@@ -1,5 +1,4 @@
 import type { ControllerMessage } from "@zerobyte/contracts/agent-protocol";
-import { Effect } from "effect";
 import { handleBackupCancelCommand } from "./backup-cancel";
 import { handleBackupRunCommand } from "./backup-run";
 import type { ControllerCommandContext } from "../context";
@@ -20,21 +19,6 @@ export const handleControllerCommand = (context: ControllerCommandContext, messa
 			return handleFilesystemCommand(context, message.payload);
 		}
 		case "restore.run": {
-			if (!context.allowRestore) {
-				return context
-					.offerOutbound({
-						type: "restore.failed",
-						payload: {
-							restoreId: message.payload.restoreId,
-							organizationId: message.payload.organizationId,
-							repositoryId: message.payload.repositoryId,
-							snapshotId: message.payload.snapshotId,
-							error: "Restore is not allowed on this agent",
-						},
-					})
-					.pipe(Effect.asVoid);
-			}
-
 			return handleRestoreRunCommand(context, message.payload);
 		}
 		case "restore.cancel": {

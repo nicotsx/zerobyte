@@ -993,8 +993,14 @@ describe("repositoriesService.restoreSnapshot", () => {
 		});
 	});
 
-	test("remote restore targets are rejected by the API contract", () => {
-		expect(restoreSnapshotBody.safeParse({ snapshotId: "snapshot", targetAgentId: "remote" }).success).toBe(false);
+	test("the restore API accepts an agent and a root-relative destination", () => {
+		expect(
+			restoreSnapshotBody.safeParse({
+				snapshotId: "snapshot",
+				targetAgentId: "remote",
+				targetFolder: { rootId: "restore", relativePath: "recovered" },
+			}).success,
+		).toBe(true);
 	});
 
 	test("rejects original-location restore for snapshots with non-posix source paths", async () => {

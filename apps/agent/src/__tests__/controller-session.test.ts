@@ -331,14 +331,18 @@ test("continues processing after standalone restore policy rejection", async () 
 });
 
 test.each([
-	[false, undefined, false],
-	[false, false, false],
-	[false, true, false],
-	[true, false, true],
+	[false, undefined, false, false],
+	[false, false, false, false],
+	[false, true, false, false],
+	[false, false, true, true],
+	[true, false, false, true],
 ] as const)(
-	"advertises capabilities from its configured roots, builtinLocal=%s, allowBackup=%s",
-	async (builtinLocal, allowBackup, allowRestore) => {
-		const roots = allowBackup === undefined ? [] : [{ id: "data", label: "Data", path: os.tmpdir(), allowBackup }];
+	"advertises capabilities from its configured roots, builtinLocal=%s, allowBackup=%s, allowRestore=%s",
+	async (builtinLocal, allowBackup, allowRestore, restore) => {
+		const roots =
+			allowBackup === undefined
+				? []
+				: [{ id: "data", label: "Data", path: os.tmpdir(), allowBackup, allowRestore }];
 		const trustedRoots = createTrustedRootRegistry({ roots, builtinLocal });
 		const messages: string[] = [];
 		const session = createControllerSession(fromPartial({ send: (message: string) => messages.push(message) }), {
@@ -356,7 +360,7 @@ test.each([
 			expect(ready.data.payload.capabilities).toEqual({
 				agentVersion: process.env.ZEROBYTE_AGENT_VERSION ?? "dev",
 				resticVersion: "0.18.1",
-				restore: allowRestore,
+				restore,
 				trustedRoots: [...trustedRoots.values()].map((root) => root.descriptor),
 			});
 			expect(ready.data.payload.capabilities.trustedRoots).toHaveLength(
@@ -698,5 +702,76 @@ test("admits jobs while staging and rejects backup dispatch while committing", a
 		expect(restic).toHaveBeenCalledTimes(1);
 	} finally {
 		reconnect.close();
+	}
+});
+
+test("defers an agent update during restore and rejects restores once the update commits", async () => {
+	const directory = await fs.mkdtemp(path.join(process.cwd(), "restore-update-"));
+	const jobs = createUpdateJobs();
+	const finishRestore = Promise.withResolvers<void>();
+	const messages: string[] = [];
+	const restore = vi.fn(() =>
+		Effect.promise(() => finishRestore.promise).pipe(
+			Effect.as({ message_type: "summary" as const, files_restored: 1, files_skipped: 0 }),
+		),
+	);
+	vi.spyOn(resticServer, "createRestic").mockReturnValue(fromPartial({ restore }));
+
+	const roots = createTrustedRootRegistry({
+		roots: [{ id: "data", label: "Data", path: directory, allowBackup: true, allowRestore: true }],
+	});
+	const session = createControllerSession(fromPartial({ send: (wire: string) => messages.push(wire) }), {
+		trustedRoots: roots,
+		updateJobs: jobs,
+	});
+	const dispatch = (restoreId: string) =>
+		session.onMessage(
+			createControllerMessage("restore.run", {
+				restoreId,
+				organizationId: "org-1",
+				repositoryId: "repo-1",
+				snapshotId: "snapshot-1",
+				target: "recovered",
+				targetRootId: "data",
+				repositoryConfig: { backend: "rest", url: "https://repository.example.test/backup" },
+				runtime: { password: "fixture" },
+				options: { organizationId: "org-1" },
+			}),
+		);
+	const parsedMessages = () => messages.map((message) => parseAgentMessage(message)?.data);
+
+	try {
+		dispatch("active");
+		await vi.waitFor(() => expect(restore).toHaveBeenCalledOnce());
+		expect(jobs.beginCommit()).toBe(false);
+
+		finishRestore.resolve();
+		await vi.waitFor(() => expect(jobs.isIdle()).toBe(true));
+		expect(parsedMessages()).toContainEqual(
+			expect.objectContaining({
+				type: "restore.completed",
+				payload: expect.objectContaining({ restoreId: "active" }),
+			}),
+		);
+		expect(jobs.beginCommit()).toBe(true);
+
+		dispatch("rejected");
+		await vi.waitFor(() =>
+			expect(parsedMessages()).toContainEqual(
+				expect.objectContaining({
+					type: "restore.failed",
+					payload: expect.objectContaining({
+						restoreId: "rejected",
+						error: "Agent is restarting for an update",
+					}),
+				}),
+			),
+		);
+		expect(restore).toHaveBeenCalledOnce();
+	} finally {
+		finishRestore.resolve();
+		session.close();
+		await Effect.runPromise(jobs.close);
+		await fs.rm(directory, { recursive: true, force: true });
 	}
 });
