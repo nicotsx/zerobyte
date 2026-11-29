@@ -8,18 +8,9 @@ import { Effect } from "effect";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import waitForExpect from "wait-for-expect";
 import { OVERWRITE_MODES, type OverwriteMode, type RepositoryConfig } from "@zerobyte/core/restic";
-import { organizationSecretsTable, repositoriesTable, tasksTable } from "~/server/db/schema";
 import { generateShortId } from "~/server/utils/id";
 import { INTEGRATION_RUNS_DIR } from "../constants";
 import { createIntegrationRestic } from "../helpers/restic";
-
-process.env.NODE_ENV = "test";
-process.env.APP_SECRET = "8b9acd4456dd5db0a4a3c4f4e1240b2c3ae08bb59690167197425e4a25dd9a69";
-process.env.BASE_URL = "http://localhost:4096";
-process.env.TRUSTED_ORIGINS = "http://localhost:4096";
-process.env.ZEROBYTE_DATABASE_URL = ":memory:";
-process.env.RESTIC_CACHE_DIR = path.join(os.tmpdir(), "zerobyte-integration-server-restic-cache");
-process.env.RESTIC_PASS_FILE = path.join(os.tmpdir(), "zerobyte-integration-server-restic.pass");
 
 type RestoreLocation = "original" | "custom";
 type ConflictAge = "old" | "newer";
@@ -43,6 +34,7 @@ type RestoreMatrixCase = {
 
 let app: ReturnType<typeof import("~/server/app").createApp>;
 let db: (typeof import("~/server/db/db"))["db"];
+let schema: typeof import("~/server/db/schema");
 let cryptoUtils: typeof import("~/server/utils/crypto").cryptoUtils;
 let session: Awaited<ReturnType<typeof import("~/test/helpers/auth").createTestSession>>;
 let agentManager: typeof import("~/server/modules/agents/agents-manager");
@@ -64,6 +56,16 @@ const snapshotContent = (relativePath: string) => `snapshot:${relativePath}\n`;
 const currentContent = (caseId: string, relativePath: string) => `current:${caseId}:${relativePath}\n`;
 
 beforeAll(async () => {
+	process.env.NODE_ENV = "test";
+	process.env.APP_SECRET = crypto.randomBytes(32).toString("hex");
+	delete process.env.APP_SECRET_FILE;
+	process.env.BASE_URL = "http://localhost:4096";
+	process.env.TRUSTED_ORIGINS = "http://localhost:4096";
+	process.env.ZEROBYTE_DATABASE_URL = ":memory:";
+	process.env.RESTIC_CACHE_DIR = path.join(os.tmpdir(), "zerobyte-integration-server-restic-cache");
+	process.env.RESTIC_PASS_FILE = path.join(os.tmpdir(), "zerobyte-integration-server-restic.pass");
+
+	schema = await import("~/server/db/schema");
 	const database = await import("~/server/db/db");
 	await database.runDbMigrations();
 
@@ -75,6 +77,7 @@ beforeAll(async () => {
 	app = createApp();
 	session = await createTestSession();
 
+	const { organizationSecretsTable } = schema;
 	await db
 		.update(organizationSecretsTable)
 		.set({ resticPassword: await cryptoUtils.sealSecret(resticPassword) })
@@ -269,6 +272,7 @@ const expectedContent = (testCase: RestoreMatrixCase, sourceRelativePath: string
 test.concurrent.each(restoreCases)(
 	"$name",
 	async (testCase) => {
+		const { repositoriesTable, tasksTable } = schema;
 		const runId = crypto.randomUUID();
 		const workspace = path.join(
 			INTEGRATION_RUNS_DIR,

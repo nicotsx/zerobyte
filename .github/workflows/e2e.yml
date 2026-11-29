@@ -86,11 +86,14 @@ jobs:
         run: sudo chmod 777 playwright/data/zerobyte.db
 
       - name: Run Playwright tests
-        run: bun run test:e2e
+        run: |
+          APP_SECRET=$(docker compose exec -T zerobyte-e2e printenv APP_SECRET)
+          APP_SECRET="$APP_SECRET" bun run test:e2e
 
       - name: Dump container logs in playwright-report folder
         if: always()
         run: |
+          mkdir -p playwright-report
           tree playwright || true
           docker compose logs zerobyte-e2e > playwright-report/container-logs.txt || true
           docker compose logs zerobyte-e2e-proxied zerobyte-e2e-https > playwright-report/proxy-logs.txt || true

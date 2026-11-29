@@ -154,15 +154,12 @@ test("can sync missing snapshots to a mirror repository", async ({ page }, testI
 	const primaryRepoShortId = await getRepositoryShortId(page, primaryRepoName);
 	const mirrorRepoShortId = await getRepositoryShortId(page, mirrorRepoName);
 
-	// Run a backup to create a snapshot and wait for it to persist.
 	await page.getByRole("button", { name: "Backup now" }).click();
+	await expect(page.getByText("✓ Success")).toBeVisible({ timeout: 30000 });
+
 	await gotoAndWaitForAppReady(page, `/repositories/${primaryRepoShortId}`);
 	await page.getByRole("tab", { name: "Snapshots" }).click();
-	await expect(page.getByText("Backup snapshots stored in this repository.")).toBeVisible();
-	await expect(async () => {
-		await page.getByRole("button", { name: "Refresh" }).click();
-		await expect(page.getByRole("checkbox", { name: /Select snapshot/ })).toHaveCount(1);
-	}).toPass({ timeout: 30000 });
+	await expect(page.getByRole("checkbox", { name: /Select snapshot/ })).toHaveCount(1);
 	await gotoAndWaitForAppReady(page, backupPageUrl);
 
 	// Add mirror repository
