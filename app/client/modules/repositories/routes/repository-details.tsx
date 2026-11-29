@@ -34,7 +34,7 @@ import { Separator } from "~/client/components/ui/separator";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "~/client/components/ui/tabs";
 import { parseError } from "~/client/lib/errors";
 import { cn } from "~/client/lib/utils";
-import type { BackupSchedule, Snapshot } from "~/client/lib/types";
+import type { BackupScheduleListItem, Snapshot } from "~/client/lib/types";
 import type { GetRepositoryStatsResponse } from "~/client/api-client/types.gen";
 import { useRepositoryDoctorTask } from "../doctor-tasks";
 import { RepositoryInfoTabContent } from "../tabs/info";
@@ -49,7 +49,7 @@ export default function RepositoryDetailsPage({
 }: {
 	repositoryId: string;
 	initialSnapshots?: Snapshot[];
-	initialBackupSchedules?: BackupSchedule[];
+	initialBackupSchedules?: BackupScheduleListItem[];
 	initialStats?: GetRepositoryStatsResponse;
 }) {
 	const { formatDateTime } = useTimeFormat();

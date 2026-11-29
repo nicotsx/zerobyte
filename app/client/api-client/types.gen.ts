@@ -3453,6 +3453,14 @@ export type ListBackupSchedulesResponses = {
             createdAt: number;
             updatedAt: number;
         };
+        notifications: Array<{
+            destinationId: number;
+            name: string;
+        }>;
+        mirrors: Array<{
+            repositoryId: string;
+            name: string;
+        }>;
     }>;
 };
 
@@ -4044,6 +4052,41 @@ export type UpdateBackupScheduleResponses = {
 };
 
 export type UpdateBackupScheduleResponse = UpdateBackupScheduleResponses[keyof UpdateBackupScheduleResponses];
+
+export type SetBackupScheduleEnabledData = {
+    body: {
+        enabled: boolean;
+    };
+    path: {
+        shortId: string;
+    };
+    query?: never;
+    url: '/api/v1/backups/{shortId}/enabled';
+};
+
+export type SetBackupScheduleEnabledErrors = {
+    /**
+     * Validation Error
+     */
+    400: {
+        success: false;
+        error: Array<unknown>;
+        data: unknown;
+    };
+};
+
+export type SetBackupScheduleEnabledError = SetBackupScheduleEnabledErrors[keyof SetBackupScheduleEnabledErrors];
+
+export type SetBackupScheduleEnabledResponses = {
+    /**
+     * Backup schedule enabled state updated successfully
+     */
+    200: {
+        success: boolean;
+    };
+};
+
+export type SetBackupScheduleEnabledResponse = SetBackupScheduleEnabledResponses[keyof SetBackupScheduleEnabledResponses];
 
 export type GetBackupScheduleForVolumeData = {
     body?: never;

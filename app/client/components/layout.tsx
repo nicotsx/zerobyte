@@ -16,6 +16,7 @@ import { useOrganizationContext } from "../hooks/use-org-context";
 import { RecoveryKeyReminder } from "./recovery-key-reminder";
 import { DashboardAgentUpdates } from "./dashboard-agent-updates";
 import { useSystemInfo } from "../hooks/use-system-info";
+import { AppHeaderActions } from "./app-header-actions";
 
 type Props = {
 	loaderData: AppContext;
@@ -50,6 +51,7 @@ export function Layout({ loaderData }: Props) {
 							<div className="flex items-center gap-4 min-w-0">
 								<SidebarTrigger />
 								<AppBreadcrumb />
+								<AppHeaderActions />
 							</div>
 							{loaderData.user && (
 								<div className="flex items-center bg-card dark:bg-muted/30 border border-border/80 dark:border-border/50 px-2 py-1 rounded-full shadow-[0_2px_10px_-4px_rgba(0,0,0,0.05)] dark:shadow-sm">

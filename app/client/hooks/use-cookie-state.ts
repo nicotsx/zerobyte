@@ -15,7 +15,7 @@ const getCookie = createIsomorphicFn()
 		return decodeURIComponent(encodedValue);
 	});
 
-const readCookie = <T>(name: string, initialValue: T): T => {
+export const readCookie = <T>(name: string, initialValue: T): T => {
 	try {
 		const serializedValue = getCookie(name);
 		if (serializedValue === undefined) return initialValue;
@@ -28,6 +28,11 @@ const readCookie = <T>(name: string, initialValue: T): T => {
 };
 
 const serializeCookie = <T>(value: T) => (typeof value === "string" ? value : JSON.stringify(value));
+
+export const writeCookie = <T>(name: string, value: T, maxAge = COOKIE_MAX_AGE) => {
+	const encodedValue = encodeURIComponent(serializeCookie(value));
+	document.cookie = `${name}=${encodedValue}; Path=/; Max-Age=${maxAge}; SameSite=Lax`;
+};
 
 export function useCookieState<T>(
 	name: string,
@@ -43,10 +48,7 @@ export function useCookieState<T>(
 			const resolvedValue = nextValue instanceof Function ? nextValue(currentValue) : nextValue;
 			valueRef.current = resolvedValue;
 			setValue(resolvedValue);
-
-			const serializedValue = serializeCookie(resolvedValue);
-			const encodedValue = encodeURIComponent(serializedValue);
-			document.cookie = `${name}=${encodedValue}; Path=/; Max-Age=${maxAge}; SameSite=Lax`;
+			writeCookie(name, resolvedValue, maxAge);
 		},
 		[maxAge, name],
 	);

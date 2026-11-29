@@ -5,12 +5,19 @@ import { backupsService } from "../backups.service";
 import { createTestVolume } from "~/test/helpers/volume";
 import { createTestBackupSchedule } from "~/test/helpers/backup";
 import { createTestRepository } from "~/test/helpers/repository";
+import { createTestBackupScheduleMirror } from "~/test/helpers/backup-mirror";
 import { generateBackupOutput } from "~/test/helpers/restic";
 import { faker } from "@faker-js/faker";
 import * as spawnModule from "@zerobyte/core/node";
 import type { SafeSpawnParams } from "@zerobyte/core/node";
 import { db } from "~/server/db/db";
-import { backupScheduleMirrorsTable, repositoriesTable, volumesTable } from "~/server/db/schema";
+import {
+	backupScheduleMirrorsTable,
+	backupScheduleNotificationsTable,
+	notificationDestinationsTable,
+	repositoriesTable,
+	volumesTable,
+} from "~/server/db/schema";
 import { TEST_ORG_ID } from "~/test/helpers/organization";
 import * as context from "~/server/core/request-context";
 import { repositoriesService } from "~/server/modules/repositories/repositories.service";
@@ -658,6 +665,87 @@ describe("listSchedules", () => {
 
 		expect(schedules.map((schedule) => schedule.id)).toContain(healthySchedule.id);
 		expect(schedules.map((schedule) => schedule.id)).not.toContain(orphanSchedule.id);
+	});
+
+	test("should include notification assignments and mirrors", async () => {
+		setup();
+		const volume = await createTestVolume();
+		const repository = await createTestRepository();
+		const mirrorRepository = await createTestRepository();
+		const schedule = await createTestBackupSchedule({ volumeId: volume.id, repositoryId: repository.id });
+		const otherSchedule = await createTestBackupSchedule({ volumeId: volume.id, repositoryId: repository.id });
+
+		const [destination] = await db
+			.insert(notificationDestinationsTable)
+			.values({
+				name: faker.string.uuid(),
+				enabled: true,
+				type: "discord",
+				config: { type: "discord", webhookUrl: "https://example.com/webhook" },
+				organizationId: TEST_ORG_ID,
+			})
+			.returning();
+
+		await db.insert(backupScheduleNotificationsTable).values({
+			scheduleId: schedule.id,
+			destinationId: destination.id,
+			notifyOnStart: false,
+			notifyOnSuccess: false,
+			notifyOnWarning: true,
+			notifyOnFailure: true,
+		});
+		await createTestBackupScheduleMirror(schedule.id, mirrorRepository.id, { enabled: false });
+
+		const schedules = await backupsService.listSchedules();
+		const listed = schedules.find((item) => item.id === schedule.id);
+		const otherListed = schedules.find((item) => item.id === otherSchedule.id);
+
+		expect(listed?.notifications).toEqual([{ destinationId: destination.id, name: destination.name }]);
+		expect(listed?.mirrors).toEqual([{ repositoryId: mirrorRepository.shortId, name: mirrorRepository.name }]);
+
+		expect(otherListed).toMatchObject({ notifications: [], mirrors: [] });
+	});
+});
+
+describe("setScheduleEnabled", () => {
+	test("pauses and enables a schedule without changing its other settings", async () => {
+		setup();
+		const schedule = await createTestBackupSchedule({
+			cronExpression: "0 2 * * *",
+			enabled: true,
+			maxRetries: 4,
+			retryDelay: 75_000,
+			nextBackupAt: 1_000,
+		});
+
+		await backupsService.setScheduleEnabled(schedule.shortId, false);
+		const paused = await db.query.backupSchedulesTable.findFirst({ where: { id: schedule.id } });
+
+		expect(paused).toMatchObject({
+			enabled: false,
+			cronExpression: "0 2 * * *",
+			repositoryId: schedule.repositoryId,
+			maxRetries: 4,
+			retryDelay: 75_000,
+		});
+
+		await backupsService.setScheduleEnabled(schedule.shortId, true);
+		const enabled = await db.query.backupSchedulesTable.findFirst({ where: { id: schedule.id } });
+
+		expect(enabled).toMatchObject({ enabled: true, maxRetries: 4, retryDelay: 75_000 });
+		expect(enabled?.nextBackupAt).toBeGreaterThan(Date.now());
+	});
+
+	test("refuses to enable a manual-only schedule", async () => {
+		setup();
+		const schedule = await createTestBackupSchedule({ cronExpression: "", enabled: false });
+
+		await expect(backupsService.setScheduleEnabled(schedule.shortId, true)).rejects.toThrow(
+			"Enabled schedules require a cron expression",
+		);
+
+		const persisted = await db.query.backupSchedulesTable.findFirst({ where: { id: schedule.id } });
+		expect(persisted?.enabled).toBe(false);
 	});
 });
 
