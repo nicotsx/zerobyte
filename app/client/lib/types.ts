@@ -4,6 +4,7 @@ import type {
 	GetScheduleMirrorsResponse,
 	GetScheduleNotificationsResponse,
 	GetVolumeResponse,
+	ListBackupSchedulesResponse,
 	ListNotificationDestinationsResponse,
 	ListSnapshotsResponse,
 } from "../api-client";
@@ -15,6 +16,7 @@ export type VolumeStatus = Volume["status"];
 export type Repository = GetRepositoryResponse;
 
 export type BackupSchedule = GetBackupScheduleResponse;
+export type BackupScheduleListItem = ListBackupSchedulesResponse[number];
 
 export type Snapshot = ListSnapshotsResponse[number];
 

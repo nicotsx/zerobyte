@@ -16,6 +16,9 @@ import {
 	updateBackupScheduleDto,
 	updateBackupScheduleBody,
 	updateBackupScheduleResponse,
+	setBackupScheduleEnabledBody,
+	setBackupScheduleEnabledDto,
+	type SetBackupScheduleEnabledDto,
 	getScheduleMirrorsDto,
 	updateScheduleMirrorsDto,
 	updateScheduleMirrorsBody,
@@ -87,6 +90,18 @@ export const backupScheduleController = new Hono()
 
 		return c.json<UpdateBackupScheduleDto>(updateBackupScheduleResponse.parse(schedule), 200);
 	})
+	.patch(
+		"/:shortId/enabled",
+		setBackupScheduleEnabledDto,
+		validator("json", setBackupScheduleEnabledBody),
+		async (c) => {
+			const shortId = asShortId(c.req.param("shortId"));
+			const { enabled } = c.req.valid("json");
+			await backupsService.setScheduleEnabled(shortId, enabled);
+
+			return c.json<SetBackupScheduleEnabledDto>({ success: true }, 200);
+		},
+	)
 	.delete("/:shortId", deleteBackupScheduleDto, async (c) => {
 		const shortId = asShortId(c.req.param("shortId"));
 		await backupsService.deleteSchedule(shortId);

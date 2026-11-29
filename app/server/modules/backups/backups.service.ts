@@ -48,7 +48,36 @@ const listSchedules = async () => {
 		} => schedule.volume !== null && schedule.repository !== null,
 	);
 
-	return await presentBackupSchedules(completeSchedules);
+	const presentedSchedules = await presentBackupSchedules(completeSchedules);
+	if (presentedSchedules.length === 0) {
+		return [];
+	}
+
+	const scheduleIds = presentedSchedules.map((schedule) => schedule.id);
+
+	const [notifications, mirrors] = await Promise.all([
+		db.query.backupScheduleNotificationsTable.findMany({
+			where: { scheduleId: { in: scheduleIds } },
+			with: { destination: { columns: { organizationId: true, name: true } } },
+		}),
+		db.query.backupScheduleMirrorsTable.findMany({
+			where: { scheduleId: { in: scheduleIds } },
+			with: { repository: { columns: { shortId: true, name: true } } },
+		}),
+	]);
+
+	return presentedSchedules.map((schedule) => ({
+		...schedule,
+		notifications: notifications
+			.filter(
+				(assignment) =>
+					assignment.scheduleId === schedule.id && assignment.destination.organizationId === organizationId,
+			)
+			.map((assignment) => ({ destinationId: assignment.destinationId, name: assignment.destination.name })),
+		mirrors: mirrors
+			.filter((mirror) => mirror.scheduleId === schedule.id)
+			.map((mirror) => ({ repositoryId: mirror.repository.shortId, name: mirror.repository.name })),
+	}));
 };
 
 const createSchedule = async (data: CreateBackupScheduleBody) => {
@@ -232,6 +261,34 @@ const updateSchedule = async (scheduleIdOrShortId: number | string, data: Update
 	}
 
 	return updated;
+};
+
+const setScheduleEnabled = async (scheduleIdOrShortId: number | string, enabled: boolean) => {
+	const organizationId = getOrganizationId();
+	const schedule = await getScheduleByIdOrShortId(scheduleIdOrShortId);
+
+	const error = validateScheduleTiming({ cronExpression: schedule.cronExpression, enabled });
+	if (error) {
+		throw new BadRequestError(error);
+	}
+
+	const nextBackupAt = schedule.cronExpression ? calculateNextRun(schedule.cronExpression) : null;
+
+	const updated = await db
+		.update(backupSchedulesTable)
+		.set({ enabled, nextBackupAt, updatedAt: Date.now() })
+		.where(
+			and(
+				eq(backupSchedulesTable.id, schedule.id),
+				eq(backupSchedulesTable.organizationId, organizationId),
+				eq(backupSchedulesTable.cronExpression, schedule.cronExpression),
+			),
+		)
+		.returning({ id: backupSchedulesTable.id });
+
+	if (updated.length === 0) {
+		throw new ConflictError("The backup schedule changed while it was being updated. Reload and try again.");
+	}
 };
 
 const deleteSchedule = async (scheduleIdOrShortId: number | string) => {
@@ -662,6 +719,7 @@ export const backupsService = {
 	listSchedules,
 	createSchedule,
 	updateSchedule,
+	setScheduleEnabled,
 	deleteSchedule,
 	getScheduleForVolume,
 	getMirrors,

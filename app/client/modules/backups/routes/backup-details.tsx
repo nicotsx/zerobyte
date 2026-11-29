@@ -19,7 +19,7 @@ import {
 	listNotificationDestinationsOptions,
 	listRepositoriesOptions,
 	listSnapshotsOptions,
-	updateBackupScheduleMutation,
+	setBackupScheduleEnabledMutation,
 	deleteSnapshotMutation,
 } from "~/client/api-client/@tanstack/react-query.gen";
 import { useDeletingSnapshots } from "~/client/modules/repositories/snapshots/delete-tasks";
@@ -81,8 +81,8 @@ export function ScheduleDetailsPage(props: Props) {
 		initialData: loaderData.snapshots,
 	});
 
-	const updateSchedule = useMutation({
-		...updateBackupScheduleMutation(),
+	const setScheduleEnabled = useMutation({
+		...setBackupScheduleEnabledMutation(),
 		onSuccess: () => {
 			toast.success("Backup schedule saved successfully");
 		},
@@ -123,25 +123,7 @@ export function ScheduleDetailsPage(props: Props) {
 	});
 
 	const handleToggleEnabled = (enabled: boolean) => {
-		updateSchedule.mutate({
-			path: { shortId: schedule.shortId },
-			body: {
-				name: schedule.name,
-				repositoryId: schedule.repositoryId,
-				enabled,
-				cronExpression: schedule.cronExpression,
-				retentionPolicy: schedule.retentionPolicy || undefined,
-				includePaths: schedule.includePaths || [],
-				includePatterns: schedule.includePatterns || [],
-				excludePatterns: schedule.excludePatterns || [],
-				excludeIfPresent: schedule.excludeIfPresent || [],
-				oneFileSystem: schedule.oneFileSystem,
-				customResticParams: schedule.customResticParams || [],
-				backupWebhooks: schedule.backupWebhooks,
-				maxRetries: schedule.maxRetries,
-				retryDelay: schedule.retryDelay,
-			},
-		});
+		setScheduleEnabled.mutate({ path: { shortId: schedule.shortId }, body: { enabled } });
 	};
 
 	const handleDeleteSnapshot = (snapshotId: string) => {

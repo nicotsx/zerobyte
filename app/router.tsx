@@ -4,6 +4,7 @@ import { routeTree } from "./routeTree.gen";
 import { MutationCache, QueryClient } from "@tanstack/react-query";
 import { logger } from "./client/lib/logger";
 import { client } from "./client/api-client/client.gen";
+import type { ComponentType } from "react";
 import type { BreadcrumbItemData } from "./client/components/app-breadcrumb";
 
 const baseUrl = typeof window === "undefined" ? "/" : window.location.origin;
@@ -49,5 +50,6 @@ declare module "@tanstack/react-router" {
 	}
 	interface StaticDataRouteOption {
 		breadcrumb?: (match: any) => BreadcrumbItemData[] | null;
+		headerActions?: ComponentType;
 	}
 }

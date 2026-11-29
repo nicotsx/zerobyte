@@ -56,7 +56,12 @@ const scheduleMirrorSchema = z.object({
 	repository: repositorySchema,
 });
 
-export const listBackupSchedulesResponse = backupScheduleSchema.array();
+const backupScheduleListItemSchema = backupScheduleSchema.extend({
+	notifications: z.object({ destinationId: z.number(), name: z.string() }).array(),
+	mirrors: z.object({ repositoryId: z.string(), name: z.string() }).array(),
+});
+
+export const listBackupSchedulesResponse = backupScheduleListItemSchema.array();
 
 export type ListBackupSchedulesResponseDto = z.infer<typeof listBackupSchedulesResponse>;
 
@@ -205,6 +210,32 @@ export const updateBackupScheduleDto = describeRoute({
 			content: {
 				"application/json": {
 					schema: resolver(updateBackupScheduleResponse),
+				},
+			},
+		},
+	},
+});
+
+export const setBackupScheduleEnabledBody = z.object({
+	enabled: z.boolean(),
+});
+
+const setBackupScheduleEnabledResponse = z.object({
+	success: z.boolean(),
+});
+
+export type SetBackupScheduleEnabledDto = z.infer<typeof setBackupScheduleEnabledResponse>;
+
+export const setBackupScheduleEnabledDto = describeRoute({
+	description: "Enable or pause a backup schedule without changing its other settings",
+	operationId: "setBackupScheduleEnabled",
+	tags: ["Backups"],
+	responses: {
+		200: {
+			description: "Backup schedule enabled state updated successfully",
+			content: {
+				"application/json": {
+					schema: resolver(setBackupScheduleEnabledResponse),
 				},
 			},
 		},

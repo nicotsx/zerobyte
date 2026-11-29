@@ -79,6 +79,7 @@ describe("backups security", () => {
 			{ method: "GET", path: "/api/v1/backups/volume/1" },
 			{ method: "POST", path: "/api/v1/backups" },
 			{ method: "PATCH", path: "/api/v1/backups/1" },
+			{ method: "PATCH", path: "/api/v1/backups/1/enabled" },
 			{ method: "DELETE", path: "/api/v1/backups/1" },
 			{ method: "POST", path: "/api/v1/backups/1/run" },
 			{ method: "POST", path: "/api/v1/backups/1/forget" },
@@ -216,6 +217,19 @@ describe("backups security", () => {
 			expect(res.status).toBe(404);
 			const body = await res.json();
 			expect(body.message).toBe("Backup schedule not found");
+		});
+
+		test("should return 400 when the enabled state is missing", async () => {
+			const res = await app.request("/api/v1/backups/1/enabled", {
+				method: "PATCH",
+				headers: {
+					...session.headers,
+					"Content-Type": "application/json",
+				},
+				body: JSON.stringify({}),
+			});
+
+			expect(res.status).toBe(400);
 		});
 
 		test("should return 400 for invalid payload on create", async () => {
