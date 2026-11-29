@@ -5,11 +5,6 @@ description: Back up files from another Linux machine with Zerobyte.
 
 import { Callout } from "fumadocs-ui/components/callout";
 
-<Callout type="warn" title="Unreleased feature">
-	Remote agents are still in development and aren't available in a stable Zerobyte release. This guide describes the
-	upcoming feature. Installation commands will work once the installer and agent binaries are published.
-</Callout>
-
 A remote agent lets Zerobyte back up files on another machine without mounting its folders on the Zerobyte server. The agent runs Restic on that machine and sends backups directly to your repository. You manage the sources and backup schedules from Zerobyte as usual.
 
 The agent connects to Zerobyte, so you don't need to open an inbound port on the remote machine. It must be able to reach both your Zerobyte server and the backup repository.
@@ -41,12 +36,12 @@ Set `BASE_URL` to the HTTPS address you use to access Zerobyte. If a reverse pro
 
 1. Open **Settings**, choose your organization, and find **Machines**.
 2. Click **Connect machine**, give the machine a name, and click **Continue**.
-3. Choose **Linux installer**, copy the command, and run it in a terminal on that machine.
-4. Keep the setup page open. It advances to **Connection successful** once the agent is connected and ready. Review its allowed locations, then create a source.
+3. Choose **Linux installer**, copy the command, and run it in a terminal on that machine. Paste the connection code when the installer asks for it.
+4. The setup page advances to **Connection successful** once the agent is connected and ready. Share folders if needed, review its allowed locations, then create a source.
 
 The command downloads the agent, checks its checksum and Restic installation, then installs a systemd service. The agent starts immediately and starts again after a reboot. Once it connects, its status in Zerobyte changes to **Online**.
 
-The connection code in the command can be used once and expires after 15 minutes. If it expires, get a new command from the machine's **Actions** menu.
+The connection code can be used once and expires after 15 minutes. The setup page shows a countdown; if the code expires, choose **Get a new code** there, or **Finish setup** on the machine in **Machines**.
 
 ## Run with Docker
 
@@ -94,7 +89,7 @@ environment:
 
 Keep existing root IDs when changing paths so sources continue to reference the same location. Use `docker compose logs -f agent` for logs. For upgrades, follow the [manual update instructions](#manual-updates).
 
-To reconnect an existing container, use that machine's **Actions → Get connection command**, confirm the reconnect warning, and choose **Docker**. Replace the enrollment code in your existing YAML and run `docker compose up -d --force-recreate`. Preserve your configuration volume and allowed-location settings; the fresh code reconnects the same machine.
+To reconnect an existing container, use **Get connection command** from that machine's actions menu (**⋯**), confirm the reconnect warning, and choose **Docker**. Replace the enrollment code in your existing YAML and run `docker compose up -d --force-recreate`. Preserve your configuration volume and allowed-location settings; the fresh code reconnects the same machine.
 
 ## Allow insecure HTTP connections
 
@@ -113,7 +108,7 @@ The option applies to initial enrollment, reconnection, and agents using `ZEROBY
 
 For a Linux service, set the variable when running the installer (after `sudo env`) to allow HTTP enrollment. The saved controller address is reused on service restarts. The existing `--allow-insecure` CLI option also allows HTTP enrollment.
 
-HTTP sends machine credentials and controller traffic, including repository credentials, without TLS encryption. **Settings → Machines** shows an **Insecure HTTP** badge and a warning on connected machines using HTTP. Offline machines retain a warning about their last connection. Use HTTPS to protect the connection.
+HTTP sends machine credentials and controller traffic, including repository credentials, without TLS encryption. **Settings → Machines** shows an **Insecure HTTP** warning on connected machines using HTTP. Offline machines retain a warning about their last connection. Use HTTPS to protect the connection.
 
 ## Choose folders to back up
 
@@ -125,7 +120,7 @@ sudo zerobyte-agent folders add
 
 Use the folder picker to select the directories you want Zerobyte to access. You can choose several folders and run the command again later to add more. The agent restarts after you add folders, so do this between backup runs.
 
-The selected folders appear as **Allowed locations** on the machine's card in Zerobyte. You can also list them from the terminal:
+The selected folders appear under **Allowed locations** for the machine in Zerobyte. The setup page updates as soon as they're shared. You can also list them from the terminal:
 
 ```bash
 sudo zerobyte-agent folders list
@@ -143,7 +138,7 @@ Restores currently run on the Zerobyte server. To recover files from a remote ba
 
 ## Check the agent
 
-The machine's card shows its status, last contact, hostname, platform, and allowed locations. Agents that report version information also show their agent and Restic versions.
+Each machine in **Machines** shows its status, last contact, hostname, platform, and allowed locations. Anything that needs attention, such as an unfinished setup, a revoked connection, or an update, appears below the machine with its next step. Agents that report version information also show their agent and Restic versions.
 
 On the remote machine, use these commands to check the service and follow its logs:
 
@@ -160,7 +155,7 @@ If the connection drops, the agent retries automatically. The delay increases be
 
 Open **Settings → Machines** to see which agents have updates. **Update required** means the agent is too old for this server and backups from that machine are blocked. **Update available** means the agent is compatible and you can upgrade when convenient.
 
-Choose **Update agent** on a supported Linux systemd installation connected over HTTPS. Zerobyte verifies signed GitHub release attestations before offering remote updates. The server and agent need outbound HTTPS access to the release downloads and to `tuf-repo-cdn.sigstore.dev` for Sigstore trust metadata. The request stays queued until the agent checks in, even when Machines shows it as offline or its protocol is too old for backups. The agent lets running jobs finish before replacing its executable and restarting the service. Zerobyte marks the update **Completed** when the updated agent reconnects. If the update fails, you can retry from Machines when the release is still offered.
+Choose **Update agent** on a supported Linux systemd installation connected over HTTPS. Zerobyte verifies signed GitHub release attestations before offering remote updates. The server and agent need outbound HTTPS access to the release downloads and to `tuf-repo-cdn.sigstore.dev` for Sigstore trust metadata. The request stays queued until the agent checks in, even when Machines shows it as offline or its protocol is too old for backups. The agent lets running jobs finish before replacing its executable and restarting the service. Machines shows the update's progress and the new agent version once the updated agent reconnects. If the update fails, you can retry from Machines when the release is still offered.
 
 ### Manual updates
 
@@ -183,11 +178,11 @@ If you've downloaded a new agent executable yourself, run its `install` command 
 
 ## Reconnect or revoke a machine
 
-To replace a machine's credential, open its **Actions** menu in Zerobyte and choose **Get connection command**. Run the new command on the same machine. The agent detects its saved identity and reconnects automatically, preserving the allowed locations and existing sources.
+To replace a machine's credential, open its actions menu (**⋯**) in Zerobyte and choose **Get connection command**. Run the new command on the same machine. The agent detects its saved identity and reconnects automatically, preserving the allowed locations and existing sources.
 
 Generating that command disconnects the current agent and invalidates its old credential. Do this between backup runs, and keep the saved configuration at `/var/lib/zerobyte-agent/agent.json` so the new command can reconnect the existing installation.
 
-Choose **Revoke connection** to prevent a machine from connecting. Its sources and backup schedules remain saved. To use the machine again, reconnect it from the same machine card.
+Choose **Revoke connection** to prevent a machine from connecting. Its sources and backup schedules remain saved. To use the machine again, choose **Reconnect** on the same machine.
 
 ## Troubleshooting
 
@@ -195,7 +190,7 @@ Choose **Revoke connection** to prevent a machine from connecting. Its sources a
 
 The machine already has a saved identity. To update it, run the installer again without a connection code, as described in [Update the agent](#update-the-agent).
 
-If you need to replace the credential, choose **Get connection command** from the existing machine's **Actions** menu and run its new command. Keep `agent.json`; deleting it also loses the saved folder selection.
+If you need to replace the credential, choose **Get connection command** from the existing machine's actions menu (**⋯**) and run its new command. Keep `agent.json`; deleting it also loses the saved folder selection.
 
 ### Enrollment fails with “TLS required”
 

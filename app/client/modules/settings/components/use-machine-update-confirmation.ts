@@ -14,7 +14,7 @@ type UpdateConfirmation = {
 	open: boolean;
 };
 
-export function useMachineUpdateConfirmation(connectButtonRef: RefObject<HTMLButtonElement | null>) {
+export function useMachineUpdateConfirmation(connectButtonRef: RefObject<HTMLElement | null>) {
 	const [confirmation, setConfirmation] = useState<UpdateConfirmation | null>(null);
 	const triggerRef = useRef<HTMLButtonElement | null>(null);
 

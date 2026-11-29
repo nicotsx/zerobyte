@@ -4,6 +4,7 @@
 		"3-2-1-backup-strategy",
 		"restoring",
 		"backup-webhooks",
+		"remote-agents",
 		"performance-tuning",
 		"mounted-shares-and-acls",
 		"notifications",

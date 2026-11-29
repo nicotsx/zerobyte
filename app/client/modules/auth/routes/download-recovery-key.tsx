@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { downloadResticPasswordMutation } from "~/client/api-client/@tanstack/react-query.gen";
 import { AuthLayout } from "~/client/components/auth-layout";
 import { Alert, AlertDescription, AlertTitle } from "~/client/components/ui/alert";
-import { Button, buttonVariants } from "~/client/components/ui/button";
+import { Button } from "~/client/components/ui/button";
 import { Input } from "~/client/components/ui/input";
 import { Label } from "~/client/components/ui/label";
 import { downloadFile } from "~/client/lib/download";
@@ -198,10 +198,12 @@ export function DownloadRecoveryKeyPage({ passwordAuthSupported, hasPassword, us
 			<div className="my-6 border-t border-border/60" />
 
 			<details>
-				<summary className={buttonVariants({ variant: "link", className: "list-none px-0" })}>
-					<Upload className="mr-2 size-4" />
-					Import configuration
-				</summary>
+				<Button asChild variant="link" className="list-none px-0">
+					<summary>
+						<Upload className="mr-2 size-4" />
+						Import configuration
+					</summary>
+				</Button>
 				<div className="mt-6">
 					<ConfigImportForm onSuccess={setImportWarnings} />
 				</div>

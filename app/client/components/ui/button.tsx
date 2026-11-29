@@ -48,19 +48,17 @@ function Button({
 	VariantProps<typeof buttonVariants> & {
 		asChild?: boolean;
 	} & { loading?: boolean }) {
-	const Comp = asChild ? Slot : "button";
 	const isLoading = useMinimumDuration(loading ?? false, MINIMUM_LOADING_DURATION);
+	const classes = cn(buttonVariants({ variant, size, className }), "transition-all");
+
+	// Slot merges onto exactly one child, so the loading overlay can't wrap it.
+	if (asChild) return <Slot {...props} data-slot="button" className={classes} />;
 
 	return (
-		<Comp
-			{...props}
-			data-slot="button"
-			className={cn(buttonVariants({ variant, size, className }), "transition-all")}
-			disabled={disabled || loading || isLoading}
-		>
+		<button {...props} data-slot="button" className={classes} disabled={disabled || loading || isLoading}>
 			<Loader2 className={cn("h-4 w-4 animate-spin absolute", { invisible: !isLoading })} />
 			<div className={cn("flex items-center justify-center", { invisible: isLoading })}>{props.children}</div>
-		</Comp>
+		</button>
 	);
 }
 

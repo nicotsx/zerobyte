@@ -1,4 +1,4 @@
-import { Fingerprint, KeyRound, User, Settings as SettingsIcon, Building2, MonitorCog } from "lucide-react";
+import { Fingerprint, KeyRound, User, Settings as SettingsIcon, Building2 } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import type {
@@ -66,22 +66,7 @@ function MachinesSettingsCard() {
 	const permissions = usePermissions();
 	if (permissions.activeOrganizationId !== activeOrganization.id) return null;
 
-	return (
-		<Card id="machines" className="p-0 gap-0 scroll-mt-24">
-			<div className="border-b border-border/50 bg-card-header p-6">
-				<CardTitle className="flex items-center gap-2 text-balance">
-					<MonitorCog className="size-5" />
-					Machines
-				</CardTitle>
-				<CardDescription className="mt-1.5 text-pretty">
-					Connect and manage remote machines for this organization
-				</CardDescription>
-			</div>
-			<CardContent className="min-w-0 p-6">
-				<MachinesSection organizationId={activeOrganization.id} />
-			</CardContent>
-		</Card>
-	);
+	return <MachinesSection organizationId={activeOrganization.id} />;
 }
 
 export function SettingsPage({
