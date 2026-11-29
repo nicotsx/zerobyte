@@ -129,6 +129,7 @@ test.each([
 					ZEROBYTE_AGENT_VERSION: version,
 					ZEROBYTE_AGENT_ALLOW_INSECURE_HTTP: allowInsecureHttp,
 					UNRELATED_INSTALLER_VARIABLE: "must not reach the binary",
+					TMPDIR: directory,
 					TEST_DOWNLOAD_DIR: download,
 					TEST_DOWNLOAD_LOG: downloadLog,
 					TEST_INSTALL_LOG: log,
@@ -158,6 +159,7 @@ test.each([
 				"-i",
 				"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
 				"HOME=/var/lib/zerobyte-agent",
+				`TMPDIR=${download}`,
 				`ZEROBYTE_AGENT_ALLOW_INSECURE_HTTP=${allowInsecureHttp ?? "false"}`,
 				join(download, "zerobyte-agent-linux-x64"),
 				"install",
@@ -171,6 +173,7 @@ test.each([
 
 		expect(environment).toContain("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
 		expect(environment).toContain("HOME=/var/lib/zerobyte-agent");
+		expect(environment).toContain(`TMPDIR=${download}`);
 		expect(environment).toContain(`ZEROBYTE_AGENT_ALLOW_INSECURE_HTTP=${allowInsecureHttp ?? "false"}`);
 		expect(environment.some((entry) => entry.startsWith("UNRELATED_INSTALLER_VARIABLE="))).toBe(false);
 		expect(environment.some((entry) => entry.startsWith("ZEROBYTE_AGENT_VERSION="))).toBe(false);

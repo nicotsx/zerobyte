@@ -50,7 +50,7 @@ main() (
     fi
   done
 
-  env -i PATH="$service_path" HOME=/var/lib/zerobyte-agent \
+  env -i PATH="$service_path" HOME=/var/lib/zerobyte-agent TMPDIR="$download_dir" \
     ZEROBYTE_AGENT_ALLOW_INSECURE_HTTP="${ZEROBYTE_AGENT_ALLOW_INSECURE_HTTP:-false}" "$binary" install "$@"
 )
 

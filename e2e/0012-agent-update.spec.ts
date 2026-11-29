@@ -85,9 +85,14 @@ RESTIC
 	const oldPid = mainPid();
 	expect(oldPid).toBeGreaterThan(0);
 
+	const getAgent = async () => {
+		const agents = await json<ListAgentsResponse>(await page.request.get("/api/v1/agents"));
+		return agents.find(({ id }) => id === agent.id);
+	};
+
 	await gotoAndWaitForAppReady(page, "/settings/organization/machines");
 	const row = page.getByRole("listitem").filter({ has: page.getByRole("heading", { name, exact: true }) });
-	await expect(row.getByText(`Agent ${initial}`)).toBeVisible();
+	await expect(row.getByText(initial, { exact: true })).toBeVisible();
 	await expect(row.getByText(`Restic ${hostRestic.split(" ")[1]}`)).toBeVisible();
 	await expect(row.getByText("Update available")).toBeVisible();
 	await row.getByRole("button", { name: `Update agent for ${name}` }).click();
@@ -95,10 +100,8 @@ RESTIC
 	await expect(dialog.getByText(target, { exact: false })).toBeVisible();
 	await dialog.getByRole("button", { name: "Queue update" }).click();
 
-	await expect(row.getByText(`Update to ${target} completed. The updated agent reconnected.`)).toBeVisible({
-		timeout: 90_000,
-	});
-	await expect(row.getByText(`Agent ${target}`)).toBeVisible();
+	await expect.poll(async () => (await getAgent())?.update.request?.status, { timeout: 90_000 }).toBe("completed");
+	await expect(row.getByText(target, { exact: true })).toBeVisible();
 	await expect(row.getByText(`Restic ${resticVersion}`)).toBeVisible();
 	await expect.poll(() => docker(["systemctl", "show", service, "--property=ActiveState", "--value"])).toBe("active");
 	await expect
@@ -114,10 +117,6 @@ RESTIC
 
 	expect(docker(["/usr/bin/restic", "version"])).toBe(hostRestic);
 
-	const getAgent = async () => {
-		const agents = await json<ListAgentsResponse>(await page.request.get("/api/v1/agents"));
-		return agents.find(({ id }) => id === agent.id);
-	};
 	const previousReadyAt = (await getAgent())?.lastReadyAt ?? 0;
 	const updatedPid = mainPid();
 

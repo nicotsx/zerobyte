@@ -70,12 +70,17 @@ export const prepareRestic = (service?: ManagedSystemd) =>
 		const { command } = selection;
 
 		const output = yield* host.output(command, ["version"]).pipe(
-			Effect.mapError(
-				() =>
-					new ResticUnavailable({
-						message: `Cannot run Restic (${command}). Install Restic ${MIN_RESTIC_VERSION} or newer on PATH, or set RESTIC_COMMAND to its executable. See https://restic.readthedocs.io/en/stable/020_installation.html`,
-					}),
-			),
+			Effect.mapError((error) => {
+				if (selection.bundledDirectory) {
+					return new ResticUnavailable({
+						message: `Cannot run bundled Restic. ${error.message}. For manual commands, use a TMPDIR that permits executing binaries, or set RESTIC_COMMAND to an installed executable.`,
+					});
+				}
+
+				return new ResticUnavailable({
+					message: `Cannot run Restic (${command}). Install Restic ${MIN_RESTIC_VERSION} or newer on PATH, or set RESTIC_COMMAND to its executable. See https://restic.readthedocs.io/en/stable/020_installation.html`,
+				});
+			}),
 		);
 
 		const version = /^restic (\d+\.\d+\.\d+)(?:\s|$)/.exec(output)?.[1];
