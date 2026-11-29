@@ -45,6 +45,7 @@ export default defineConfig(({ command }) => {
 		},
 		environments: {
 			ssr: {
+				...(command === "serve" && { resolve: { external: ["better-auth"] } }),
 				build: {
 					rollupOptions: {
 						external: [/\/app\/server\/(?!lib\/functions\/)/],

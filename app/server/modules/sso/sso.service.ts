@@ -1,6 +1,7 @@
 import { db } from "~/server/db/db";
-import { ssoProvider, account, invitation, organization, sessionsTable, verification } from "~/server/db/schema";
-import { eq, and, inArray, gt, sql } from "drizzle-orm";
+import { account, invitation, organization, sessionsTable, ssoProvider, verification } from "~/server/db/schema";
+import { and, eq, gt, inArray, ne, sql } from "drizzle-orm";
+import { hasRemainingSignInMethod } from "../auth/sign-in-methods";
 import { isReservedSsoProviderId } from "./utils/sso-provider-id";
 import { normalizeEmail } from "./utils/sso-context";
 import { parse as parseCookie } from "hono/utils/cookie";
@@ -173,6 +174,38 @@ class SsoService {
 			...provider,
 			linked: linkedProviderIds.has(provider.providerId),
 		}));
+	}
+
+	unlinkAccount(userId: string, organizationId: string, providerId: string) {
+		if (isReservedSsoProviderId(providerId)) return "unavailable";
+
+		return db.transaction(
+			(tx) => {
+				const provider = tx.query.ssoProvider
+					.findFirst({
+						where: { providerId, organizationId, oidcConfig: { isNotNull: true } },
+						columns: { id: true },
+					})
+					.sync();
+				const binding = tx.query.account
+					.findFirst({
+						where: { userId, providerId },
+						columns: { id: true },
+					})
+					.sync();
+
+				if (!provider || !binding) return "unavailable";
+
+				if (!hasRemainingSignInMethod(tx, userId, ne(account.providerId, providerId))) return "last-method";
+
+				tx.delete(account)
+					.where(and(eq(account.userId, userId), eq(account.providerId, providerId)))
+					.run();
+
+				return "unlinked";
+			},
+			{ behavior: "immediate" },
+		);
 	}
 
 	async getSsoProviderForOrganization(providerId: string, organizationId: string) {

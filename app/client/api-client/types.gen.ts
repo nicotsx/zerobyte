@@ -68,7 +68,7 @@ export type DeleteUserAccountErrors = {
      */
     404: unknown;
     /**
-     * Cannot delete the last account
+     * The user needs another sign-in method before removal
      */
     409: unknown;
 };
@@ -403,6 +403,141 @@ export type StartSsoAccountLinkResponses = {
 };
 
 export type StartSsoAccountLinkResponse = StartSsoAccountLinkResponses[keyof StartSsoAccountLinkResponses];
+
+export type GetSsoAccountLinkConfirmationData = {
+    body?: never;
+    path: {
+        linkId: string;
+    };
+    query?: never;
+    url: '/api/v1/auth/sso-account-links/{linkId}';
+};
+
+export type GetSsoAccountLinkConfirmationErrors = {
+    /**
+     * Validation Error
+     */
+    400: {
+        success: false;
+        error: Array<unknown>;
+        data: unknown;
+    };
+    /**
+     * Browser session required
+     */
+    401: unknown;
+    /**
+     * The link attempt is unavailable
+     */
+    404: unknown;
+};
+
+export type GetSsoAccountLinkConfirmationError = GetSsoAccountLinkConfirmationErrors[keyof GetSsoAccountLinkConfirmationErrors];
+
+export type GetSsoAccountLinkConfirmationResponses = {
+    /**
+     * Provider account awaiting confirmation
+     */
+    200: {
+        providerId: string;
+        issuer: string;
+        email: string;
+    };
+};
+
+export type GetSsoAccountLinkConfirmationResponse = GetSsoAccountLinkConfirmationResponses[keyof GetSsoAccountLinkConfirmationResponses];
+
+export type ConfirmSsoAccountLinkData = {
+    body?: {
+        [key: string]: never;
+    };
+    path: {
+        linkId: string;
+    };
+    query?: never;
+    url: '/api/v1/auth/sso-account-links/{linkId}';
+};
+
+export type ConfirmSsoAccountLinkErrors = {
+    /**
+     * Validation Error
+     */
+    400: {
+        success: false;
+        error: Array<unknown>;
+        data: unknown;
+    };
+    /**
+     * Browser session required
+     */
+    401: unknown;
+    /**
+     * The link attempt is unavailable
+     */
+    404: unknown;
+    /**
+     * The provider or provider account is already linked
+     */
+    409: unknown;
+};
+
+export type ConfirmSsoAccountLinkError = ConfirmSsoAccountLinkErrors[keyof ConfirmSsoAccountLinkErrors];
+
+export type ConfirmSsoAccountLinkResponses = {
+    /**
+     * Provider account linked
+     */
+    200: {
+        success: boolean;
+    };
+};
+
+export type ConfirmSsoAccountLinkResponse = ConfirmSsoAccountLinkResponses[keyof ConfirmSsoAccountLinkResponses];
+
+export type UnlinkSsoAccountData = {
+    body?: never;
+    path: {
+        providerId: string;
+    };
+    query?: never;
+    url: '/api/v1/auth/sso-account-links/providers/{providerId}';
+};
+
+export type UnlinkSsoAccountErrors = {
+    /**
+     * Browser session required
+     */
+    401: unknown;
+    /**
+     * A recent sign-in is required
+     */
+    403: {
+        message: string;
+    };
+    /**
+     * Linked provider account not found
+     */
+    404: unknown;
+    /**
+     * The user needs another sign-in method before unlinking
+     */
+    409: {
+        message: string;
+    };
+};
+
+export type UnlinkSsoAccountError = UnlinkSsoAccountErrors[keyof UnlinkSsoAccountErrors];
+
+export type UnlinkSsoAccountResponses = {
+    /**
+     * Provider account unlinked
+     */
+    200: {
+        success: boolean;
+    };
+};
+
+export type UnlinkSsoAccountResponse = UnlinkSsoAccountResponses[keyof UnlinkSsoAccountResponses];
 
 export type GetUserSsoInvitationsData = {
     body?: never;

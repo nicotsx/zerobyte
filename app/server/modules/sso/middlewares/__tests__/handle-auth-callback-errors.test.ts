@@ -96,3 +96,24 @@ test("an expired OIDC callback ends at the safe login page", async () => {
 	expect(response.headers.get("location")).toBe(`${config.baseUrl}/login?error=SSO_LOGIN_FAILED`);
 	expect(await response.text()).toBe("");
 });
+
+test("preserves a linking failure's original diagnostic strings in the Settings redirect", async () => {
+	const linkId = Bun.randomUUIDv7();
+	const code = '"unknown error"';
+	const description = '{ "reason": "configuration" }';
+	const params = new URLSearchParams({
+		scope: "personal",
+		ssoLinkId: linkId,
+		error: code,
+		error_description: description,
+	});
+	const app = new Hono();
+	app.use("*", handleAuthCallbackErrors);
+	app.get("*", (c) => c.redirect(`/settings?${params}`));
+
+	const response = await app.request("/api/auth/sso/callback/provider");
+	const location = new URL(response.headers.get("Location")!, config.baseUrl);
+	expect(JSON.parse(location.searchParams.get("ssoLink")!)).toEqual({ kind: "failed", code, description });
+	expect(location.searchParams.has("ssoLinkId")).toBe(false);
+	expect(response.headers.get("Cache-Control")).toBe("no-store");
+});

@@ -9,6 +9,7 @@ const issuer = process.env.E2E_TINYAUTH_ORIGIN ?? "https://tinyauth.example.com:
 const providerId = "test-oidc-member-link";
 const email = "explicitlink@example.com";
 const otherEmail = "otherlink@example.com";
+const differentProviderEmail = "explicit-provider@example.net";
 const password = "password";
 
 async function post<T = unknown>(api: APIRequestContext, url: string, data: Record<string, unknown>) {
@@ -45,11 +46,11 @@ async function signInAtProvider(page: Page, providerEmail: string, appOrigin = o
 	if (!returnedToApp()) await authorize.click();
 }
 
-async function signInWithSso(page: Page) {
+async function signInWithSso(page: Page, providerEmail = email) {
 	await gotoAndWaitForAppReady(page, "/login");
 	await page.getByRole("button", { name: `Log in with ${providerId}` }).click();
 	await page.waitForURL((url) => url.origin === issuer);
-	await signInAtProvider(page, email);
+	await signInAtProvider(page, providerEmail);
 }
 
 test.use({ storageState: { cookies: [], origins: [] } });
@@ -134,15 +135,13 @@ async function getSessionId(page: Page) {
 	return session.id;
 }
 
-test("an existing member can link their own SSO identity over HTTP on a non-loopback hostname", async ({
-	browser,
-	page,
-}) => {
+test("members can confirm SSO links with matching or different emails", async ({ browser, page }) => {
 	const otherContext = await browser.newContext({ baseURL: linkOrigin, ignoreHTTPSErrors: true });
 	const otherPage = await otherContext.newPage();
 	const organizationId = await setupExistingMembers(page, otherPage);
 
 	await linkSso(otherPage, otherEmail, linkOrigin);
+	await otherPage.getByRole("button", { name: "Confirm link" }).click();
 	await expect(otherPage.getByText("Linked", { exact: true })).toBeVisible();
 	await otherContext.close();
 
@@ -151,7 +150,7 @@ test("an existing member can link their own SSO identity over HTTP on a non-loop
 
 	const sessionId = await getSessionId(page);
 	await linkSso(page, otherEmail);
-	await expect(page.getByText(/SSO linking failed/)).toBeVisible();
+	await expect(page.getByText(/already linked/)).toBeVisible();
 	expect(await getSessionId(page)).toBe(sessionId);
 
 	const currentAccount = await db.query.account.findFirst({ where: { providerId } });
@@ -167,11 +166,33 @@ test("an existing member can link their own SSO identity over HTTP on a non-loop
 	await post(page.request, "/api/auth/organization/set-active", { organizationId });
 
 	const linkingSessionId = await getSessionId(page);
-	await linkSso(page, email);
+	await linkSso(page, differentProviderEmail);
+	const confirmation = page.getByRole("alertdialog", { name: "Confirm SSO link" });
+	await expect(confirmation).toContainText(differentProviderEmail);
+	const accountsBeforeConfirmation = await db.query.account.findMany({ where: { providerId } });
+	expect(accountsBeforeConfirmation).toHaveLength(1);
+
+	await confirmation.getByRole("button", { name: "Confirm link" }).click();
 	await expect(page.getByText("Linked", { exact: true })).toBeVisible();
 	expect(await getSessionId(page)).toBe(linkingSessionId);
 
 	await page.context().clearCookies();
-	await signInWithSso(page);
+	await signInWithSso(page, differentProviderEmail);
 	await expect(page).toHaveURL(/\/volumes/);
+	const response = await page.request.get("/api/auth/get-session");
+	const { user } = (await response.json()) as { user: { email: string } };
+	expect(user.email).toBe(email);
+
+	const ssoSessionId = await getSessionId(page);
+	await gotoAndWaitForAppReady(page, "/settings?scope=personal");
+	await page.getByRole("button", { name: `Unlink ${providerId}` }).click();
+	await page
+		.getByRole("alertdialog", { name: `Unlink ${providerId}?` })
+		.getByRole("button", { name: "Unlink provider" })
+		.click();
+	await expect(page.getByRole("button", { name: "Link SSO" })).toBeVisible();
+	expect(await getSessionId(page)).toBe(ssoSessionId);
+
+	const remainingAccounts = await db.query.account.findMany({ where: { providerId } });
+	expect(remainingAccounts.map((account) => account.id)).toEqual([otherAccount?.id]);
 });

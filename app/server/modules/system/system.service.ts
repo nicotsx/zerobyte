@@ -1,5 +1,6 @@
 import { getCapabilities } from "../../core/capabilities";
 import { config } from "../../core/config";
+import { readPasswordLoginDisabled } from "../auth/sign-in-methods";
 import type { UpdateInfoDto } from "./system.dto";
 import semver from "semver";
 import { cache, cacheKeys } from "../../utils/cache";
@@ -136,13 +137,7 @@ const setRegistrationEnabled = async (enabled: boolean) => {
 	logger.info(`Registration enabled set to: ${enabled}`);
 };
 
-const isPasswordLoginDisabled = async () => {
-	const result = await db.query.appMetadataTable.findFirst({
-		where: { key: PASSWORD_LOGIN_DISABLED_KEY },
-	});
-
-	return result?.value === "true";
-};
+const isPasswordLoginDisabled = () => Promise.resolve(readPasswordLoginDisabled());
 
 const setPasswordLoginDisabled = async (disabled: boolean) => {
 	const now = Date.now();

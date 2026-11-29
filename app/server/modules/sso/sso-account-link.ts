@@ -1,22 +1,24 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { Account, GenericEndpointContext } from "better-auth";
+import type { GenericEndpointContext } from "better-auth";
 import { addOAuthServerContext, APIError, getOAuthState } from "better-auth/api";
 import { and, eq, gt } from "drizzle-orm";
 import { z } from "zod";
-import { ACCOUNT_LINK_REQUIRED_DESCRIPTION } from "~/lib/sso-errors";
 import { db } from "~/server/db/db";
 import { account, verification } from "~/server/db/schema";
+import { ACCOUNT_LINK_REQUIRED_DESCRIPTION } from "~/lib/sso-errors";
 import { getSsoProviderIdentity } from "./sso-configuration";
 import { normalizeEmail } from "./utils/sso-context";
 
+export const SSO_LINK_CONFIRMATION_REQUIRED = "SSO_LINK_CONFIRMATION_REQUIRED";
 export const SSO_ACCOUNT_LINK_RETURN_PATH = "/settings?scope=personal";
 
 const STATE_KEY = "zerobyteAccountLink";
 const INTENT_IDENTIFIER = "sso-account-link";
+const CONFIRMATION_IDENTIFIER = "sso-account-link-confirmation";
 const INTENT_TTL_MS = 10 * 60 * 1000;
 
 const accountLinkSchema = z.object({
-	id: z.string(),
+	id: z.uuid(),
 	userId: z.string(),
 	email: z.string(),
 	sessionId: z.string(),
@@ -30,13 +32,21 @@ const accountLinkSchema = z.object({
 	}),
 });
 
+const confirmationSchema = z.object({
+	link: accountLinkSchema,
+	accountId: z.string().min(1),
+	providerEmail: z.string().min(1),
+});
+
 type SsoAccountLink = z.infer<typeof accountLinkSchema>;
+type LinkConfirmation = z.infer<typeof confirmationSchema>;
+type LinkDatabase = Pick<typeof db, "query">;
 
 const pendingLink = new AsyncLocalStorage<SsoAccountLink>();
 
 export async function startSsoAccountLink<T>(
 	link: Omit<SsoAccountLink, "id" | "providerIdentity">,
-	signIn: () => Promise<T>,
+	signIn: (linkId: string) => Promise<T>,
 ): Promise<T | null> {
 	const providerIdentity = getSsoProviderIdentity(link.providerId, link.organizationId);
 	if (!providerIdentity) return null;
@@ -57,7 +67,7 @@ export async function startSsoAccountLink<T>(
 		expiresAt: new Date(Date.now() + INTENT_TTL_MS),
 	});
 
-	return pendingLink.run({ ...link, id, providerIdentity }, signIn);
+	return pendingLink.run({ ...link, id, providerIdentity }, () => signIn(id));
 }
 
 export async function attachSsoAccountLink(ctx: GenericEndpointContext) {
@@ -85,64 +95,66 @@ export async function getSsoAccountLink() {
 	return result.data;
 }
 
-export function saveSsoAccountLink(link: SsoAccountLink, binding: Omit<Account, "id">, sessionToken: string) {
-	if (binding.userId !== link.userId || binding.providerId !== link.providerId) throw accountLinkRequired();
+function isLinkCurrent(database: LinkDatabase, link: SsoAccountLink, sessionToken: string, now: Date) {
+	const session = database.query.sessionsTable
+		.findFirst({
+			where: {
+				id: link.sessionId,
+				token: sessionToken,
+				userId: link.userId,
+				activeOrganizationId: link.organizationId,
+				expiresAt: { gt: now },
+				impersonatedBy: { isNull: true },
+			},
+			columns: { id: true, authSource: true },
+			with: { user: { columns: { email: true, banned: true } } },
+		})
+		.sync();
 
-	db.transaction(
+	if (!session?.user || session.authSource !== "browser-session" || session.user.banned) return false;
+	if (normalizeEmail(session.user.email) !== link.email) return false;
+
+	const membership = database.query.member
+		.findFirst({
+			where: { userId: link.userId, organizationId: link.organizationId },
+			columns: { id: true },
+		})
+		.sync();
+	if (!membership) return false;
+
+	const provider = getSsoProviderIdentity(link.providerId, link.organizationId, database.query);
+
+	return (
+		provider?.id === link.providerIdentity.id &&
+		provider.issuer === link.providerIdentity.issuer &&
+		provider.discoveryEndpoint === link.providerIdentity.discoveryEndpoint &&
+		provider.clientId === link.providerIdentity.clientId
+	);
+}
+
+function hasConflictingLink(database: LinkDatabase, { link, accountId }: LinkConfirmation) {
+	return !!database.query.account
+		.findFirst({
+			where: {
+				providerId: link.providerId,
+				OR: [{ accountId }, { userId: link.userId }],
+			},
+			columns: { id: true },
+		})
+		.sync();
+}
+
+export function stageSsoAccountLink(confirmation: LinkConfirmation, sessionToken: string) {
+	return db.transaction(
 		(tx) => {
+			const { link } = confirmation;
 			const now = new Date();
-			const session = tx.query.sessionsTable
-				.findFirst({
-					where: {
-						id: link.sessionId,
-						token: sessionToken,
-						userId: link.userId,
-						activeOrganizationId: link.organizationId,
-						expiresAt: { gt: now },
-						impersonatedBy: { isNull: true },
-					},
-					columns: { id: true },
-					with: { user: { columns: { email: true, banned: true } } },
-				})
-				.sync();
+			if (!isLinkCurrent(tx, link, sessionToken, now)) return "SSO_LINK_UNAVAILABLE";
+			if (hasConflictingLink(tx, confirmation)) return "SSO_LINK_ALREADY_LINKED";
 
-			if (!session?.user || session.user.banned || normalizeEmail(session.user.email) !== link.email) {
-				throw accountLinkRequired();
-			}
-
-			const membership = tx.query.member
-				.findFirst({
-					where: { userId: link.userId, organizationId: link.organizationId },
-					columns: { id: true },
-				})
-				.sync();
-			if (!membership) throw accountLinkRequired();
-
-			const provider = getSsoProviderIdentity(link.providerId, link.organizationId, tx.query);
-			if (
-				!provider ||
-				provider.id !== link.providerIdentity.id ||
-				provider.issuer !== link.providerIdentity.issuer ||
-				provider.discoveryEndpoint !== link.providerIdentity.discoveryEndpoint ||
-				provider.clientId !== link.providerIdentity.clientId
-			) {
-				throw accountLinkRequired();
-			}
-
-			const existingAccount = tx.query.account
-				.findFirst({
-					where: {
-						providerId: binding.providerId,
-						OR: [{ accountId: binding.accountId }, { userId: binding.userId }],
-					},
-					columns: { id: true },
-				})
-				.sync();
-
-			if (existingAccount) throw accountLinkRequired();
-
-			const [consumed] = tx
-				.delete(verification)
+			const [staged] = tx
+				.update(verification)
+				.set({ identifier: CONFIRMATION_IDENTIFIER, value: JSON.stringify(confirmation) })
 				.where(
 					and(
 						eq(verification.id, link.id),
@@ -154,26 +166,51 @@ export function saveSsoAccountLink(link: SsoAccountLink, binding: Omit<Account, 
 				.returning({ id: verification.id })
 				.all();
 
-			if (!consumed) throw accountLinkRequired();
-
-			tx.insert(account)
-				.values({ ...binding, id: Bun.randomUUIDv7() })
-				.run();
+			return staged ? SSO_LINK_CONFIRMATION_REQUIRED : "SSO_LINK_UNAVAILABLE";
 		},
 		{ behavior: "immediate" },
 	);
 }
 
-export async function completeSsoAccountLink(
-	ctx: GenericEndpointContext,
-	link: SsoAccountLink,
-	binding: Omit<Account, "id">,
-): Promise<never> {
-	const token = await ctx.getSignedCookie(ctx.context.authCookies.sessionToken.name, ctx.context.secret);
-	if (!token) throw accountLinkRequired();
+function readConfirmation(database: LinkDatabase, id: string, sessionToken: string, now: Date) {
+	const row = database.query.verification
+		.findFirst({
+			where: { id, identifier: CONFIRMATION_IDENTIFIER, expiresAt: { gt: now } },
+			columns: { value: true },
+		})
+		.sync();
+	if (!row) return null;
 
-	saveSsoAccountLink(link, binding, token);
+	const result = confirmationSchema.safeParse(JSON.parse(row.value));
+	if (!result.success || !isLinkCurrent(database, result.data.link, sessionToken, now)) return null;
 
-	// End the OAuth callback here to preserve the browser session that authorized the link.
-	throw ctx.redirect(SSO_ACCOUNT_LINK_RETURN_PATH);
+	return result.data;
+}
+
+export function getSsoAccountLinkConfirmation(id: string, sessionToken: string) {
+	const confirmation = readConfirmation(db, id, sessionToken, new Date());
+	if (!confirmation) return null;
+
+	const { link, providerEmail } = confirmation;
+
+	return { providerId: link.providerId, issuer: link.providerIdentity.issuer, email: providerEmail };
+}
+
+export function confirmSsoAccountLink(id: string, sessionToken: string) {
+	return db.transaction(
+		(tx) => {
+			const confirmation = readConfirmation(tx, id, sessionToken, new Date());
+			if (!confirmation) return "unavailable";
+			if (hasConflictingLink(tx, confirmation)) return "already-linked";
+
+			const { link, accountId } = confirmation;
+			tx.delete(verification).where(eq(verification.id, id)).run();
+			tx.insert(account)
+				.values({ id: Bun.randomUUIDv7(), providerId: link.providerId, accountId, userId: link.userId })
+				.run();
+
+			return "linked";
+		},
+		{ behavior: "immediate" },
+	);
 }

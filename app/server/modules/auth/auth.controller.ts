@@ -57,7 +57,10 @@ export const authController = new Hono()
 			const result = await authService.deleteUserAccount(userId, accountId);
 
 			if (result.lastAccount) {
-				return c.json({ message: "Cannot delete the last account of a user" }, 409);
+				return c.json(
+					{ message: "This user needs another sign-in method before this account can be removed." },
+					409,
+				);
 			}
 
 			if (result.notFound) {
