@@ -3,7 +3,6 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { Fingerprint, Plus, Trash2, Pencil } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "~/client/components/ui/button";
-import { CardContent, CardDescription, CardTitle } from "~/client/components/ui/card";
 import {
 	AlertDialog,
 	AlertDialogAction,
@@ -30,6 +29,7 @@ import { authClient } from "~/client/lib/auth-client";
 import { logger } from "~/client/lib/logger";
 import { useTimeFormat } from "~/client/lib/datetime";
 import { cn } from "~/client/lib/utils";
+import { SettingsSection } from "./settings-layout";
 
 type PasskeyEntry = {
 	id: string;
@@ -135,22 +135,11 @@ export function PasskeysSection() {
 
 	return (
 		<>
-			<div className="border-t border-border/50 bg-card-header p-6">
-				<CardTitle className="flex items-center gap-2">
-					<Fingerprint className="size-5" />
-					Passkeys
-				</CardTitle>
-				<CardDescription className="mt-1.5">
-					Sign in faster and more securely with passkeys stored on your device or password manager. You can
-					add more than one.
-				</CardDescription>
-			</div>
-			<CardContent className="p-6 space-y-4">
-				<div className="flex items-start justify-between gap-4">
-					<p className="text-xs text-muted-foreground max-w-xl">
-						Passkeys use your device's biometrics or screen lock instead of a password. They are
-						phishing-resistant and cannot be reused across sites.
-					</p>
+			<SettingsSection
+				title="Passkeys"
+				description="Sign in with your device's biometrics or screen lock instead of a password. Passkeys are phishing-resistant, and you can add more than one."
+				contentClassName="space-y-4"
+				action={
 					<Tooltip>
 						<TooltipTrigger asChild>
 							<span className="inline-flex">
@@ -164,15 +153,17 @@ export function PasskeysSection() {
 							<p>Passkeys can only be added over HTTPS or from localhost.</p>
 						</TooltipContent>
 					</Tooltip>
-				</div>
-
-				<p className={cn("text-sm text-muted-foreground", { hidden: !isPending })}>Loading passkeys...</p>
-				<p className={cn("text-sm text-muted-foreground", { hidden: passkeys && passkeys.length > 0 })}>
-					No passkeys yet. Add one to enable passwordless sign-in.
-				</p>
+				}
+			>
+				{isPending && <p className="text-sm text-muted-foreground">Loading passkeys...</p>}
+				{passkeys?.length === 0 && (
+					<p className="text-sm text-muted-foreground">
+						No passkeys yet. Add one to enable passwordless sign-in.
+					</p>
+				)}
 				<ul
 					className={cn("divide-y divide-border/50 rounded-md border border-border/50", {
-						hidden: passkeys?.length === 0,
+						hidden: !passkeys?.length,
 					})}
 				>
 					{passkeys?.map((p) => (
@@ -212,7 +203,7 @@ export function PasskeysSection() {
 						</li>
 					))}
 				</ul>
-			</CardContent>
+			</SettingsSection>
 
 			<Dialog
 				open={addDialogOpen}

@@ -63,7 +63,7 @@ type SsoSignInResponse = {
 type OidcUiState = "app" | "authorize" | "loading" | "login";
 
 async function registerOidcProvider(page: Page, providerId: string) {
-	await gotoAndWaitForAppReady(page, "/settings/sso/new");
+	await gotoAndWaitForAppReady(page, "/settings/organization/sso/new");
 
 	await page.getByRole("textbox", { name: "Provider ID" }).fill(providerId);
 	await page.getByRole("textbox", { name: "Organization Domain" }).fill("example.com");

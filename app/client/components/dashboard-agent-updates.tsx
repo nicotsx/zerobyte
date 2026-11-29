@@ -35,7 +35,7 @@ export function DashboardAgentUpdates() {
 
 	return (
 		<Badge asChild variant={required > 0 ? "destructive" : "secondary"} className="mr-1">
-			<Link to="/settings" search={{ scope: "organization" }} hash="machines">
+			<Link to="/settings/organization/machines">
 				{count} agent {count === 1 ? "update" : "updates"}
 				<span className="sr-only">
 					, {required} required and {available} optional. Open Machines settings.

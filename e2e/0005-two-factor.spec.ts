@@ -14,7 +14,7 @@ test.use({ storageState: { cookies: [], origins: [] } });
 test.beforeAll(prepareAuthTests);
 
 test("enrolls through the UI and signs in with a real TOTP", async ({ page, authUser }) => {
-	await gotoAndWaitForAppReady(page, "/settings");
+	await gotoAndWaitForAppReady(page, "/settings/security");
 	await page.getByRole("button", { name: "Enable 2FA", exact: true }).click();
 	await page.getByRole("textbox", { name: "Your password", exact: true }).fill("incorrect-password");
 	await page.getByRole("button", { name: "Continue", exact: true }).click();
@@ -27,7 +27,7 @@ test("enrolls through the UI and signs in with a real TOTP", async ({ page, auth
 	await page.getByRole("button", { name: "Continue", exact: true }).click();
 	await expect(page.getByRole("heading", { name: "Verify setup", exact: true })).toBeVisible();
 	await fillOtp(page, await generateTotp(secret));
-	await expect(page.getByText(/Status:\s*Enabled/)).toBeVisible();
+	await expect(page.getByText("Enabled", { exact: true })).toBeVisible();
 
 	await openTwoFactorChallenge(page, authUser);
 	await fillOtp(page, await generateTotp(secret));
@@ -104,7 +104,7 @@ test("disabling 2FA requires the correct password and restores password-only log
 	baseURL,
 }) => {
 	await enableTwoFactor(page, authUser.password, baseURL!);
-	await gotoAndWaitForAppReady(page, "/settings");
+	await gotoAndWaitForAppReady(page, "/settings/security");
 	await page.getByRole("button", { name: "Disable 2FA", exact: true }).click();
 	const dialog = page.getByRole("dialog", { name: "Disable Two-Factor Authentication", exact: true });
 	await dialog.getByRole("textbox", { name: "Your password" }).fill("incorrect-password");
@@ -113,7 +113,7 @@ test("disabling 2FA requires the correct password and restores password-only log
 
 	await dialog.getByRole("textbox", { name: "Your password" }).fill(authUser.password);
 	await dialog.getByRole("button", { name: "Disable 2FA", exact: true }).click();
-	await expect(page.getByText(/Status:\s*Disabled/)).toBeVisible();
+	await expect(page.getByText("Disabled", { exact: true })).toBeVisible();
 	await page.context().clearCookies();
 	await signInWithPassword(page, authUser);
 	await expectSignedIn(page, authUser.username);
@@ -121,7 +121,7 @@ test("disabling 2FA requires the correct password and restores password-only log
 
 test("regenerating recovery codes invalidates the old set", async ({ page, authUser, baseURL }) => {
 	const { backupCodes } = await enableTwoFactor(page, authUser.password, baseURL!);
-	await gotoAndWaitForAppReady(page, "/settings");
+	await gotoAndWaitForAppReady(page, "/settings/security");
 	await page.getByRole("button", { name: "Backup Codes", exact: true }).click();
 	const dialog = page.getByRole("dialog", { name: "Backup Codes", exact: true });
 	await dialog.getByRole("textbox", { name: "Your password" }).fill(authUser.password);

@@ -49,7 +49,7 @@ The agent image is published at `ghcr.io/nicotsx/zerobyte-agent` for Linux AMD64
 
 The image contains the standalone agent, Restic, CA certificates, and an SSH client for SFTP repositories. It runs in the foreground without systemd. Mount the directories you want to back up from the host; network filesystems should be mounted on the host first.
 
-In **Settings → Machines**, connect a machine and choose the **Docker** tab. Copy its prefilled configuration into `compose.yaml` on the machine you want to back up. It includes the controller address and a single-use connection code:
+In **Settings → Organization → Machines**, connect a machine and choose the **Docker** tab. Copy its prefilled configuration into `compose.yaml` on the machine you want to back up. It includes the controller address and a single-use connection code:
 
 ```yaml
 services:
@@ -108,7 +108,7 @@ The option applies to initial enrollment, reconnection, and agents using `ZEROBY
 
 For a Linux service, set the variable when running the installer (after `sudo env`) to allow HTTP enrollment. The saved controller address is reused on service restarts. The existing `--allow-insecure` CLI option also allows HTTP enrollment.
 
-HTTP sends machine credentials and controller traffic, including repository credentials, without TLS encryption. **Settings → Machines** shows an **Insecure HTTP** warning on connected machines using HTTP. Offline machines retain a warning about their last connection. Use HTTPS to protect the connection.
+HTTP sends machine credentials and controller traffic, including repository credentials, without TLS encryption. **Settings → Organization → Machines** shows an **Insecure HTTP** warning on connected machines using HTTP. Offline machines retain a warning about their last connection. Use HTTPS to protect the connection.
 
 ## Choose folders to back up
 
@@ -153,7 +153,7 @@ If the connection drops, the agent retries automatically. The delay increases be
 
 ## Update the agent
 
-Open **Settings → Machines** to see which agents have updates. **Update required** means the agent is too old for this server and backups from that machine are blocked. **Update available** means the agent is compatible and you can upgrade when convenient.
+Open **Settings → Organization → Machines** to see which agents have updates. **Update required** means the agent is too old for this server and backups from that machine are blocked. **Update available** means the agent is compatible and you can upgrade when convenient.
 
 Choose **Update agent** on a supported Linux systemd installation connected over HTTPS. Zerobyte verifies signed GitHub release attestations before offering remote updates. The server and agent need outbound HTTPS access to the release downloads and to `tuf-repo-cdn.sigstore.dev` for Sigstore trust metadata. The request stays queued until the agent checks in, even when Machines shows it as offline or its protocol is too old for backups. The agent lets running jobs finish before replacing its executable and restarting the service. Machines shows the update's progress and the new agent version once the updated agent reconnects. If the update fails, you can retry from Machines when the release is still offered.
 

@@ -3,7 +3,7 @@ title: SSO
 description: Register OIDC providers, control access with invitations, and understand account-linking behavior
 ---
 
-Zerobyte's current SSO implementation is organization-scoped and OIDC-based. You register providers under **Settings > Organization > Single Sign-On**, or directly at `/settings/sso/new`.
+Zerobyte's current SSO implementation is organization-scoped and OIDC-based. You register providers under **Settings > Organization > Single sign-on**, or directly at `/settings/sso/new`.
 
 <Callout type="warn">
 	Zerobyte SSO requires an invitation for new users. Existing users link SSO from their signed-in account.
@@ -47,22 +47,22 @@ https://backup.example.com/api/auth/sso/callback/acme-oidc
 1. In your identity provider, create a confidential or web OIDC client for Zerobyte.
 2. Register the callback URL above as an allowed redirect URI.
 3. Make sure the provider returns `email` and an email-verification claim.
-4. In Zerobyte, open **Settings > Organization > Single Sign-On** and click **Register new**.
+4. In Zerobyte, open **Settings > Organization > Single sign-on** and click **Register provider**.
 5. Fill in the provider details and save.
-6. Ask existing members with a password or another sign-in method to link SSO from **Settings → Personal → Single Sign-On**.
+6. Ask existing members with a password or another sign-in method to link SSO from **Settings → Account → Security**.
 7. Invite users before asking them to sign in, unless their existing local account already belongs to the organization.
 
 ## How access is decided
 
 The important rule is that Zerobyte checks **organization membership** and **pending invitations** in addition to whatever your identity provider says.
 
-| Situation                                                                                              | Result                                             | Why                                                                                                                |
-| ------------------------------------------------------------------------------------------------------ | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| Brand-new user, no membership, no invitation                                                           | Blocked                                            | There is no valid organization membership or pending invitation.                                                   |
-| Brand-new user with a pending invitation                                                               | Allowed                                            | Zerobyte creates the membership on first successful SSO login and marks the invitation as `accepted`.              |
-| Existing local account belongs to the organization and has a sign-in method                            | Link from personal settings first                  | The user verifies both accounts before future SSO sign-ins.                                                        |
-| Existing local account with a pending invitation to join the organization                              | Verify the invitation from personal settings first | The signed-in user verifies the invited email at the provider. Zerobyte then accepts the invitation and links SSO. |
-| User was invited before, signed in once, was later removed from the organization, then tries SSO again | Blocked                                            | The old invitation remains `accepted`; it is not reopened automatically after removal.                             |
+| Situation                                                                                              | Result                                         | Why                                                                                                                |
+| ------------------------------------------------------------------------------------------------------ | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| Brand-new user, no membership, no invitation                                                           | Blocked                                        | There is no valid organization membership or pending invitation.                                                   |
+| Brand-new user with a pending invitation                                                               | Allowed                                        | Zerobyte creates the membership on first successful SSO login and marks the invitation as `accepted`.              |
+| Existing local account belongs to the organization and has a sign-in method                            | Link from **Account → Security** first         | The user verifies both accounts before future SSO sign-ins.                                                        |
+| Existing local account with a pending invitation to join the organization                              | Verify it from **Account → Invitations** first | The signed-in user verifies the invited email at the provider. Zerobyte then accepts the invitation and links SSO. |
+| User was invited before, signed in once, was later removed from the organization, then tries SSO again | Blocked                                        | The old invitation remains `accepted`; it is not reopened automatically after removal.                             |
 
 Existing members who already have a sign-in method must link the provider from their signed-in Zerobyte account. A matching email and membership alone do not authorize linking.
 
@@ -85,7 +85,7 @@ The invitation UI lets you assign `member`, `admin`, or `owner` at invite time. 
 ## Link SSO to your existing account
 
 1. Sign in to Zerobyte with your current sign-in method and switch to the organization that owns the provider.
-2. In **Settings → Personal → Single Sign-On**, choose **Link SSO** for the provider you want to trust with your account.
+2. In **Settings → Account → Security**, choose **Link SSO** for the provider you want to trust with your account.
 3. Sign in at the provider. The provider account can use a different email address.
 4. Review the provider account shown in Zerobyte and choose **Confirm link**. Zerobyte displays **Linked**.
 

@@ -116,7 +116,7 @@ export const ssoController = new Hono()
 							providerType: "oidc",
 							loginHint: email,
 							callbackURL: SSO_ACCOUNT_LINK_RETURN_PATH,
-							errorCallbackURL: `${SSO_ACCOUNT_LINK_RETURN_PATH}&ssoLinkId=${linkId}`,
+							errorCallbackURL: `${SSO_ACCOUNT_LINK_RETURN_PATH}?ssoLinkId=${linkId}`,
 						},
 					}),
 			);

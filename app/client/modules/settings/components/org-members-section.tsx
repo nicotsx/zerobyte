@@ -7,7 +7,6 @@ import {
 	removeOrgMemberMutation,
 	updateMemberRoleMutation,
 } from "~/client/api-client/@tanstack/react-query.gen";
-import type { GetOrgMembersResponse } from "~/client/api-client/types.gen";
 import {
 	AlertDialog,
 	AlertDialogAction,
@@ -25,18 +24,15 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "~
 import { useOrganizationContext } from "~/client/hooks/use-org-context";
 import { cn } from "~/client/lib/utils";
 import { parseError } from "~/client/lib/errors";
+import { SettingsSection } from "./settings-layout";
 
-type Props = {
-	initialMembers?: GetOrgMembersResponse;
-};
-
-export function OrgMembersSection({ initialMembers }: Props) {
+export function OrgMembersSection() {
 	const { activeMember } = useOrganizationContext();
 	const [memberToRemove, setMemberToRemove] = useState<{ id: string; name: string } | null>(null);
 
 	const {
 		data: { members },
-	} = useSuspenseQuery({ ...getOrgMembersOptions(), initialData: initialMembers });
+	} = useSuspenseQuery(getOrgMembersOptions());
 
 	const updateRole = useMutation({
 		...updateMemberRoleMutation(),
@@ -60,7 +56,7 @@ export function OrgMembersSection({ initialMembers }: Props) {
 	});
 
 	return (
-		<div className="space-y-4">
+		<SettingsSection title="Members" description="People with access to this organization and their roles.">
 			<div className="rounded-md border">
 				<Table>
 					<TableHeader>
@@ -178,6 +174,6 @@ export function OrgMembersSection({ initialMembers }: Props) {
 					</TableBody>
 				</Table>
 			</div>
-		</div>
+		</SettingsSection>
 	);
 }

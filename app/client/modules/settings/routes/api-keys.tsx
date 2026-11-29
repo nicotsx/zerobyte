@@ -20,7 +20,6 @@ import {
 	AlertDialogTitle,
 } from "~/client/components/ui/alert-dialog";
 import { Button } from "~/client/components/ui/button";
-import { CardContent, CardDescription, CardTitle } from "~/client/components/ui/card";
 import {
 	Dialog,
 	DialogContent,
@@ -36,6 +35,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "~
 import { useTimeFormat } from "~/client/lib/datetime";
 import { cn } from "~/client/lib/utils";
 import { parseError } from "~/client/lib/errors";
+import { SettingsPage, SettingsSection } from "../components/settings-layout";
 
 type Props = {
 	passwordAuthSupported: boolean;
@@ -53,7 +53,7 @@ const EXPIRATION_OPTIONS = [
 
 type ExpirationValue = (typeof EXPIRATION_OPTIONS)[number]["value"];
 
-export function ApiKeysSection({ passwordAuthSupported, hasPassword }: Props) {
+export function ApiKeysSettingsPage({ passwordAuthSupported, hasPassword }: Props) {
 	const { formatDateTime } = useTimeFormat();
 	const [createDialogOpen, setCreateDialogOpen] = useState(false);
 	const [newKeyName, setNewKeyName] = useState("");
@@ -118,27 +118,26 @@ export function ApiKeysSection({ passwordAuthSupported, hasPassword }: Props) {
 	};
 
 	return (
-		<>
-			<div className="border-t border-border/50 bg-card-header p-6">
-				<CardTitle className="flex items-center gap-2">
-					<KeyRound className="size-5" />
-					API Keys
-				</CardTitle>
-				<CardDescription className="mt-1.5">
-					Create keys for API access to the active organization.
-				</CardDescription>
-			</div>
-			<CardContent className="p-6 space-y-4">
-				<div className="flex items-start justify-between gap-4">
-					<div className="space-y-1">
-						<p className="text-sm font-medium">{apiKeys.length} active keys for this organization</p>
-						<p className="text-xs text-muted-foreground">Limit {limit} active keys per user.</p>
-					</div>
-					<Button type="button" disabled={!canCreateApiKey} onClick={() => setCreateDialogOpen(true)}>
+		<SettingsPage>
+			<SettingsSection
+				title="API keys"
+				description="Keys give scripts and integrations API access to the active organization."
+				action={
+					<Button
+						type="button"
+						variant="primary"
+						disabled={!canCreateApiKey}
+						onClick={() => setCreateDialogOpen(true)}
+					>
 						<Plus className="h-4 w-4 mr-2" />
 						Create key
 					</Button>
-				</div>
+				}
+				contentClassName="space-y-4"
+			>
+				<p className="text-sm text-muted-foreground">
+					{apiKeys.length} of {limit} active keys used in this organization.
+				</p>
 
 				<Alert variant="warning" className={cn({ hidden: !passwordAuthSupported || hasPassword })}>
 					<KeyRound className="size-5" />
@@ -193,7 +192,7 @@ export function ApiKeysSection({ passwordAuthSupported, hasPassword }: Props) {
 						</TableBody>
 					</Table>
 				</div>
-			</CardContent>
+			</SettingsSection>
 
 			<Dialog
 				open={createDialogOpen}
@@ -311,6 +310,6 @@ export function ApiKeysSection({ passwordAuthSupported, hasPassword }: Props) {
 					</AlertDialogFooter>
 				</AlertDialogContent>
 			</AlertDialog>
-		</>
+		</SettingsPage>
 	);
 }

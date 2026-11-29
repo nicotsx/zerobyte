@@ -77,7 +77,7 @@ export function CreateSsoProviderPage() {
 		},
 		onSuccess: () => {
 			toast.success("SSO provider registered successfully");
-			void navigate({ to: "/settings", search: { scope: "organization" } });
+			void navigate({ to: "/settings/organization/sso" });
 		},
 		onError: (error) => {
 			toast.error("Failed to register provider", { description: error.message });
@@ -85,7 +85,7 @@ export function CreateSsoProviderPage() {
 	});
 
 	return (
-		<div className="container mx-auto space-y-6">
+		<div className="mx-auto w-full max-w-5xl space-y-6">
 			<Card>
 				<CardHeader>
 					<div className="flex items-center gap-3">
@@ -245,7 +245,7 @@ export function CreateSsoProviderPage() {
 						<Button
 							type="button"
 							variant="secondary"
-							onClick={() => void navigate({ to: "/settings", search: { scope: "organization" } })}
+							onClick={() => void navigate({ to: "/settings/organization/sso" })}
 						>
 							Cancel
 						</Button>

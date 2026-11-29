@@ -181,9 +181,7 @@ test("waits for the newly enrolled credential to be ready before showing success
 	expect(screen.getByRole("link", { name: "Create a Source" }).getAttribute("href")).toBe("/volumes/create");
 	expect(screen.queryByRole("textbox", { name: "Connection command" })).toBeNull();
 	expect(JSON.stringify(getCachedMutationData(queryClient))).not.toContain("one-time-token");
-	expect(screen.getByRole("link", { name: "Done" }).getAttribute("href")).toBe(
-		"/settings?scope=organization#machines",
-	);
+	expect(screen.getByRole("link", { name: "Done" }).getAttribute("href")).toBe("/settings/organization/machines");
 });
 
 test("stops showing a connected machine once a successful refresh no longer lists it", async () => {

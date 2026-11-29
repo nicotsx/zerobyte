@@ -27,6 +27,11 @@ import { Route as dashboardNotificationsCreateRouteImport } from './routes/(dash
 import { Route as dashboardRepositoriesIndexRouteImport } from './routes/(dashboard)/repositories/index'
 import { Route as dashboardRepositoriesCreateRouteImport } from './routes/(dashboard)/repositories/create'
 import { Route as dashboardSettingsIndexRouteImport } from './routes/(dashboard)/settings/index'
+import { Route as dashboardSettingsApiKeysRouteImport } from './routes/(dashboard)/settings/api-keys'
+import { Route as dashboardSettingsInvitationsRouteImport } from './routes/(dashboard)/settings/invitations'
+import { Route as dashboardSettingsPreferencesRouteImport } from './routes/(dashboard)/settings/preferences'
+import { Route as dashboardSettingsProfileRouteImport } from './routes/(dashboard)/settings/profile'
+import { Route as dashboardSettingsSecurityRouteImport } from './routes/(dashboard)/settings/security'
 import { Route as dashboardVolumesIndexRouteImport } from './routes/(dashboard)/volumes/index'
 import { Route as dashboardVolumesCreateRouteImport } from './routes/(dashboard)/volumes/create'
 import { Route as dashboardBackupsBackupIdIndexRouteImport } from './routes/(dashboard)/backups/$backupId/index'
@@ -35,13 +40,22 @@ import { Route as dashboardNotificationsNotificationIdIndexRouteImport } from '.
 import { Route as dashboardNotificationsNotificationIdEditRouteImport } from './routes/(dashboard)/notifications/$notificationId/edit'
 import { Route as dashboardRepositoriesRepositoryIdIndexRouteImport } from './routes/(dashboard)/repositories/$repositoryId/index'
 import { Route as dashboardRepositoriesRepositoryIdEditRouteImport } from './routes/(dashboard)/repositories/$repositoryId/edit'
+import { Route as dashboardSettingsInstanceAuthenticationRouteImport } from './routes/(dashboard)/settings/instance/authentication'
+import { Route as dashboardSettingsInstanceUsersRouteImport } from './routes/(dashboard)/settings/instance/users'
 import { Route as dashboardSettingsMachinesConnectRouteImport } from './routes/(dashboard)/settings/machines/connect'
+import { Route as dashboardSettingsOrganizationGeneralRouteImport } from './routes/(dashboard)/settings/organization/general'
+import { Route as dashboardSettingsOrganizationMembersRouteImport } from './routes/(dashboard)/settings/organization/members'
+import { Route as dashboardSettingsOrganizationRecoveryRouteImport } from './routes/(dashboard)/settings/organization/recovery'
 import { Route as dashboardSettingsSsoNewRouteImport } from './routes/(dashboard)/settings/sso/new'
 import { Route as dashboardVolumesVolumeIdIndexRouteImport } from './routes/(dashboard)/volumes/$volumeId/index'
 import { Route as dashboardVolumesVolumeIdEditRouteImport } from './routes/(dashboard)/volumes/$volumeId/edit'
 import { Route as dashboardBackupsBackupIdSnapshotIdRestoreRouteImport } from './routes/(dashboard)/backups/$backupId/$snapshotId.restore'
 import { Route as dashboardRepositoriesRepositoryIdSnapshotIdIndexRouteImport } from './routes/(dashboard)/repositories/$repositoryId/$snapshotId/index'
 import { Route as dashboardRepositoriesRepositoryIdSnapshotIdRestoreRouteImport } from './routes/(dashboard)/repositories/$repositoryId/$snapshotId/restore'
+import { Route as dashboardSettingsOrganizationMachinesIndexRouteImport } from './routes/(dashboard)/settings/organization/machines/index'
+import { Route as dashboardSettingsOrganizationMachinesConnectRouteImport } from './routes/(dashboard)/settings/organization/machines/connect'
+import { Route as dashboardSettingsOrganizationSsoIndexRouteImport } from './routes/(dashboard)/settings/organization/sso/index'
+import { Route as dashboardSettingsOrganizationSsoNewRouteImport } from './routes/(dashboard)/settings/organization/sso/new'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -135,6 +149,36 @@ const dashboardSettingsIndexRoute = dashboardSettingsIndexRouteImport.update({
   path: '/settings/',
   getParentRoute: () => dashboardRouteRoute,
 } as any)
+const dashboardSettingsApiKeysRoute =
+  dashboardSettingsApiKeysRouteImport.update({
+    id: '/settings/api-keys',
+    path: '/settings/api-keys',
+    getParentRoute: () => dashboardRouteRoute,
+  } as any)
+const dashboardSettingsInvitationsRoute =
+  dashboardSettingsInvitationsRouteImport.update({
+    id: '/settings/invitations',
+    path: '/settings/invitations',
+    getParentRoute: () => dashboardRouteRoute,
+  } as any)
+const dashboardSettingsPreferencesRoute =
+  dashboardSettingsPreferencesRouteImport.update({
+    id: '/settings/preferences',
+    path: '/settings/preferences',
+    getParentRoute: () => dashboardRouteRoute,
+  } as any)
+const dashboardSettingsProfileRoute =
+  dashboardSettingsProfileRouteImport.update({
+    id: '/settings/profile',
+    path: '/settings/profile',
+    getParentRoute: () => dashboardRouteRoute,
+  } as any)
+const dashboardSettingsSecurityRoute =
+  dashboardSettingsSecurityRouteImport.update({
+    id: '/settings/security',
+    path: '/settings/security',
+    getParentRoute: () => dashboardRouteRoute,
+  } as any)
 const dashboardVolumesIndexRoute = dashboardVolumesIndexRouteImport.update({
   id: '/volumes/',
   path: '/volumes/',
@@ -181,10 +225,40 @@ const dashboardRepositoriesRepositoryIdEditRoute =
     path: '/repositories/$repositoryId/edit',
     getParentRoute: () => dashboardRouteRoute,
   } as any)
+const dashboardSettingsInstanceAuthenticationRoute =
+  dashboardSettingsInstanceAuthenticationRouteImport.update({
+    id: '/settings/instance/authentication',
+    path: '/settings/instance/authentication',
+    getParentRoute: () => dashboardRouteRoute,
+  } as any)
+const dashboardSettingsInstanceUsersRoute =
+  dashboardSettingsInstanceUsersRouteImport.update({
+    id: '/settings/instance/users',
+    path: '/settings/instance/users',
+    getParentRoute: () => dashboardRouteRoute,
+  } as any)
 const dashboardSettingsMachinesConnectRoute =
   dashboardSettingsMachinesConnectRouteImport.update({
     id: '/settings/machines/connect',
     path: '/settings/machines/connect',
+    getParentRoute: () => dashboardRouteRoute,
+  } as any)
+const dashboardSettingsOrganizationGeneralRoute =
+  dashboardSettingsOrganizationGeneralRouteImport.update({
+    id: '/settings/organization/general',
+    path: '/settings/organization/general',
+    getParentRoute: () => dashboardRouteRoute,
+  } as any)
+const dashboardSettingsOrganizationMembersRoute =
+  dashboardSettingsOrganizationMembersRouteImport.update({
+    id: '/settings/organization/members',
+    path: '/settings/organization/members',
+    getParentRoute: () => dashboardRouteRoute,
+  } as any)
+const dashboardSettingsOrganizationRecoveryRoute =
+  dashboardSettingsOrganizationRecoveryRouteImport.update({
+    id: '/settings/organization/recovery',
+    path: '/settings/organization/recovery',
     getParentRoute: () => dashboardRouteRoute,
   } as any)
 const dashboardSettingsSsoNewRoute = dashboardSettingsSsoNewRouteImport.update({
@@ -222,6 +296,30 @@ const dashboardRepositoriesRepositoryIdSnapshotIdRestoreRoute =
     path: '/repositories/$repositoryId/$snapshotId/restore',
     getParentRoute: () => dashboardRouteRoute,
   } as any)
+const dashboardSettingsOrganizationMachinesIndexRoute =
+  dashboardSettingsOrganizationMachinesIndexRouteImport.update({
+    id: '/settings/organization/machines/',
+    path: '/settings/organization/machines/',
+    getParentRoute: () => dashboardRouteRoute,
+  } as any)
+const dashboardSettingsOrganizationMachinesConnectRoute =
+  dashboardSettingsOrganizationMachinesConnectRouteImport.update({
+    id: '/settings/organization/machines/connect',
+    path: '/settings/organization/machines/connect',
+    getParentRoute: () => dashboardRouteRoute,
+  } as any)
+const dashboardSettingsOrganizationSsoIndexRoute =
+  dashboardSettingsOrganizationSsoIndexRouteImport.update({
+    id: '/settings/organization/sso/',
+    path: '/settings/organization/sso/',
+    getParentRoute: () => dashboardRouteRoute,
+  } as any)
+const dashboardSettingsOrganizationSsoNewRoute =
+  dashboardSettingsOrganizationSsoNewRouteImport.update({
+    id: '/settings/organization/sso/new',
+    path: '/settings/organization/sso/new',
+    getParentRoute: () => dashboardRouteRoute,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -234,6 +332,11 @@ export interface FileRoutesByFullPath {
   '/backups/create': typeof dashboardBackupsCreateRoute
   '/notifications/create': typeof dashboardNotificationsCreateRoute
   '/repositories/create': typeof dashboardRepositoriesCreateRoute
+  '/settings/api-keys': typeof dashboardSettingsApiKeysRoute
+  '/settings/invitations': typeof dashboardSettingsInvitationsRoute
+  '/settings/preferences': typeof dashboardSettingsPreferencesRoute
+  '/settings/profile': typeof dashboardSettingsProfileRoute
+  '/settings/security': typeof dashboardSettingsSecurityRoute
   '/volumes/create': typeof dashboardVolumesCreateRoute
   '/activity/': typeof dashboardActivityIndexRoute
   '/admin/': typeof dashboardAdminIndexRoute
@@ -245,7 +348,12 @@ export interface FileRoutesByFullPath {
   '/backups/$backupId/edit': typeof dashboardBackupsBackupIdEditRoute
   '/notifications/$notificationId/edit': typeof dashboardNotificationsNotificationIdEditRoute
   '/repositories/$repositoryId/edit': typeof dashboardRepositoriesRepositoryIdEditRoute
+  '/settings/instance/authentication': typeof dashboardSettingsInstanceAuthenticationRoute
+  '/settings/instance/users': typeof dashboardSettingsInstanceUsersRoute
   '/settings/machines/connect': typeof dashboardSettingsMachinesConnectRoute
+  '/settings/organization/general': typeof dashboardSettingsOrganizationGeneralRoute
+  '/settings/organization/members': typeof dashboardSettingsOrganizationMembersRoute
+  '/settings/organization/recovery': typeof dashboardSettingsOrganizationRecoveryRoute
   '/settings/sso/new': typeof dashboardSettingsSsoNewRoute
   '/volumes/$volumeId/edit': typeof dashboardVolumesVolumeIdEditRoute
   '/backups/$backupId/': typeof dashboardBackupsBackupIdIndexRoute
@@ -254,7 +362,11 @@ export interface FileRoutesByFullPath {
   '/volumes/$volumeId/': typeof dashboardVolumesVolumeIdIndexRoute
   '/backups/$backupId/$snapshotId/restore': typeof dashboardBackupsBackupIdSnapshotIdRestoreRoute
   '/repositories/$repositoryId/$snapshotId/restore': typeof dashboardRepositoriesRepositoryIdSnapshotIdRestoreRoute
+  '/settings/organization/machines/connect': typeof dashboardSettingsOrganizationMachinesConnectRoute
+  '/settings/organization/sso/new': typeof dashboardSettingsOrganizationSsoNewRoute
   '/repositories/$repositoryId/$snapshotId/': typeof dashboardRepositoriesRepositoryIdSnapshotIdIndexRoute
+  '/settings/organization/machines/': typeof dashboardSettingsOrganizationMachinesIndexRoute
+  '/settings/organization/sso/': typeof dashboardSettingsOrganizationSsoIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -267,6 +379,11 @@ export interface FileRoutesByTo {
   '/backups/create': typeof dashboardBackupsCreateRoute
   '/notifications/create': typeof dashboardNotificationsCreateRoute
   '/repositories/create': typeof dashboardRepositoriesCreateRoute
+  '/settings/api-keys': typeof dashboardSettingsApiKeysRoute
+  '/settings/invitations': typeof dashboardSettingsInvitationsRoute
+  '/settings/preferences': typeof dashboardSettingsPreferencesRoute
+  '/settings/profile': typeof dashboardSettingsProfileRoute
+  '/settings/security': typeof dashboardSettingsSecurityRoute
   '/volumes/create': typeof dashboardVolumesCreateRoute
   '/activity': typeof dashboardActivityIndexRoute
   '/admin': typeof dashboardAdminIndexRoute
@@ -278,7 +395,12 @@ export interface FileRoutesByTo {
   '/backups/$backupId/edit': typeof dashboardBackupsBackupIdEditRoute
   '/notifications/$notificationId/edit': typeof dashboardNotificationsNotificationIdEditRoute
   '/repositories/$repositoryId/edit': typeof dashboardRepositoriesRepositoryIdEditRoute
+  '/settings/instance/authentication': typeof dashboardSettingsInstanceAuthenticationRoute
+  '/settings/instance/users': typeof dashboardSettingsInstanceUsersRoute
   '/settings/machines/connect': typeof dashboardSettingsMachinesConnectRoute
+  '/settings/organization/general': typeof dashboardSettingsOrganizationGeneralRoute
+  '/settings/organization/members': typeof dashboardSettingsOrganizationMembersRoute
+  '/settings/organization/recovery': typeof dashboardSettingsOrganizationRecoveryRoute
   '/settings/sso/new': typeof dashboardSettingsSsoNewRoute
   '/volumes/$volumeId/edit': typeof dashboardVolumesVolumeIdEditRoute
   '/backups/$backupId': typeof dashboardBackupsBackupIdIndexRoute
@@ -287,7 +409,11 @@ export interface FileRoutesByTo {
   '/volumes/$volumeId': typeof dashboardVolumesVolumeIdIndexRoute
   '/backups/$backupId/$snapshotId/restore': typeof dashboardBackupsBackupIdSnapshotIdRestoreRoute
   '/repositories/$repositoryId/$snapshotId/restore': typeof dashboardRepositoriesRepositoryIdSnapshotIdRestoreRoute
+  '/settings/organization/machines/connect': typeof dashboardSettingsOrganizationMachinesConnectRoute
+  '/settings/organization/sso/new': typeof dashboardSettingsOrganizationSsoNewRoute
   '/repositories/$repositoryId/$snapshotId': typeof dashboardRepositoriesRepositoryIdSnapshotIdIndexRoute
+  '/settings/organization/machines': typeof dashboardSettingsOrganizationMachinesIndexRoute
+  '/settings/organization/sso': typeof dashboardSettingsOrganizationSsoIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -303,6 +429,11 @@ export interface FileRoutesById {
   '/(dashboard)/backups/create': typeof dashboardBackupsCreateRoute
   '/(dashboard)/notifications/create': typeof dashboardNotificationsCreateRoute
   '/(dashboard)/repositories/create': typeof dashboardRepositoriesCreateRoute
+  '/(dashboard)/settings/api-keys': typeof dashboardSettingsApiKeysRoute
+  '/(dashboard)/settings/invitations': typeof dashboardSettingsInvitationsRoute
+  '/(dashboard)/settings/preferences': typeof dashboardSettingsPreferencesRoute
+  '/(dashboard)/settings/profile': typeof dashboardSettingsProfileRoute
+  '/(dashboard)/settings/security': typeof dashboardSettingsSecurityRoute
   '/(dashboard)/volumes/create': typeof dashboardVolumesCreateRoute
   '/(dashboard)/activity/': typeof dashboardActivityIndexRoute
   '/(dashboard)/admin/': typeof dashboardAdminIndexRoute
@@ -314,7 +445,12 @@ export interface FileRoutesById {
   '/(dashboard)/backups/$backupId/edit': typeof dashboardBackupsBackupIdEditRoute
   '/(dashboard)/notifications/$notificationId/edit': typeof dashboardNotificationsNotificationIdEditRoute
   '/(dashboard)/repositories/$repositoryId/edit': typeof dashboardRepositoriesRepositoryIdEditRoute
+  '/(dashboard)/settings/instance/authentication': typeof dashboardSettingsInstanceAuthenticationRoute
+  '/(dashboard)/settings/instance/users': typeof dashboardSettingsInstanceUsersRoute
   '/(dashboard)/settings/machines/connect': typeof dashboardSettingsMachinesConnectRoute
+  '/(dashboard)/settings/organization/general': typeof dashboardSettingsOrganizationGeneralRoute
+  '/(dashboard)/settings/organization/members': typeof dashboardSettingsOrganizationMembersRoute
+  '/(dashboard)/settings/organization/recovery': typeof dashboardSettingsOrganizationRecoveryRoute
   '/(dashboard)/settings/sso/new': typeof dashboardSettingsSsoNewRoute
   '/(dashboard)/volumes/$volumeId/edit': typeof dashboardVolumesVolumeIdEditRoute
   '/(dashboard)/backups/$backupId/': typeof dashboardBackupsBackupIdIndexRoute
@@ -323,7 +459,11 @@ export interface FileRoutesById {
   '/(dashboard)/volumes/$volumeId/': typeof dashboardVolumesVolumeIdIndexRoute
   '/(dashboard)/backups/$backupId/$snapshotId/restore': typeof dashboardBackupsBackupIdSnapshotIdRestoreRoute
   '/(dashboard)/repositories/$repositoryId/$snapshotId/restore': typeof dashboardRepositoriesRepositoryIdSnapshotIdRestoreRoute
+  '/(dashboard)/settings/organization/machines/connect': typeof dashboardSettingsOrganizationMachinesConnectRoute
+  '/(dashboard)/settings/organization/sso/new': typeof dashboardSettingsOrganizationSsoNewRoute
   '/(dashboard)/repositories/$repositoryId/$snapshotId/': typeof dashboardRepositoriesRepositoryIdSnapshotIdIndexRoute
+  '/(dashboard)/settings/organization/machines/': typeof dashboardSettingsOrganizationMachinesIndexRoute
+  '/(dashboard)/settings/organization/sso/': typeof dashboardSettingsOrganizationSsoIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -338,6 +478,11 @@ export interface FileRouteTypes {
     | '/backups/create'
     | '/notifications/create'
     | '/repositories/create'
+    | '/settings/api-keys'
+    | '/settings/invitations'
+    | '/settings/preferences'
+    | '/settings/profile'
+    | '/settings/security'
     | '/volumes/create'
     | '/activity/'
     | '/admin/'
@@ -349,7 +494,12 @@ export interface FileRouteTypes {
     | '/backups/$backupId/edit'
     | '/notifications/$notificationId/edit'
     | '/repositories/$repositoryId/edit'
+    | '/settings/instance/authentication'
+    | '/settings/instance/users'
     | '/settings/machines/connect'
+    | '/settings/organization/general'
+    | '/settings/organization/members'
+    | '/settings/organization/recovery'
     | '/settings/sso/new'
     | '/volumes/$volumeId/edit'
     | '/backups/$backupId/'
@@ -358,7 +508,11 @@ export interface FileRouteTypes {
     | '/volumes/$volumeId/'
     | '/backups/$backupId/$snapshotId/restore'
     | '/repositories/$repositoryId/$snapshotId/restore'
+    | '/settings/organization/machines/connect'
+    | '/settings/organization/sso/new'
     | '/repositories/$repositoryId/$snapshotId/'
+    | '/settings/organization/machines/'
+    | '/settings/organization/sso/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -371,6 +525,11 @@ export interface FileRouteTypes {
     | '/backups/create'
     | '/notifications/create'
     | '/repositories/create'
+    | '/settings/api-keys'
+    | '/settings/invitations'
+    | '/settings/preferences'
+    | '/settings/profile'
+    | '/settings/security'
     | '/volumes/create'
     | '/activity'
     | '/admin'
@@ -382,7 +541,12 @@ export interface FileRouteTypes {
     | '/backups/$backupId/edit'
     | '/notifications/$notificationId/edit'
     | '/repositories/$repositoryId/edit'
+    | '/settings/instance/authentication'
+    | '/settings/instance/users'
     | '/settings/machines/connect'
+    | '/settings/organization/general'
+    | '/settings/organization/members'
+    | '/settings/organization/recovery'
     | '/settings/sso/new'
     | '/volumes/$volumeId/edit'
     | '/backups/$backupId'
@@ -391,7 +555,11 @@ export interface FileRouteTypes {
     | '/volumes/$volumeId'
     | '/backups/$backupId/$snapshotId/restore'
     | '/repositories/$repositoryId/$snapshotId/restore'
+    | '/settings/organization/machines/connect'
+    | '/settings/organization/sso/new'
     | '/repositories/$repositoryId/$snapshotId'
+    | '/settings/organization/machines'
+    | '/settings/organization/sso'
   id:
     | '__root__'
     | '/'
@@ -406,6 +574,11 @@ export interface FileRouteTypes {
     | '/(dashboard)/backups/create'
     | '/(dashboard)/notifications/create'
     | '/(dashboard)/repositories/create'
+    | '/(dashboard)/settings/api-keys'
+    | '/(dashboard)/settings/invitations'
+    | '/(dashboard)/settings/preferences'
+    | '/(dashboard)/settings/profile'
+    | '/(dashboard)/settings/security'
     | '/(dashboard)/volumes/create'
     | '/(dashboard)/activity/'
     | '/(dashboard)/admin/'
@@ -417,7 +590,12 @@ export interface FileRouteTypes {
     | '/(dashboard)/backups/$backupId/edit'
     | '/(dashboard)/notifications/$notificationId/edit'
     | '/(dashboard)/repositories/$repositoryId/edit'
+    | '/(dashboard)/settings/instance/authentication'
+    | '/(dashboard)/settings/instance/users'
     | '/(dashboard)/settings/machines/connect'
+    | '/(dashboard)/settings/organization/general'
+    | '/(dashboard)/settings/organization/members'
+    | '/(dashboard)/settings/organization/recovery'
     | '/(dashboard)/settings/sso/new'
     | '/(dashboard)/volumes/$volumeId/edit'
     | '/(dashboard)/backups/$backupId/'
@@ -426,7 +604,11 @@ export interface FileRouteTypes {
     | '/(dashboard)/volumes/$volumeId/'
     | '/(dashboard)/backups/$backupId/$snapshotId/restore'
     | '/(dashboard)/repositories/$repositoryId/$snapshotId/restore'
+    | '/(dashboard)/settings/organization/machines/connect'
+    | '/(dashboard)/settings/organization/sso/new'
     | '/(dashboard)/repositories/$repositoryId/$snapshotId/'
+    | '/(dashboard)/settings/organization/machines/'
+    | '/(dashboard)/settings/organization/sso/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -565,6 +747,41 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof dashboardSettingsIndexRouteImport
       parentRoute: typeof dashboardRouteRoute
     }
+    '/(dashboard)/settings/api-keys': {
+      id: '/(dashboard)/settings/api-keys'
+      path: '/settings/api-keys'
+      fullPath: '/settings/api-keys'
+      preLoaderRoute: typeof dashboardSettingsApiKeysRouteImport
+      parentRoute: typeof dashboardRouteRoute
+    }
+    '/(dashboard)/settings/invitations': {
+      id: '/(dashboard)/settings/invitations'
+      path: '/settings/invitations'
+      fullPath: '/settings/invitations'
+      preLoaderRoute: typeof dashboardSettingsInvitationsRouteImport
+      parentRoute: typeof dashboardRouteRoute
+    }
+    '/(dashboard)/settings/preferences': {
+      id: '/(dashboard)/settings/preferences'
+      path: '/settings/preferences'
+      fullPath: '/settings/preferences'
+      preLoaderRoute: typeof dashboardSettingsPreferencesRouteImport
+      parentRoute: typeof dashboardRouteRoute
+    }
+    '/(dashboard)/settings/profile': {
+      id: '/(dashboard)/settings/profile'
+      path: '/settings/profile'
+      fullPath: '/settings/profile'
+      preLoaderRoute: typeof dashboardSettingsProfileRouteImport
+      parentRoute: typeof dashboardRouteRoute
+    }
+    '/(dashboard)/settings/security': {
+      id: '/(dashboard)/settings/security'
+      path: '/settings/security'
+      fullPath: '/settings/security'
+      preLoaderRoute: typeof dashboardSettingsSecurityRouteImport
+      parentRoute: typeof dashboardRouteRoute
+    }
     '/(dashboard)/volumes/': {
       id: '/(dashboard)/volumes/'
       path: '/volumes'
@@ -621,11 +838,46 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof dashboardRepositoriesRepositoryIdEditRouteImport
       parentRoute: typeof dashboardRouteRoute
     }
+    '/(dashboard)/settings/instance/authentication': {
+      id: '/(dashboard)/settings/instance/authentication'
+      path: '/settings/instance/authentication'
+      fullPath: '/settings/instance/authentication'
+      preLoaderRoute: typeof dashboardSettingsInstanceAuthenticationRouteImport
+      parentRoute: typeof dashboardRouteRoute
+    }
+    '/(dashboard)/settings/instance/users': {
+      id: '/(dashboard)/settings/instance/users'
+      path: '/settings/instance/users'
+      fullPath: '/settings/instance/users'
+      preLoaderRoute: typeof dashboardSettingsInstanceUsersRouteImport
+      parentRoute: typeof dashboardRouteRoute
+    }
     '/(dashboard)/settings/machines/connect': {
       id: '/(dashboard)/settings/machines/connect'
       path: '/settings/machines/connect'
       fullPath: '/settings/machines/connect'
       preLoaderRoute: typeof dashboardSettingsMachinesConnectRouteImport
+      parentRoute: typeof dashboardRouteRoute
+    }
+    '/(dashboard)/settings/organization/general': {
+      id: '/(dashboard)/settings/organization/general'
+      path: '/settings/organization/general'
+      fullPath: '/settings/organization/general'
+      preLoaderRoute: typeof dashboardSettingsOrganizationGeneralRouteImport
+      parentRoute: typeof dashboardRouteRoute
+    }
+    '/(dashboard)/settings/organization/members': {
+      id: '/(dashboard)/settings/organization/members'
+      path: '/settings/organization/members'
+      fullPath: '/settings/organization/members'
+      preLoaderRoute: typeof dashboardSettingsOrganizationMembersRouteImport
+      parentRoute: typeof dashboardRouteRoute
+    }
+    '/(dashboard)/settings/organization/recovery': {
+      id: '/(dashboard)/settings/organization/recovery'
+      path: '/settings/organization/recovery'
+      fullPath: '/settings/organization/recovery'
+      preLoaderRoute: typeof dashboardSettingsOrganizationRecoveryRouteImport
       parentRoute: typeof dashboardRouteRoute
     }
     '/(dashboard)/settings/sso/new': {
@@ -670,6 +922,34 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof dashboardRepositoriesRepositoryIdSnapshotIdRestoreRouteImport
       parentRoute: typeof dashboardRouteRoute
     }
+    '/(dashboard)/settings/organization/machines/': {
+      id: '/(dashboard)/settings/organization/machines/'
+      path: '/settings/organization/machines'
+      fullPath: '/settings/organization/machines/'
+      preLoaderRoute: typeof dashboardSettingsOrganizationMachinesIndexRouteImport
+      parentRoute: typeof dashboardRouteRoute
+    }
+    '/(dashboard)/settings/organization/machines/connect': {
+      id: '/(dashboard)/settings/organization/machines/connect'
+      path: '/settings/organization/machines/connect'
+      fullPath: '/settings/organization/machines/connect'
+      preLoaderRoute: typeof dashboardSettingsOrganizationMachinesConnectRouteImport
+      parentRoute: typeof dashboardRouteRoute
+    }
+    '/(dashboard)/settings/organization/sso/': {
+      id: '/(dashboard)/settings/organization/sso/'
+      path: '/settings/organization/sso'
+      fullPath: '/settings/organization/sso/'
+      preLoaderRoute: typeof dashboardSettingsOrganizationSsoIndexRouteImport
+      parentRoute: typeof dashboardRouteRoute
+    }
+    '/(dashboard)/settings/organization/sso/new': {
+      id: '/(dashboard)/settings/organization/sso/new'
+      path: '/settings/organization/sso/new'
+      fullPath: '/settings/organization/sso/new'
+      preLoaderRoute: typeof dashboardSettingsOrganizationSsoNewRouteImport
+      parentRoute: typeof dashboardRouteRoute
+    }
   }
 }
 
@@ -705,6 +985,11 @@ interface dashboardRouteRouteChildren {
   dashboardBackupsCreateRoute: typeof dashboardBackupsCreateRoute
   dashboardNotificationsCreateRoute: typeof dashboardNotificationsCreateRoute
   dashboardRepositoriesCreateRoute: typeof dashboardRepositoriesCreateRoute
+  dashboardSettingsApiKeysRoute: typeof dashboardSettingsApiKeysRoute
+  dashboardSettingsInvitationsRoute: typeof dashboardSettingsInvitationsRoute
+  dashboardSettingsPreferencesRoute: typeof dashboardSettingsPreferencesRoute
+  dashboardSettingsProfileRoute: typeof dashboardSettingsProfileRoute
+  dashboardSettingsSecurityRoute: typeof dashboardSettingsSecurityRoute
   dashboardVolumesCreateRoute: typeof dashboardVolumesCreateRoute
   dashboardActivityIndexRoute: typeof dashboardActivityIndexRoute
   dashboardAdminIndexRoute: typeof dashboardAdminIndexRoute
@@ -716,7 +1001,12 @@ interface dashboardRouteRouteChildren {
   dashboardBackupsBackupIdEditRoute: typeof dashboardBackupsBackupIdEditRoute
   dashboardNotificationsNotificationIdEditRoute: typeof dashboardNotificationsNotificationIdEditRoute
   dashboardRepositoriesRepositoryIdEditRoute: typeof dashboardRepositoriesRepositoryIdEditRoute
+  dashboardSettingsInstanceAuthenticationRoute: typeof dashboardSettingsInstanceAuthenticationRoute
+  dashboardSettingsInstanceUsersRoute: typeof dashboardSettingsInstanceUsersRoute
   dashboardSettingsMachinesConnectRoute: typeof dashboardSettingsMachinesConnectRoute
+  dashboardSettingsOrganizationGeneralRoute: typeof dashboardSettingsOrganizationGeneralRoute
+  dashboardSettingsOrganizationMembersRoute: typeof dashboardSettingsOrganizationMembersRoute
+  dashboardSettingsOrganizationRecoveryRoute: typeof dashboardSettingsOrganizationRecoveryRoute
   dashboardSettingsSsoNewRoute: typeof dashboardSettingsSsoNewRoute
   dashboardVolumesVolumeIdEditRoute: typeof dashboardVolumesVolumeIdEditRoute
   dashboardBackupsBackupIdIndexRoute: typeof dashboardBackupsBackupIdIndexRoute
@@ -725,13 +1015,22 @@ interface dashboardRouteRouteChildren {
   dashboardVolumesVolumeIdIndexRoute: typeof dashboardVolumesVolumeIdIndexRoute
   dashboardBackupsBackupIdSnapshotIdRestoreRoute: typeof dashboardBackupsBackupIdSnapshotIdRestoreRoute
   dashboardRepositoriesRepositoryIdSnapshotIdRestoreRoute: typeof dashboardRepositoriesRepositoryIdSnapshotIdRestoreRoute
+  dashboardSettingsOrganizationMachinesConnectRoute: typeof dashboardSettingsOrganizationMachinesConnectRoute
+  dashboardSettingsOrganizationSsoNewRoute: typeof dashboardSettingsOrganizationSsoNewRoute
   dashboardRepositoriesRepositoryIdSnapshotIdIndexRoute: typeof dashboardRepositoriesRepositoryIdSnapshotIdIndexRoute
+  dashboardSettingsOrganizationMachinesIndexRoute: typeof dashboardSettingsOrganizationMachinesIndexRoute
+  dashboardSettingsOrganizationSsoIndexRoute: typeof dashboardSettingsOrganizationSsoIndexRoute
 }
 
 const dashboardRouteRouteChildren: dashboardRouteRouteChildren = {
   dashboardBackupsCreateRoute: dashboardBackupsCreateRoute,
   dashboardNotificationsCreateRoute: dashboardNotificationsCreateRoute,
   dashboardRepositoriesCreateRoute: dashboardRepositoriesCreateRoute,
+  dashboardSettingsApiKeysRoute: dashboardSettingsApiKeysRoute,
+  dashboardSettingsInvitationsRoute: dashboardSettingsInvitationsRoute,
+  dashboardSettingsPreferencesRoute: dashboardSettingsPreferencesRoute,
+  dashboardSettingsProfileRoute: dashboardSettingsProfileRoute,
+  dashboardSettingsSecurityRoute: dashboardSettingsSecurityRoute,
   dashboardVolumesCreateRoute: dashboardVolumesCreateRoute,
   dashboardActivityIndexRoute: dashboardActivityIndexRoute,
   dashboardAdminIndexRoute: dashboardAdminIndexRoute,
@@ -745,7 +1044,16 @@ const dashboardRouteRouteChildren: dashboardRouteRouteChildren = {
     dashboardNotificationsNotificationIdEditRoute,
   dashboardRepositoriesRepositoryIdEditRoute:
     dashboardRepositoriesRepositoryIdEditRoute,
+  dashboardSettingsInstanceAuthenticationRoute:
+    dashboardSettingsInstanceAuthenticationRoute,
+  dashboardSettingsInstanceUsersRoute: dashboardSettingsInstanceUsersRoute,
   dashboardSettingsMachinesConnectRoute: dashboardSettingsMachinesConnectRoute,
+  dashboardSettingsOrganizationGeneralRoute:
+    dashboardSettingsOrganizationGeneralRoute,
+  dashboardSettingsOrganizationMembersRoute:
+    dashboardSettingsOrganizationMembersRoute,
+  dashboardSettingsOrganizationRecoveryRoute:
+    dashboardSettingsOrganizationRecoveryRoute,
   dashboardSettingsSsoNewRoute: dashboardSettingsSsoNewRoute,
   dashboardVolumesVolumeIdEditRoute: dashboardVolumesVolumeIdEditRoute,
   dashboardBackupsBackupIdIndexRoute: dashboardBackupsBackupIdIndexRoute,
@@ -758,8 +1066,16 @@ const dashboardRouteRouteChildren: dashboardRouteRouteChildren = {
     dashboardBackupsBackupIdSnapshotIdRestoreRoute,
   dashboardRepositoriesRepositoryIdSnapshotIdRestoreRoute:
     dashboardRepositoriesRepositoryIdSnapshotIdRestoreRoute,
+  dashboardSettingsOrganizationMachinesConnectRoute:
+    dashboardSettingsOrganizationMachinesConnectRoute,
+  dashboardSettingsOrganizationSsoNewRoute:
+    dashboardSettingsOrganizationSsoNewRoute,
   dashboardRepositoriesRepositoryIdSnapshotIdIndexRoute:
     dashboardRepositoriesRepositoryIdSnapshotIdIndexRoute,
+  dashboardSettingsOrganizationMachinesIndexRoute:
+    dashboardSettingsOrganizationMachinesIndexRoute,
+  dashboardSettingsOrganizationSsoIndexRoute:
+    dashboardSettingsOrganizationSsoIndexRoute,
 }
 
 const dashboardRouteRouteWithChildren = dashboardRouteRoute._addFileChildren(

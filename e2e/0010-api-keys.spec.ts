@@ -12,7 +12,7 @@ test("creates an API key in the UI, authenticates without cookies, and rejects i
 	playwright,
 	baseURL,
 }) => {
-	await gotoAndWaitForAppReady(page, "/settings");
+	await gotoAndWaitForAppReady(page, "/settings/api-keys");
 	await page.getByRole("button", { name: "Create key", exact: true }).click();
 	const dialog = page.getByRole("dialog", { name: "Create API key", exact: true });
 	await dialog.getByRole("textbox", { name: "Name", exact: true }).fill("Browser test");

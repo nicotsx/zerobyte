@@ -11,19 +11,8 @@ const { mockCurrentPermissionsQueryKey } = vi.hoisted(() => ({
 }));
 
 vi.mock("@tanstack/react-router", () => ({
-	Link: ({
-		children,
-		hash,
-		search,
-		to,
-		...props
-	}: {
-		children: React.ReactNode;
-		hash?: string;
-		search: { scope: string };
-		to: string;
-	}) => (
-		<a href={`${to}?scope=${search.scope}${hash ? `#${hash}` : ""}`} {...props}>
+	Link: ({ children, to, ...props }: { children: React.ReactNode; to: string }) => (
+		<a href={to} {...props}>
 			{children}
 		</a>
 	),
@@ -177,7 +166,7 @@ test.each([
 
 		if (expectedRequests) {
 			const link = await screen.findByRole("link", { name: /2 agent updates.*1 required and 1 optional/ });
-			expect(link.getAttribute("href")).toBe("/settings?scope=organization#machines");
+			expect(link.getAttribute("href")).toBe("/settings/organization/machines");
 		} else {
 			expect(screen.queryByRole("link", { name: /agent update/ })).toBeNull();
 		}

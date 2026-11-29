@@ -1,7 +1,6 @@
-import { Download } from "lucide-react";
-import { CardContent, CardDescription, CardTitle } from "~/client/components/ui/card";
 import { ConfigExportDialog } from "./config-export-dialog";
 import { RecoveryKeyDownloadDialog } from "./recovery-key-download-dialog";
+import { SettingRow, SettingsSection } from "./settings-layout";
 
 type Props = {
 	passwordAuthSupported: boolean;
@@ -10,31 +9,32 @@ type Props = {
 
 export function RecoveryKeySection({ passwordAuthSupported, hasPassword }: Props) {
 	return (
-		<>
-			<div className="border-b border-border/50 bg-card-header p-6">
-				<CardTitle className="flex items-center gap-2">
-					<Download className="size-5" />
-					Backup Recovery Key
-				</CardTitle>
-				<CardDescription className="mt-1.5">
-					Download the recovery key used by your Restic repositories
-				</CardDescription>
-			</div>
-			<CardContent className="p-6 space-y-4">
-				<p className="text-sm text-muted-foreground max-w-2xl">
-					This file contains the encryption password used by Restic to secure your backups. Store it in a
-					password manager or other encrypted storage. You will need it to recover backup data if Zerobyte
-					becomes unavailable.
-				</p>
+		<SettingsSection
+			title="Recovery key"
+			description="The encryption password Restic uses to secure this organization's backups."
+		>
+			<SettingRow
+				label="Recovery key file"
+				description="Store it in a password manager or other encrypted storage. You need it to recover backup data if Zerobyte becomes unavailable."
+			>
 				<RecoveryKeyDownloadDialog passwordAuthSupported={passwordAuthSupported} hasPassword={hasPassword} />
-				<div className="space-y-2 pt-2">
-					<p className="text-sm text-muted-foreground max-w-2xl">
-						Download an encrypted export of your configuration. You can import it during onboarding on a new
-						Zerobyte instance using the export passphrase.
-					</p>
-					<ConfigExportDialog hasPassword={hasPassword} passwordAuthSupported={passwordAuthSupported} />
-				</div>
-			</CardContent>
-		</>
+			</SettingRow>
+		</SettingsSection>
+	);
+}
+
+export function ConfigExportSection({ passwordAuthSupported, hasPassword }: Props) {
+	return (
+		<SettingsSection
+			title="Configuration export"
+			description="A portable, encrypted copy of this organization's configuration. It does not include backup data."
+		>
+			<SettingRow
+				label="Encrypted export"
+				description="Import it during onboarding on a new Zerobyte instance using the export passphrase."
+			>
+				<ConfigExportDialog hasPassword={hasPassword} passwordAuthSupported={passwordAuthSupported} />
+			</SettingRow>
+		</SettingsSection>
 	);
 }
