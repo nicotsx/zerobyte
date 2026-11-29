@@ -8,26 +8,34 @@ export class BackupScheduleBusy extends Data.TaggedError("BackupScheduleBusy") {
 	override readonly message = "The previous run of this backup is still finishing. Try again shortly.";
 }
 
+export class JobAlreadyRunning extends Data.TaggedError("JobAlreadyRunning") {
+	override readonly message = "This job is already running";
+}
+
 export function createUpdateJobs() {
 	const scope = Scope.makeUnsafe("parallel");
-	const activeSchedules = new Set<string>();
+	const activeJobs = new Map<string, string | undefined>();
 	let committing = false;
 
 	return {
 		fork: <A, E>(run: Effect.Effect<A, E>) => Effect.forkIn(run, scope),
 		close: Scope.close(scope, Exit.void),
-		admit(scheduleId: string) {
+		admit(jobId: string, scheduleId?: string) {
 			if (committing) return new UpdateCommitting();
-			if (activeSchedules.has(scheduleId)) return new BackupScheduleBusy();
+			if (scheduleId !== undefined && Array.from(activeJobs.values()).includes(scheduleId)) {
+				return new BackupScheduleBusy();
+			}
 
-			activeSchedules.add(scheduleId);
+			if (activeJobs.has(jobId)) return new JobAlreadyRunning();
+
+			activeJobs.set(jobId, scheduleId);
 		},
-		finish(scheduleId: string) {
-			activeSchedules.delete(scheduleId);
+		finish(jobId: string) {
+			activeJobs.delete(jobId);
 		},
-		isIdle: () => activeSchedules.size === 0,
+		isIdle: () => activeJobs.size === 0,
 		beginCommit() {
-			if (committing || activeSchedules.size > 0) return false;
+			if (committing || activeJobs.size > 0) return false;
 			committing = true;
 			return true;
 		},

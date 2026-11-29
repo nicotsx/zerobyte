@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { filesystemSourceSchema } from "@zerobyte/contracts/volumes";
 import { describeRoute, resolver } from "hono-openapi";
 import {
 	COMPRESSION_MODES,
@@ -232,7 +233,28 @@ export const listSnapshotsDto = describeRoute({
 	},
 });
 
-const getSnapshotDetailsResponse = snapshotSchema;
+const getSnapshotDetailsResponse = snapshotSchema.extend({
+	restore: z.object({
+		queryBasePath: z.string(),
+		displayBasePath: z.string().nullable(),
+		serverOriginalLocationUnavailableReason: z.string().nullable(),
+		sourceMachine: z.discriminatedUnion("status", [
+			z.object({
+				status: z.literal("unavailable"),
+				name: z.string().nullable(),
+				reason: z.string(),
+				needsSetup: z.boolean(),
+			}),
+			z.object({
+				status: z.literal("available"),
+				id: z.string(),
+				name: z.string(),
+				roots: z.array(z.object({ id: z.string(), label: z.string() })),
+				originalLocationUnavailableReason: z.string().nullable(),
+			}),
+		]),
+	}),
+});
 
 export type GetSnapshotDetailsDto = z.infer<typeof getSnapshotDetailsResponse>;
 
@@ -346,8 +368,12 @@ export const restoreSnapshotBody = z.strictObject({
 	excludeXattr: z.array(z.string()).optional(),
 	delete: z.boolean().optional(),
 	targetPath: z.string().optional(),
+	targetAgentId: z.string().optional(),
+	targetFolder: filesystemSourceSchema.optional(),
 	overwrite: overwriteModeSchema.optional(),
 });
+
+export type RestoreSnapshotBody = z.infer<typeof restoreSnapshotBody>;
 
 const restoreSnapshotResponse = z.object({
 	restoreId: z.string(),

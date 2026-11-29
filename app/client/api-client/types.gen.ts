@@ -2853,6 +2853,26 @@ export type GetSnapshotDetailsResponses = {
             backup_start: string;
             backup_end: string;
         };
+        restore: {
+            queryBasePath: string;
+            displayBasePath: string | null;
+            serverOriginalLocationUnavailableReason: string | null;
+            sourceMachine: {
+                status: 'unavailable';
+                name: string | null;
+                reason: string;
+                needsSetup: boolean;
+            } | {
+                status: 'available';
+                id: string;
+                name: string;
+                roots: Array<{
+                    id: string;
+                    label: string;
+                }>;
+                originalLocationUnavailableReason: string | null;
+            };
+        };
     };
 };
 
@@ -2962,6 +2982,11 @@ export type RestoreSnapshotData = {
         excludeXattr?: Array<string>;
         delete?: boolean;
         targetPath?: string;
+        targetAgentId?: string;
+        targetFolder?: {
+            rootId: string;
+            relativePath: string;
+        };
         overwrite?: 'always' | 'if-changed' | 'if-newer' | 'never';
     };
     path: {

@@ -416,8 +416,14 @@ export const createAgentConnection = (
 		canBackup: (organizationId: string) =>
 			isReady() && ownedBy(organizationId) && capabilities?.trustedRoots?.some((root) => root.canBackup) === true,
 
-		canRestore: (organizationId: string) =>
-			isReady() && ownedBy(organizationId) && data.agentKind === "local" && capabilities?.restore === true,
+		canRestore: (organizationId: string, rootId?: string) =>
+			isReady() &&
+			ownedBy(organizationId) &&
+			capabilities?.restore === true &&
+			(data.agentKind === "local" ||
+				capabilities.trustedRoots?.some(
+					(root) => root.canRestore && (rootId === undefined || root.id === rootId),
+				) === true),
 
 		canAccessRoot: (rootId: string, organizationId: string) =>
 			isReady() &&

@@ -1,10 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { RouteError } from "~/client/components/route-error";
-import { getBackupSchedule } from "~/client/api-client";
 import { getRepositoryOptions, getSnapshotDetailsOptions } from "~/client/api-client/@tanstack/react-query.gen";
 import { restoreTasksOptions } from "~/client/modules/repositories/restore-tasks";
 import { RestoreSnapshotPage } from "~/client/modules/repositories/routes/restore-snapshot";
-import { getRestoreContext } from "~/client/lib/restore-context";
 
 export const Route = createFileRoute("/(dashboard)/repositories/$repositoryId/$snapshotId/restore")({
 	component: RouteComponent,
@@ -23,16 +21,9 @@ export const Route = createFileRoute("/(dashboard)/repositories/$repositoryId/$s
 			context.queryClient.ensureQueryData(activeRestoreTasksOptions),
 		]);
 
-		const scheduleShortId = snapshot.tags?.[0];
-		let scheduleRes;
-		if (scheduleShortId) {
-			scheduleRes = await getBackupSchedule({ path: { shortId: scheduleShortId } });
-		}
-
 		return {
 			snapshot,
 			repository,
-			...getRestoreContext(snapshot, scheduleRes?.data?.volume),
 		};
 	},
 	staticData: {
@@ -62,16 +53,12 @@ export const Route = createFileRoute("/(dashboard)/repositories/$repositoryId/$s
 
 function RouteComponent() {
 	const { repositoryId, snapshotId } = Route.useParams();
-	const { snapshot, repository, queryBasePath, displayBasePath, originalLocationUnavailableReason } =
-		Route.useLoaderData();
+	const { snapshot, repository } = Route.useLoaderData();
 
 	return (
 		<RestoreSnapshotPage
 			returnPath={`/repositories/${repositoryId}/${snapshotId}`}
 			repository={repository}
-			queryBasePath={queryBasePath}
-			displayBasePath={displayBasePath}
-			originalLocationUnavailableReason={originalLocationUnavailableReason}
 			snapshot={snapshot}
 		/>
 	);

@@ -4,7 +4,6 @@ import { and, eq } from "drizzle-orm";
 import { BadRequestError, ConflictError, InternalServerError, NotFoundError } from "http-errors-enhanced";
 import {
 	type CompressionMode,
-	type OverwriteMode,
 	type RepositoryConfig,
 	type ResticDumpStream,
 	repositoryConfigSchema,
@@ -18,23 +17,18 @@ import { logger } from "@zerobyte/core/node";
 import { parseRetentionCategories, type RetentionCategory } from "~/server/utils/retention-categories";
 import { repoMutex } from "../../core/repository-mutex";
 import { db } from "../../db/db";
-import { repositoriesTable, type RepositoryInsert } from "../../db/schema";
+import { repositoriesTable, type Repository, type RepositoryInsert } from "../../db/schema";
 import { cache, cacheKeys } from "../../utils/cache";
 import { runEffectPromise, toMessage } from "../../utils/errors";
 import { generateShortId } from "../../utils/id";
 import { addCommonArgs, buildEnv, buildRepoUrl, cleanupTemporaryKeys } from "@zerobyte/core/restic/server";
 import { restic, resticDeps } from "../../core/restic";
 import { safeSpawn } from "@zerobyte/core/node";
-import type { DumpPathKind, UpdateRepositoryBody } from "./repositories.dto";
-import { findCommonAncestor } from "@zerobyte/core/utils";
+import type { DumpPathKind, RestoreSnapshotBody, UpdateRepositoryBody } from "./repositories.dto";
 import { prepareSnapshotDump } from "./helpers/dump";
 import { emptyRepositoryStats, refreshStoredRepositoryStats } from "./helpers/repository-stats";
-import { asShortId, type ShortId } from "~/server/utils/branded";
-import {
-	decryptRepositoryConfig,
-	encryptRepositoryConfig,
-	prepareRepositoryConfigUpdate,
-} from "./repository-config-secrets";
+import type { ShortId } from "~/server/utils/branded";
+import { encryptRepositoryConfig, prepareRepositoryConfigUpdate } from "./repository-config-secrets";
 import { presentRepository } from "./repository-presentation";
 import { commands } from "./commands";
 import { getScheduleByIdOrShortId } from "../backups/helpers/backup-schedule-lookups";
@@ -42,6 +36,12 @@ import { taskStore } from "../tasks/tasks.store";
 import { Effect, Semaphore } from "effect";
 import { normalizeRequiredName } from "~/server/utils/names";
 import { bandwidthFields } from "./repository-bandwidth-fields";
+import {
+	assertServerOriginalRestoreAllowed,
+	assertSourceRestoreDestination,
+	readRestoreDestination,
+	getSnapshotRestorePlan,
+} from "./helpers/restore-plan";
 
 const lsLimiters = new Map<string, Semaphore.Semaphore>();
 const RESTORE_TASK_RESOURCE_TYPE = "repository";
@@ -96,26 +96,6 @@ const findActiveDoctorTask = (organizationId: string, repositoryShortId: string)
 	});
 };
 
-const assertOriginalLocationRestoreAllowed = async (organizationId: string, snapshotTags?: string[] | null) => {
-	if (!snapshotTags?.length) {
-		return;
-	}
-
-	const scheduleShortIds = snapshotTags.map(asShortId);
-	const schedules = await db.query.backupSchedulesTable.findMany({
-		where: {
-			AND: [{ shortId: { in: scheduleShortIds } }, { organizationId }],
-		},
-		with: { volume: true },
-	});
-	const hasReadOnlySourceVolume = schedules.some((schedule) => schedule.volume?.config?.readOnly === true);
-
-	if (hasReadOnlySourceVolume) {
-		throw new BadRequestError(
-			"Original location restore is unavailable because the source volume is read-only. Restore to a custom location instead.",
-		);
-	}
-};
 const findRepository = async (shortId: ShortId) => {
 	const organizationId = getOrganizationId();
 	return await db.query.repositoriesTable.findFirst({
@@ -379,15 +359,7 @@ const listSnapshotFiles = async (
 const restoreSnapshot = async (
 	shortId: ShortId,
 	snapshotId: string,
-	options?: {
-		include?: string[];
-		selectedItemKind?: "file" | "dir";
-		exclude?: string[];
-		excludeXattr?: string[];
-		delete?: boolean;
-		targetPath?: string;
-		overwrite?: OverwriteMode;
-	},
+	options?: Omit<RestoreSnapshotBody, "snapshotId">,
 ) => {
 	const organizationId = getOrganizationId();
 	const repository = await findRepository(shortId);
@@ -396,48 +368,24 @@ const restoreSnapshot = async (
 		throw new NotFoundError("Repository not found");
 	}
 
-	const { targetPath, ...restoreExecutionOptions } = options ?? {};
-	const target = targetPath || "/";
-	const restoresToOriginalLocation = nodePath.resolve(target) === "/";
+	const { targetPath, targetAgentId, targetFolder, ...restoreExecutionOptions } = options ?? {};
+	const destination = readRestoreDestination({ targetPath, targetAgentId, targetFolder });
+	const snapshot = await getRepositorySnapshot(repository, snapshotId);
 
-	const snapshot = await getSnapshotDetails(repository.shortId, snapshotId);
-	const hasNonPosixSnapshotPaths = snapshot.paths.some((path) => !path.startsWith("/"));
-
-	if (restoresToOriginalLocation) {
-		await assertOriginalLocationRestoreAllowed(organizationId, snapshot.tags);
+	if (destination.kind === "server") {
+		assertAllowedControllerLocalRestoreTarget(destination.target);
+		if (destination.target === "/") await assertServerOriginalRestoreAllowed(repository, snapshot);
+	} else {
+		await assertSourceRestoreDestination(repository, snapshot, destination);
 	}
 
-	if (hasNonPosixSnapshotPaths && restoresToOriginalLocation) {
-		throw new BadRequestError(
-			"Original location restore is unavailable for this snapshot. Restore it to a custom location instead.",
-		);
-	}
-
-	const basePath = hasNonPosixSnapshotPaths ? "/" : findCommonAncestor(snapshot.paths);
-	assertAllowedControllerLocalRestoreTarget(target);
-
-	const activeRestore = findActiveRestoreTask(organizationId, repository.shortId, snapshotId);
-	if (activeRestore) {
+	if (findActiveRestoreTask(organizationId, repository.shortId, snapshot.short_id)) {
 		throw new ConflictError("A restore is already running for this snapshot");
 	}
 
-	const repositoryConfig = await decryptRepositoryConfig(repository.config);
-	const command = commands.createRestore({
-		organizationId,
-		repositoryId: repository.id,
-		repositoryShortId: repository.shortId,
-		repositoryName: repository.name,
-		repositoryConfig,
-		snapshotId,
-		target,
-		options: {
-			basePath,
-			...restoreExecutionOptions,
-		},
-	});
-
-	return command.start();
+	return commands.createRestore({ repository, snapshot, destination, options: restoreExecutionOptions }).start();
 };
+
 const dumpSnapshot = async (shortId: ShortId, snapshotId: string, path?: string, kind?: DumpPathKind) => {
 	const organizationId = getOrganizationId();
 	const repository = await findRepository(shortId);
@@ -502,13 +450,8 @@ const dumpSnapshot = async (shortId: ShortId, snapshotId: string, path?: string,
 	}
 };
 
-const getSnapshotDetails = async (shortId: ShortId, snapshotId: string) => {
-	const organizationId = getOrganizationId();
-	const repository = await findRepository(shortId);
-
-	if (!repository) {
-		throw new NotFoundError("Repository not found");
-	}
+const getRepositorySnapshot = async (repository: Repository, snapshotId: string) => {
+	const { organizationId, shortId } = repository;
 
 	const cacheKey = cacheKeys.repository.snapshots(repository.id);
 	let snapshots = cache.get<Effect.Success<ReturnType<typeof restic.snapshots>>>(cacheKey);
@@ -532,6 +475,23 @@ const getSnapshotDetails = async (shortId: ShortId, snapshotId: string) => {
 	}
 
 	return snapshot;
+};
+
+const getSnapshotDetails = async (shortId: ShortId, snapshotId: string) => {
+	const repository = await findRepository(shortId);
+	if (!repository) throw new NotFoundError("Repository not found");
+
+	return getRepositorySnapshot(repository, snapshotId);
+};
+
+const getSnapshotDetailsWithRestorePlan = async (shortId: ShortId, snapshotId: string) => {
+	const repository = await findRepository(shortId);
+	if (!repository) throw new NotFoundError("Repository not found");
+
+	const snapshot = await getRepositorySnapshot(repository, snapshotId);
+	const restore = await getSnapshotRestorePlan(repository, snapshot);
+
+	return { snapshot, restore };
 };
 
 const checkHealth = async (shortId: ShortId) => {
@@ -838,6 +798,7 @@ export const repositoriesService = {
 	restoreSnapshot,
 	dumpSnapshot,
 	getSnapshotDetails,
+	getSnapshotDetailsWithRestorePlan,
 	checkHealth,
 	startDoctor,
 	deleteSnapshot,

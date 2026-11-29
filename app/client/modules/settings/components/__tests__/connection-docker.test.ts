@@ -77,3 +77,10 @@ test("quoted settings stay literal and escape Compose interpolation", () => {
 		},
 	});
 });
+
+test("allowing restore gives the root permission and makes its mount writable", () => {
+	const yaml = createDockerCompose("https://controller.example", "code", "NAS", true);
+
+	expect(yaml).toContain('"allowBackup":true,"allowRestore":true');
+	expect(yaml).toContain("/path/on/host:/data:rw");
+});
