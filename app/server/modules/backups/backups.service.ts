@@ -274,10 +274,21 @@ const setScheduleEnabled = async (scheduleIdOrShortId: number | string, enabled:
 
 	const nextBackupAt = schedule.cronExpression ? calculateNextRun(schedule.cronExpression) : null;
 
-	await db
+	const updated = await db
 		.update(backupSchedulesTable)
 		.set({ enabled, nextBackupAt, updatedAt: Date.now() })
-		.where(and(eq(backupSchedulesTable.id, schedule.id), eq(backupSchedulesTable.organizationId, organizationId)));
+		.where(
+			and(
+				eq(backupSchedulesTable.id, schedule.id),
+				eq(backupSchedulesTable.organizationId, organizationId),
+				eq(backupSchedulesTable.cronExpression, schedule.cronExpression),
+			),
+		)
+		.returning({ id: backupSchedulesTable.id });
+
+	if (updated.length === 0) {
+		throw new ConflictError("The backup schedule changed while it was being updated. Reload and try again.");
+	}
 };
 
 const deleteSchedule = async (scheduleIdOrShortId: number | string) => {

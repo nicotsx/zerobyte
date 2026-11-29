@@ -1,6 +1,8 @@
+import { useQuery } from "@tanstack/react-query";
 import { afterEach, expect, test, vi } from "vitest";
+import { listBackupSchedulesOptions } from "~/client/api-client/@tanstack/react-query.gen";
 import { HttpResponse, http, server } from "~/test/msw/server";
-import { cleanup, render, screen, userEvent, waitFor, within } from "~/test/test-utils";
+import { cleanup, createTestQueryClient, render, screen, userEvent, waitFor, within } from "~/test/test-utils";
 import type { BackupJob } from "../../lib/backup-jobs";
 import { useJobActions } from "../../lib/use-job-actions";
 import { BackupJobsTable } from "../backup-jobs-table";
@@ -54,6 +56,17 @@ const Harness = ({ jobs: shownJobs = jobs }: { jobs?: BackupJob[] }) => {
 	const actions = useJobActions(0);
 
 	return <BackupJobsTable jobs={shownJobs.map(actions.resolveJob)} actions={actions} />;
+};
+
+const SchedulesHarness = () => {
+	const { data: schedules = [], dataUpdatedAt } = useQuery({ ...listBackupSchedulesOptions() });
+	const actions = useJobActions(dataUpdatedAt);
+
+	const shownJobs = schedules.map((schedule) =>
+		actions.resolveJob(createJob({ shortId: schedule.shortId, name: schedule.name, enabled: schedule.enabled })),
+	);
+
+	return <BackupJobsTable jobs={shownJobs} actions={actions} />;
 };
 
 const recordEnabledUpdates = (response: () => Promise<void> = async () => {}) => {
@@ -211,4 +224,47 @@ test("shows notification destinations and mirrors by name", async () => {
 
 	await userEvent.hover(mirrorCount);
 	expect(await screen.findAllByText("Offsite")).not.toHaveLength(0);
+});
+
+test("a schedules fetch that started before a pause does not revert the paused state", async () => {
+	let serverEnabled = true;
+	let fetchCount = 0;
+	let releaseStaleFetch = () => {};
+
+	server.use(
+		http.get("/api/v1/backups", async () => {
+			const enabled = serverEnabled;
+			fetchCount += 1;
+
+			if (fetchCount === 2) {
+				await new Promise<void>((resolve) => {
+					releaseStaleFetch = resolve;
+				});
+			}
+
+			return HttpResponse.json([{ shortId: "job-1", name: "Nightly", enabled }]);
+		}),
+		http.patch("/api/v1/backups/:shortId/enabled", async ({ request }) => {
+			const body = (await request.json()) as { enabled: boolean };
+			serverEnabled = body.enabled;
+			return HttpResponse.json({ success: true });
+		}),
+	);
+
+	const queryClient = createTestQueryClient();
+	render(<SchedulesHarness />, { queryClient });
+
+	const pauseSwitch = await screen.findByRole("switch", { name: "Pause Nightly" });
+	void queryClient.invalidateQueries();
+	await waitFor(() => expect(fetchCount).toBe(2));
+
+	await userEvent.click(pauseSwitch);
+	await waitFor(() => expect(serverEnabled).toBe(false));
+	releaseStaleFetch();
+
+	await waitFor(() => {
+		expect(fetchCount).toBe(3);
+		expect(queryClient.isFetching()).toBe(0);
+	});
+	expect(screen.getByRole("switch", { name: "Enable Nightly" })).toBeTruthy();
 });

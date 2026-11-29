@@ -1,4 +1,4 @@
-import { useSuspenseQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { LayoutGrid, Table2, type LucideIcon } from "lucide-react";
 import { listBackupSchedulesOptions } from "~/client/api-client/@tanstack/react-query.gen";
 import { ToggleGroup, ToggleGroupItem } from "~/client/components/ui/toggle-group";
@@ -12,7 +12,7 @@ const VIEW_OPTIONS: Array<{ value: BackupsView; label: string; icon: LucideIcon 
 
 export const BackupViewSwitch = () => {
 	const [view, setView] = useBackupsView();
-	const { data: schedules } = useSuspenseQuery({ ...listBackupSchedulesOptions() });
+	const { data: schedules = [] } = useQuery({ ...listBackupSchedulesOptions() });
 
 	if (schedules.length === 0) return null;
 

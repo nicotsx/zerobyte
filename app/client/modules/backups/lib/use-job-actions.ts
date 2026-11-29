@@ -1,6 +1,7 @@
-import { useMutation } from "@tanstack/react-query";
+import { type QueryClient, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
+import { listBackupSchedulesOptions } from "~/client/api-client/@tanstack/react-query.gen";
 import { deleteBackupSchedule, runBackupNow, setBackupScheduleEnabled } from "~/client/api-client/sdk.gen";
 import { parseError } from "~/client/lib/errors";
 import { countJobs, type BackupJob } from "./backup-jobs";
@@ -31,6 +32,13 @@ const forEachJob = async (jobs: BackupJob[], run: (job: BackupJob) => Promise<un
 	return outcome;
 };
 
+const waitForSchedulesFetch = async (queryClient: QueryClient) => {
+	const options = listBackupSchedulesOptions();
+	if (queryClient.isFetching({ queryKey: options.queryKey }) === 0) return;
+
+	await queryClient.fetchQuery(options).catch(() => undefined);
+};
+
 const settleOverrides = (current: Record<string, EnabledOverride>, outcome: Outcome, enabled: boolean) => {
 	const next = { ...current };
 	const settledAt = Date.now();
@@ -57,14 +65,20 @@ const reportFailures = (title: string, failed: Failure[]) => {
 };
 
 export const useJobActions = (schedulesUpdatedAt: number) => {
+	const queryClient = useQueryClient();
+
 	const [overrides, setOverrides] = useState<Record<string, EnabledOverride>>({});
 	const togglingIds = useRef(new Set<string>());
 
 	const toggles = useMutation({
-		mutationFn: ({ jobs, enabled }: { jobs: BackupJob[]; enabled: boolean }) =>
-			forEachJob(jobs, (job) =>
+		mutationFn: async ({ jobs, enabled }: { jobs: BackupJob[]; enabled: boolean }) => {
+			const outcome = await forEachJob(jobs, (job) =>
 				setBackupScheduleEnabled({ path: { shortId: job.shortId }, body: { enabled }, throwOnError: true }),
-			),
+			);
+
+			await waitForSchedulesFetch(queryClient);
+			return outcome;
+		},
 	});
 
 	const runs = useMutation({

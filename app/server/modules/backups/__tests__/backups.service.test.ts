@@ -14,6 +14,7 @@ import { db } from "~/server/db/db";
 import {
 	backupScheduleMirrorsTable,
 	backupScheduleNotificationsTable,
+	backupSchedulesTable,
 	notificationDestinationsTable,
 	repositoriesTable,
 	volumesTable,
@@ -746,6 +747,30 @@ describe("setScheduleEnabled", () => {
 
 		const persisted = await db.query.backupSchedulesTable.findFirst({ where: { id: schedule.id } });
 		expect(persisted?.enabled).toBe(false);
+	});
+
+	test("refuses to enable a schedule whose cron was cleared after it was read", async () => {
+		setup();
+		const schedule = await createTestBackupSchedule({ cronExpression: "0 2 * * *", enabled: false });
+		const findFirst = db.query.backupSchedulesTable.findFirst.bind(db.query.backupSchedulesTable);
+
+		vi.spyOn(db.query.backupSchedulesTable, "findFirst").mockImplementationOnce(((
+			...args: Parameters<typeof findFirst>
+		) =>
+			Promise.resolve(findFirst(...args)).then(async (read) => {
+				await db
+					.update(backupSchedulesTable)
+					.set({ cronExpression: "" })
+					.where(eq(backupSchedulesTable.id, schedule.id));
+				return read;
+			})) as unknown as typeof findFirst);
+
+		await expect(backupsService.setScheduleEnabled(schedule.shortId, true)).rejects.toThrow(
+			"The backup schedule changed while it was being updated",
+		);
+
+		const persisted = await db.query.backupSchedulesTable.findFirst({ where: { id: schedule.id } });
+		expect(persisted).toMatchObject({ enabled: false, cronExpression: "" });
 	});
 });
 

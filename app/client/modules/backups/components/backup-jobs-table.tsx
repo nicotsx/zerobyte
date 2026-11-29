@@ -59,10 +59,13 @@ const CountCell = ({ icon: Icon, names }: { icon: typeof Bell; names: string[] }
 	return (
 		<Tooltip>
 			<TooltipTrigger asChild>
-				<span className="inline-flex items-center gap-1.5 font-mono text-xs text-muted-foreground">
+				<button
+					type="button"
+					className="inline-flex items-center gap-1.5 rounded-sm font-mono text-xs text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+				>
 					<Icon className="size-3.5" />
 					<span className="text-foreground">{names.length}</span>
-				</span>
+				</button>
 			</TooltipTrigger>
 			<TooltipContent>{names.join(" · ")}</TooltipContent>
 		</Tooltip>
