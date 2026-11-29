@@ -22,6 +22,8 @@ import {
 type SecretInputProps = Omit<React.InputHTMLAttributes<HTMLInputElement | HTMLTextAreaElement>, "type" | "onChange"> & {
 	onChange?: (value: string) => void;
 	allowClear?: boolean;
+	isStored?: boolean;
+	recognizeReferences?: boolean;
 	multiline?: boolean;
 	rows?: number;
 	ref?: React.Ref<HTMLInputElement | HTMLTextAreaElement>;
@@ -32,6 +34,8 @@ export const SecretInput = ({
 	value,
 	onChange,
 	allowClear = false,
+	isStored,
+	recognizeReferences = true,
 	multiline = false,
 	rows = 6,
 	ref,
@@ -40,10 +44,11 @@ export const SecretInput = ({
 	const [revealed, setRevealed] = useState(false);
 	const [replacing, setReplacing] = useState(false);
 	const inputRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
-	const stored = value === STORED_SECRET;
+	const stored = isStored ?? value === STORED_SECRET;
 	const canKeepStored = replacing && (stored || value === "");
 	const editable = !props.disabled && !props.readOnly && onChange !== undefined;
-	const reference = typeof value === "string" && (value.startsWith("env://") || value.startsWith("file://"));
+	const reference =
+		recognizeReferences && typeof value === "string" && (value.startsWith("env://") || value.startsWith("file://"));
 	const setRef = (element: HTMLInputElement | HTMLTextAreaElement | null) => {
 		inputRef.current = element;
 		if (typeof ref === "function") ref(element);
@@ -185,7 +190,7 @@ export const SecretInput = ({
 					disabled={!editable}
 					onClick={() => {
 						setReplacing(false);
-						onChange?.(STORED_SECRET);
+						onChange?.(isStored === undefined ? STORED_SECRET : "");
 					}}
 				>
 					Keep stored

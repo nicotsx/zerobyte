@@ -1,6 +1,6 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { useForm, useWatch } from "react-hook-form";
+import { Controller, useForm, useWatch } from "react-hook-form";
 import { pickBy } from "es-toolkit";
 import { Pencil, RefreshCw, Copy, CheckCircle2, AlertTriangle } from "lucide-react";
 import { toast } from "sonner";
@@ -22,6 +22,7 @@ import {
 } from "~/client/components/ui/dialog";
 import { Input } from "~/client/components/ui/input";
 import { Label } from "~/client/components/ui/label";
+import { SecretInput } from "~/client/components/ui/secret-input";
 import type { SsoProviderDetails, SsoDiscoveryResult } from "~/lib/sso-configuration";
 import { parseError } from "~/client/lib/errors";
 import { getLinkedSsoProviderEditError, isSameIssuerExceptTrailingSlash } from "~/lib/sso-provider-identity";
@@ -256,21 +257,21 @@ export function SsoProviderEditor({ provider, onClose }: { provider: SsoProvider
 					</div>
 					<div className="space-y-2 sm:col-span-2">
 						<Label htmlFor="sso-edit-secret">Client Secret</Label>
-						<Input
-							id="sso-edit-secret"
-							type="password"
-							autoComplete="new-password"
-							{...register("clientSecret")}
-							placeholder={
-								provider.hasClientSecret
-									? "Leave blank to keep the current secret"
-									: "Enter a client secret"
-							}
-							disabled={update.isPending}
+						<Controller
+							name="clientSecret"
+							control={control}
+							render={({ field }) => (
+								<SecretInput
+									{...field}
+									id="sso-edit-secret"
+									autoComplete="new-password"
+									isStored={provider.hasClientSecret && field.value === ""}
+									placeholder="Enter a client secret"
+									recognizeReferences={false}
+									disabled={update.isPending}
+								/>
+							)}
 						/>
-						<p className="text-xs text-muted-foreground">
-							The saved secret is never displayed. Enter a replacement only when rotating it.
-						</p>
 					</div>
 				</div>
 				{provider.hasLinkedAccounts && (

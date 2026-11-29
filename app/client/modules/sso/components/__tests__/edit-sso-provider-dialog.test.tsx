@@ -3,6 +3,7 @@ import { cleanup, render, screen, userEvent, waitFor } from "~/test/test-utils";
 import { http, HttpResponse, server } from "~/test/msw/server";
 import { SsoProviderEditor } from "../edit-sso-provider-dialog";
 import type { SsoProviderDetails } from "~/lib/sso-configuration";
+import { STORED_SECRET } from "~/lib/stored-secret";
 
 const provider: SsoProviderDetails = {
 	providerId: "company",
@@ -43,7 +44,17 @@ test("offers the exact discovered issuer and saves it while preserving the curre
 	render(<SsoProviderEditor provider={provider} onClose={onClose} />);
 
 	expect(screen.getByLabelText("Client ID").hasAttribute("disabled")).toBe(true);
+	expect(screen.getByLabelText("Client Secret")).toHaveProperty("value", "Stored credential");
+
+	await userEvent.click(screen.getByRole("button", { name: "Replace" }));
 	expect(screen.getByLabelText("Client Secret")).toHaveProperty("value", "");
+	await userEvent.type(screen.getByLabelText("Client Secret"), "discarded-replacement");
+	await userEvent.clear(screen.getByLabelText("Client Secret"));
+	await userEvent.click(screen.getByRole("button", { name: "Keep stored" }));
+
+	expect(screen.getByLabelText("Client Secret")).toHaveProperty("value", "Stored credential");
+	expect(screen.getByRole("button", { name: "Save changes" }).hasAttribute("disabled")).toBe(true);
+
 	mockDiscovery();
 	await userEvent.click(screen.getByRole("button", { name: "Check saved configuration" }));
 	await userEvent.click(await screen.findByRole("button", { name: "Use discovered issuer" }));
@@ -115,23 +126,29 @@ test("disables saving when a discovered issuer correction is reverted", async ()
 	expect(onClose).not.toHaveBeenCalled();
 });
 
-test("rotates a secret without checking discovery or resending unchanged settings", async () => {
-	const saved: unknown[] = [];
-	const onClose = vi.fn();
-	const discoveryRequest = vi.fn(() => HttpResponse.error());
-	server.use(
-		http.get("*/api/v1/auth/sso-providers/company/discovery", discoveryRequest),
-		http.patch("*/api/v1/auth/sso-providers/company", async ({ request }) => {
-			saved.push(await request.json());
-			return HttpResponse.json({ success: true });
-		}),
-	);
-	render(<SsoProviderEditor provider={provider} onClose={onClose} />);
+test.each(["env://replacement-secret", STORED_SECRET])(
+	"rotates a literal %s secret without checking discovery or resending unchanged settings",
+	async (replacement) => {
+		const saved: unknown[] = [];
+		const onClose = vi.fn();
+		const discoveryRequest = vi.fn(() => HttpResponse.error());
+		server.use(
+			http.get("*/api/v1/auth/sso-providers/company/discovery", discoveryRequest),
+			http.patch("*/api/v1/auth/sso-providers/company", async ({ request }) => {
+				saved.push(await request.json());
+				return HttpResponse.json({ success: true });
+			}),
+		);
+		render(<SsoProviderEditor provider={provider} onClose={onClose} />);
 
-	await userEvent.type(screen.getByLabelText("Client Secret"), "replacement-secret");
-	await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+		await userEvent.click(screen.getByRole("button", { name: "Replace" }));
+		const secret = screen.getByLabelText("Client Secret");
+		await userEvent.type(secret, replacement);
+		expect(secret).toHaveProperty("type", "password");
+		await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
 
-	await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
-	expect(saved).toEqual([{ clientSecret: "replacement-secret" }]);
-	expect(discoveryRequest).not.toHaveBeenCalled();
-});
+		await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+		expect(saved).toEqual([{ clientSecret: replacement }]);
+		expect(discoveryRequest).not.toHaveBeenCalled();
+	},
+);

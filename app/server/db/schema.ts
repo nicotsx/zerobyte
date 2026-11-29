@@ -28,6 +28,7 @@ import type { ShortId } from "~/server/utils/branded";
 import { LOCAL_AGENT_ID } from "../modules/agents/constants";
 import { agentCapabilitiesColumn } from "./agent-capabilities";
 import { agentUpdateColumn } from "./agent-update";
+import { oidcConfigColumn } from "./oidc-config";
 
 type SessionAuthSource = "browser-session" | "desktop-session";
 
@@ -215,7 +216,7 @@ export const ssoProvider = sqliteTable("sso_provider", {
 	userId: text("user_id").references(() => usersTable.id, { onDelete: "set null" }),
 	issuer: text("issuer").notNull(),
 	domain: text("domain").notNull(),
-	oidcConfig: text("oidc_config", { mode: "json" }).$type<Record<string, unknown> | null>(),
+	oidcConfig: oidcConfigColumn("oidc_config"),
 	samlConfig: text("saml_config", { mode: "json" }).$type<Record<string, unknown> | null>(),
 	createdAt: integer("created_at", { mode: "timestamp_ms" })
 		.notNull()

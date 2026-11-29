@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { eq } from "drizzle-orm";
 import { createApp } from "~/server/app";
-import { db } from "~/server/db/db";
+import { db, sqlite } from "~/server/db/db";
 import {
 	account,
 	invitation,
@@ -58,8 +58,9 @@ describe("SSO provider registration authorization", () => {
 		await db.delete(usersTable);
 	});
 
-	test("allows organization owners to register providers for their active organization", async () => {
+	test("allows organization owners to register providers with encrypted OIDC settings", async () => {
 		const { headers, organizationId } = await createTestSession();
+		const provider = buildRegisterBody(organizationId, "owner");
 
 		const response = await app.request(ssoRegisterUrl, {
 			method: "POST",
@@ -67,10 +68,24 @@ describe("SSO provider registration authorization", () => {
 				...headers,
 				"Content-Type": "application/json",
 			},
-			body: JSON.stringify(buildRegisterBody(organizationId, "owner")),
+			body: JSON.stringify(provider),
 		});
 
 		expect(response.status).toBe(200);
+
+		const row = sqlite
+			.query<{ oidc_config: string }, [string]>("SELECT oidc_config FROM sso_provider WHERE provider_id = ?")
+			.get(provider.providerId);
+		expect(row?.oidc_config).toMatch(/^encv1:/);
+		expect(row?.oidc_config).not.toContain(provider.issuer);
+		expect(row?.oidc_config).not.toContain(provider.oidcConfig.clientId);
+		expect(row?.oidc_config).not.toContain(provider.oidcConfig.clientSecret);
+
+		const stored = await db.query.ssoProvider.findFirst({ where: { providerId: provider.providerId } });
+		expect(stored?.oidcConfig).toMatchObject({
+			clientId: provider.oidcConfig.clientId,
+			clientSecret: provider.oidcConfig.clientSecret,
+		});
 	});
 
 	test("rejects org admins for registration when they are not owners", async () => {

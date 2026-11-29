@@ -47,21 +47,13 @@ export const ssoController = new Hono()
 			return c.json<SsoSettingsDto>({ providers: [], invitations: [] });
 		}
 
-		const [providersData, invitationsData] = await Promise.all([
-			auth.api.listSSOProviders({ headers, query: { organizationId: activeOrganizationId } }),
+		const [providers, invitationsData] = await Promise.all([
+			ssoService.listProviderMetadata(activeOrganizationId),
 			auth.api.listInvitations({ headers, query: { organizationId: activeOrganizationId } }),
 		]);
 
 		return c.json<SsoSettingsDto>({
-			providers: providersData.providers
-				.map((provider) => ({
-					providerId: provider.providerId,
-					type: provider.type,
-					issuer: provider.issuer,
-					domain: provider.domain,
-					organizationId: provider.organizationId,
-				}))
-				.filter((p) => p.organizationId === activeOrganizationId),
+			providers,
 			invitations: invitationsData.map((invitation) => ({
 				id: invitation.id,
 				email: invitation.email,
