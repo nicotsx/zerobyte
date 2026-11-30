@@ -423,10 +423,10 @@ test("can restore a single selected file to a custom location", async ({ page },
 	await page.getByRole("link", { name: "Restore" }).click();
 	await expect(page).toHaveURL(/\/restore/);
 
-	await page.getByRole("button", { name: "Custom location" }).click();
+	await page.getByText("A folder on this server").click();
 	await page.getByRole("button", { name: "Change", exact: true }).click();
 	await page.getByRole("button", { name: /^test-data$/ }).click();
-	await expect(page.getByText("/test-data", { exact: true })).toBeVisible();
+	await expect(page.getByText("/test-data", { exact: true }).first()).toBeVisible();
 
 	const runFolderRow = page.getByRole("button", { name: new RegExp(runId) });
 	await runFolderRow.locator("svg").first().click();

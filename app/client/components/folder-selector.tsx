@@ -14,6 +14,7 @@ import {
 } from "./ui/alert-dialog";
 import { Button } from "./ui/button";
 import { useIsDesktop } from "~/client/hooks/use-is-desktop";
+import { cn } from "~/client/lib/utils";
 
 type WebFolderBrowser = {
 	mode?: "inline" | "dialog";
@@ -83,7 +84,11 @@ export const FolderSelector = ({
 	return (
 		<div className="space-y-2">
 			<div className="flex items-center gap-2">
-				<div className="flex-1 text-sm font-mono bg-muted px-3 py-2 rounded-md border break-all">
+				<div
+					className={cn("flex-1 text-sm font-mono bg-muted px-3 py-2 rounded-md border break-all", {
+						"text-muted-foreground": !displayValue && !value,
+					})}
+				>
 					{displayValue ?? (value || placeholder)}
 				</div>
 				<Button
