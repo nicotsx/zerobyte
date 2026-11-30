@@ -682,35 +682,33 @@ test("waits for running-job registration before returning to the processor loop"
 		}),
 	);
 
+	const setRunningJob = (jobId: string, job: RunningJob) =>
+		Effect.callback<void, never>((resume) => {
+			void setRunningJobGate.promise.then(() => {
+				runningJobs.set(jobId, job);
+				registeredAbortController = job.abortController;
+				resume(Effect.void);
+			});
+		});
+
+	const deleteRunningJob = (jobId: string) =>
+		Effect.sync(() => {
+			runningJobs.delete(jobId);
+		});
+
 	const context: ControllerCommandContext = {
-		allowRestore: true,
+		builtinLocal: true,
 		trustedRoots: createTrustedRootRegistry({ builtinLocal: true }),
 		resticDeps,
 		getRunningJob: (jobId) => Effect.succeed(runningJobs.get(jobId)),
-		startBackupJob: (jobId, job, run) =>
-			context
-				.setRunningJob(jobId, job)
-				.pipe(
-					Effect.andThen(
-						Effect.forkChild(
-							run.pipe(Effect.ensuring(context.deleteRunningJob(jobId)), Effect.interruptible),
-						),
-					),
-					Effect.asVoid,
-					Effect.uninterruptible,
+		startJob: (jobId, job, run) =>
+			setRunningJob(jobId, job).pipe(
+				Effect.andThen(
+					Effect.forkChild(run.pipe(Effect.ensuring(deleteRunningJob(jobId)), Effect.interruptible)),
 				),
-		setRunningJob: (jobId, job) =>
-			Effect.callback<void, never>((resume) => {
-				void setRunningJobGate.promise.then(() => {
-					runningJobs.set(jobId, job);
-					registeredAbortController = job.abortController;
-					resume(Effect.void);
-				});
-			}),
-		deleteRunningJob: (jobId) =>
-			Effect.sync(() => {
-				runningJobs.delete(jobId);
-			}),
+				Effect.asVoid,
+				Effect.uninterruptible,
+			),
 		offerOutbound: (message) =>
 			Effect.sync(() => {
 				outboundMessages.push(createAgentMessage(message.type, message.payload));

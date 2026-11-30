@@ -1,5 +1,12 @@
+import type { Repository } from "~/server/db/schema";
 import { LOCAL_AGENT_ID } from "../../agents/constants";
-import type { RepositoryConfig } from "@zerobyte/core/restic";
+import {
+	assertSourceRestoreDestination,
+	getRestoreBrowsePath,
+	type RestoreDestination,
+	type RestoreSnapshot,
+} from "../helpers/restore-plan";
+import { decryptRepositoryConfig } from "../repository-config-secrets";
 import type { RestoreRunPayload } from "@zerobyte/contracts/agent-protocol";
 import type { TaskResult } from "~/schemas/tasks";
 import { repoMutex } from "../../../core/repository-mutex";
@@ -8,18 +15,18 @@ import { agentManager, type RestoreExecutionProgress } from "../../agents/agents
 import { runTaskLifecycle, TaskCancelledError } from "../../tasks/tasks.lifecycle";
 import { taskStore } from "../../tasks/tasks.store";
 
-type RestoreExecutionOptions = Omit<RestoreRunPayload["options"], "organizationId">;
+type RestoreExecutionOptions = Omit<RestoreRunPayload["options"], "organizationId" | "basePath">;
 
 type RestoreCommandParams = {
-	organizationId: string;
-	repositoryId: string;
-	repositoryShortId: string;
-	repositoryName: string;
-	repositoryConfig: RepositoryConfig;
+	repository: Repository;
+	snapshot: RestoreSnapshot;
 	snapshotId: string;
-	target: string;
+	destination: RestoreDestination;
 	options: RestoreExecutionOptions;
 };
+
+const getRestoreAgentId = (destination: RestoreDestination) =>
+	destination.kind === "server" ? LOCAL_AGENT_ID : destination.agentId;
 
 type RestoreExecutionRequest = RestoreCommandParams & {
 	restoreId: string;
@@ -30,27 +37,49 @@ type RestoreExecutionRequest = RestoreCommandParams & {
 type RestoreTaskResult = Extract<TaskResult, { kind: "restore" }>;
 
 const createRestoreRunPayload = async (request: RestoreExecutionRequest): Promise<RestoreRunPayload> => {
-	const encryptedResticPassword = await resticDeps.getOrganizationResticPassword(request.organizationId);
-	const resticPassword = await resticDeps.resolveSecret(encryptedResticPassword);
+	const { repository, snapshot, destination, options } = request;
+	const { organizationId } = repository;
+	const repositoryConfig = await decryptRepositoryConfig(repository.config);
+	const { customPassword, isExistingRepository } = repositoryConfig;
+	let resticPassword = customPassword;
+	if (!isExistingRepository || !resticPassword) {
+		const encryptedResticPassword = await resticDeps.getOrganizationResticPassword(organizationId);
+		resticPassword = await resticDeps.resolveSecret(encryptedResticPassword);
+	}
+
+	let target = "/";
+	let targetRootId: string | undefined;
+	let include = options.include;
+
+	if (destination.kind === "server") {
+		target = destination.path;
+	} else if (destination.location.kind === "folder") {
+		target = destination.location.folder.relativePath;
+		targetRootId = destination.location.folder.rootId;
+	} else if (!include?.length) {
+		include = snapshot.paths;
+	}
 
 	return {
 		restoreId: request.restoreId,
-		organizationId: request.organizationId,
-		repositoryId: request.repositoryShortId,
-		snapshotId: request.snapshotId,
-		target: request.target,
-		repositoryConfig: request.repositoryConfig,
+		organizationId,
+		repositoryId: repository.shortId,
+		snapshotId: snapshot.id,
+		target,
+		targetRootId,
+		repositoryConfig,
 		runtime: { password: resticPassword },
-		options: {
-			...request.options,
-			organizationId: request.organizationId,
-		},
+		options: { ...options, organizationId, basePath: getRestoreBrowsePath(snapshot.paths), include },
 	};
 };
 
 const executeAgentRestore = async (request: RestoreExecutionRequest) => {
+	if (request.destination.kind === "source") {
+		await assertSourceRestoreDestination(request.repository, request.snapshot, request.destination);
+	}
+
 	const payload = await createRestoreRunPayload(request);
-	const started = await agentManager.startRestore(LOCAL_AGENT_ID, {
+	const started = await agentManager.startRestore(getRestoreAgentId(request.destination), {
 		payload,
 		signal: request.signal,
 		onProgress: request.onProgress,
@@ -75,7 +104,7 @@ const executeAgentRestore = async (request: RestoreExecutionRequest) => {
 
 const executeRestore = async (request: RestoreExecutionRequest) => {
 	const releaseLock = await repoMutex.acquireShared(
-		request.repositoryId,
+		request.repository.id,
 		`restore:${request.restoreId}`,
 		request.signal,
 	);
@@ -105,19 +134,23 @@ const runRestoreTask = async (
 export const createRestoreCommand = (params: RestoreCommandParams) => {
 	return {
 		start: () => {
+			const { repository, destination, snapshotId } = params;
+			let target = "/";
+			if (destination.kind === "server") {
+				target = destination.path;
+			} else if (destination.location.kind === "folder") {
+				const { rootId, relativePath } = destination.location.folder;
+				target = relativePath ? `${rootId}/${relativePath}` : rootId;
+			}
+
 			const task = taskStore.create({
-				organizationId: params.organizationId,
+				organizationId: repository.organizationId,
 				resourceType: "repository",
-				resourceId: params.repositoryShortId,
-				operationKey: params.snapshotId,
-				targetDisplayName: params.repositoryName,
-				targetAgentId: LOCAL_AGENT_ID,
-				input: {
-					kind: "restore",
-					repositoryId: params.repositoryShortId,
-					snapshotId: params.snapshotId,
-					target: params.target,
-				},
+				resourceId: repository.shortId,
+				operationKey: snapshotId,
+				targetDisplayName: repository.name,
+				targetAgentId: getRestoreAgentId(destination),
+				input: { kind: "restore", repositoryId: repository.shortId, snapshotId, target },
 			});
 
 			void runTaskLifecycle({

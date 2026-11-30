@@ -1,16 +1,20 @@
 import * as fs from "node:fs";
-import { realpath } from "node:fs/promises";
+import { lstat, realpath } from "node:fs/promises";
+import { logger } from "@zerobyte/core/node";
 import * as os from "node:os";
 import * as path from "node:path";
 import { reportSourceError } from "./filesystem-paths";
 import { z } from "zod";
-import { MAX_AGENT_TRUSTED_ROOTS } from "@zerobyte/contracts/agent-protocol";
+import {
+	agentTrustedRootSchema,
+	MAX_AGENT_TRUSTED_ROOTS,
+	type AgentTrustedRoot,
+} from "@zerobyte/contracts/agent-protocol";
 import {
 	getLocalFilesystemRootId,
 	trustedRootDescriptorSchema,
 	filesystemSourceSchema,
 	normalizeTrustedSourceRelativePath,
-	type TrustedRootDescriptor,
 	type FilesystemSource,
 } from "@zerobyte/contracts/volumes";
 
@@ -19,6 +23,7 @@ const configuredRootSchema = z.object({
 	label: trustedRootDescriptorSchema.shape.label,
 	path: z.string().trim().min(1),
 	allowBackup: z.boolean().default(true),
+	allowRestore: z.boolean().optional(),
 });
 
 export const configuredRootsSchema = z
@@ -28,7 +33,7 @@ export const configuredRootsSchema = z
 export type ConfiguredRoot = z.infer<typeof configuredRootSchema>;
 
 type TrustedRoot = {
-	descriptor: TrustedRootDescriptor;
+	descriptor: AgentTrustedRoot;
 	canonicalPath: string;
 };
 
@@ -108,10 +113,11 @@ const canonicalizeRoot = (root: ConfiguredRoot): TrustedRoot => {
 		throw new Error(`Trusted root "${root.id}" is not a directory`);
 	}
 
-	const descriptor = trustedRootDescriptorSchema.parse({
+	const descriptor = agentTrustedRootSchema.parse({
 		id: root.id,
 		label: root.label,
 		canBackup: root.allowBackup,
+		...(root.allowRestore && { canRestore: true }),
 	});
 
 	return { descriptor, canonicalPath };
@@ -176,7 +182,7 @@ export const getTrustedRootDescriptors = (registry: TrustedRootRegistry) => {
 
 export const normalizeTrustedRelativePath = normalizeTrustedSourceRelativePath;
 
-const isInsideRoot = (canonicalRoot: string, candidate: string) => {
+export const isInsideRoot = (canonicalRoot: string, candidate: string) => {
 	const relative = path.relative(canonicalRoot, candidate);
 	return (
 		relative === "" || (!relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative))
@@ -218,4 +224,73 @@ export const resolveFilesystemSource = async (registry: TrustedRootRegistry, ref
 		canonicalPath,
 		containmentRootPath: root.canonicalPath,
 	};
+};
+
+const resolvePath = async (absolutePath: string) => {
+	const missingSegments: string[] = [];
+	let candidate = absolutePath;
+
+	for (;;) {
+		let existingPath: string;
+
+		try {
+			existingPath = await realpath(candidate);
+		} catch (error) {
+			const parent = path.dirname(candidate);
+			const isMissing = error instanceof Error && "code" in error && error.code === "ENOENT";
+
+			if (!isMissing || parent === candidate) {
+				throw error;
+			}
+
+			const isDanglingLink = await lstat(candidate).then(
+				() => true,
+				(error: unknown) => {
+					if (error instanceof Error && "code" in error && error.code === "ENOENT") return false;
+					throw error;
+				},
+			);
+			if (isDanglingLink) {
+				throw new Error("Restore path cannot be resolved safely");
+			}
+
+			missingSegments.unshift(path.basename(candidate));
+			candidate = parent;
+			continue;
+		}
+
+		if (missingSegments.includes("..")) {
+			throw new Error("Restore path cannot be resolved safely");
+		}
+
+		return path.join(existingPath, ...missingSegments);
+	}
+};
+
+export const resolveCanonicalPath = (absolutePath: string) =>
+	resolvePath(absolutePath).catch((error: unknown) => {
+		logger.warn("Could not resolve a restore path", error);
+		throw new Error("Restore path cannot be resolved safely");
+	});
+
+export const resolveRestorePath = async (registry: TrustedRootRegistry, target: string, rootId?: string) => {
+	const root = rootId === undefined ? undefined : registry.get(rootId);
+	if (rootId !== undefined && !root?.descriptor.canRestore) {
+		throw new Error("The selected location does not allow restores");
+	}
+
+	const candidate = root ? path.join(root.canonicalPath, normalizeTrustedRelativePath(target)) : target;
+	if (!path.isAbsolute(candidate)) throw new Error("Original restore paths must be absolute");
+
+	const roots = root ? [root] : [...registry.values()];
+	const isAllowed = (entry: string) =>
+		roots.some((root) => root.descriptor.canRestore && isInsideRoot(root.canonicalPath, entry));
+
+	const outsideLocation = "Restore path is outside the locations that allow restores on this machine";
+	if (!isAllowed(candidate)) throw new Error(outsideLocation);
+
+	const canonical = await resolveCanonicalPath(candidate);
+	if (!isAllowed(canonical)) throw new Error(outsideLocation);
+
+	return canonical;
 };

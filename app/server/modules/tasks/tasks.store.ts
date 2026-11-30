@@ -472,6 +472,33 @@ export const taskStore = {
 		});
 	},
 
+	hasCompletedBackupSnapshot: (params: {
+		organizationId: string;
+		scheduleShortIds: string[];
+		agentId: string;
+		snapshotId: string;
+	}) => {
+		const { organizationId, scheduleShortIds, agentId, snapshotId } = params;
+		return (
+			db
+				.select({ id: tasksTable.id })
+				.from(tasksTable)
+				.where(
+					and(
+						eq(tasksTable.organizationId, organizationId),
+						eq(tasksTable.kind, "backup"),
+						eq(tasksTable.resourceType, "backup_schedule"),
+						inArray(tasksTable.resourceId, scheduleShortIds),
+						eq(tasksTable.status, "succeeded"),
+						eq(tasksTable.targetAgentId, agentId),
+						sql`json_extract(${tasksTable.result}, '$.result.snapshot_id') = ${snapshotId}`,
+					),
+				)
+				.limit(1)
+				.get() !== undefined
+		);
+	},
+
 	findById: (params: FindTaskParams): ParsedTask | null => {
 		const row = db
 			.select()

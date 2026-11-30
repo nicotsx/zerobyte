@@ -4,9 +4,8 @@ import { HttpResponse, http, server } from "~/test/msw/server";
 import { cleanup, createTestQueryClient, render, screen, userEvent, waitFor, within } from "~/test/test-utils";
 import { taskChangedEventName } from "~/schemas/task-events";
 import type { TaskOfKind } from "~/client/hooks/use-active-tasks";
-import type { Repository, Snapshot, Volume } from "~/client/lib/types";
-import { fromAny, fromPartial } from "@total-typescript/shoehorn";
-import { getRestoreContext } from "~/client/lib/restore-context";
+import type { Repository, Snapshot } from "~/client/lib/types";
+import { fromAny } from "@total-typescript/shoehorn";
 import { RestoreSnapshotPage } from "~/client/modules/repositories/routes/restore-snapshot";
 
 vi.mock("@tanstack/react-router", async (importOriginal) => {
@@ -170,6 +169,112 @@ afterEach(() => {
 });
 
 describe("RestoreForm", () => {
+	test("selecting an unavailable source replaces the server warning and disables restoring", async () => {
+		server.use(snapshotFilesHandler);
+		render(
+			<RestoreForm
+				repository={fromAny({ shortId: repositoryId, name: "Repo 1" })}
+				snapshot={snapshotFixture(snapshotId)}
+				returnPath="/repositories/repo-1"
+				originalLocationUnavailableReason="Choose a server folder."
+				sourceMachineUnavailable={{ reason: "NAS has no restore-enabled folders.", needsSetup: true }}
+			/>,
+		);
+
+		const serverRadio = await screen.findByRole("radio", { name: "This server" });
+		const sourceRadio = screen.getByRole("radio", { name: "Source machine" });
+		const warning = screen.getByRole("alert");
+		expect(within(warning).getByText("Choose a destination on this server")).toBeTruthy();
+		expect(screen.queryByText("Source machine restore unavailable")).toBeNull();
+
+		await userEvent.click(sourceRadio);
+
+		expect(screen.queryByText("Choose a destination on this server")).toBeNull();
+		expect(within(warning).getByText("Source machine restore unavailable")).toBeTruthy();
+		expect(screen.getByText("NAS has no restore-enabled folders.")).toBeTruthy();
+		expect(screen.getByText("sudo zerobyte-agent folders allow-restore")).toBeTruthy();
+		expect(screen.getByText("ZEROBYTE_AGENT_ROOTS")).toBeTruthy();
+		expect(screen.getByRole("link", { name: "Restore setup guide" })).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Restore All" }).hasAttribute("disabled")).toBe(true);
+		expect(screen.queryByRole("button", { name: "Custom location" })).toBeNull();
+
+		await userEvent.click(serverRadio);
+
+		expect(screen.getByText("Choose a destination on this server")).toBeTruthy();
+		expect(screen.queryByText("Source machine restore unavailable")).toBeNull();
+	});
+
+	test("an offline source disables Restore even when a server restore is available", async () => {
+		server.use(snapshotFilesHandler);
+		render(
+			<RestoreForm
+				repository={fromAny({ shortId: repositoryId, name: "Repo 1" })}
+				snapshot={snapshotFixture(snapshotId)}
+				returnPath="/repositories/repo-1"
+				originalLocationUnavailableReason={null}
+				sourceMachine={{
+					id: "nas",
+					name: "NAS",
+					roots: [{ id: "recovery", label: "Recovery" }],
+					originalLocationUnavailableReason: null,
+				}}
+				sourceMachineUnavailable={{ reason: "NAS is offline.", needsSetup: false }}
+			/>,
+		);
+		const restoreButton = await screen.findByRole("button", { name: "Restore All" });
+		expect(restoreButton.hasAttribute("disabled")).toBe(false);
+
+		await userEvent.click(screen.getByRole("radio", { name: "Source machine (NAS)" }));
+
+		expect(screen.getByText("NAS is offline.")).toBeTruthy();
+		expect(restoreButton.hasAttribute("disabled")).toBe(true);
+		expect(screen.queryByText("sudo zerobyte-agent folders allow-restore")).toBeNull();
+
+		await userEvent.click(screen.getByRole("radio", { name: "This server" }));
+		expect(restoreButton.hasAttribute("disabled")).toBe(false);
+	});
+
+	test("submits a source-machine restore to the selected root and subfolder", async () => {
+		let restoreBody: unknown;
+		server.use(
+			snapshotFilesHandler,
+			http.post("/api/v1/repositories/:shortId/restore", async ({ request }) => {
+				restoreBody = await request.json();
+				return HttpResponse.json({ restoreId: "task-restore", status: "started" }, { status: 202 });
+			}),
+		);
+
+		render(
+			<RestoreForm
+				repository={fromAny({ shortId: repositoryId, name: "Repo 1" })}
+				snapshot={snapshotFixture(snapshotId)}
+				returnPath="/repositories/repo-1"
+				originalLocationUnavailableReason="Choose a server folder."
+				sourceMachine={{
+					id: "nas",
+					name: "NAS",
+					roots: [{ id: "recovery", label: "Recovery" }],
+					originalLocationUnavailableReason: null,
+				}}
+			/>,
+		);
+
+		expect((await screen.findByRole("button", { name: "Restore All" })).hasAttribute("disabled")).toBe(true);
+		await userEvent.click(screen.getByRole("radio", { name: "Source machine (NAS)" }));
+		await userEvent.click(screen.getByRole("button", { name: "Custom location" }));
+		await userEvent.type(screen.getByRole("textbox", { name: "Subfolder (optional)" }), "photos");
+		await userEvent.click(screen.getByRole("button", { name: "Restore All" }));
+
+		await waitFor(() =>
+			expect(restoreBody).toEqual({
+				snapshotId,
+				targetAgentId: "nas",
+				targetFolder: { rootId: "recovery", relativePath: "photos" },
+				overwrite: "always",
+			}),
+		);
+	});
+
 	test("requires a chosen server folder when the snapshot source is not on this server", async () => {
 		let restoreBody: unknown;
 		server.use(
@@ -192,9 +297,7 @@ describe("RestoreForm", () => {
 				returnPath="/repositories/repo-1"
 				queryBasePath="/mnt/project"
 				displayBasePath="/"
-				originalLocationUnavailableReason={
-					getRestoreContext(snapshotFixture(snapshotId)).originalLocationUnavailableReason
-				}
+				originalLocationUnavailableReason="This snapshot's source is not on this server. Restore the files to a folder on this server, or download them."
 			/>,
 		);
 
@@ -535,21 +638,16 @@ describe("RestoreForm", () => {
 				repository={fromAny({ shortId: "repo-1", name: "Repo 1" })}
 				snapshot={snapshotFixture("snap-1")}
 				returnPath="/repositories/repo-1/snap-1"
-				{...getRestoreContext(
-					snapshotFixture("snap-1"),
-					fromPartial<Volume>({
-						sourceKind: "managed",
-						agentId: "local",
-						config: { backend: "directory", path: "/other/root" },
-					}),
-				)}
+				queryBasePath="/mnt/project"
+				displayBasePath="/other/root"
+				originalLocationUnavailableReason="This snapshot was created from paths that do not match its current linked volume. Restore it to a custom location instead."
 			/>,
 			{ withSuspense: true },
 		);
 
 		expect(
 			await screen.findByText(
-				"This snapshot was created from source paths that do not match this Zerobyte server or the current linked volume. Restoring to the original location is unavailable. Restore it to a custom location, or download it instead.",
+				"This snapshot was created from paths that do not match its current linked volume. Restore it to a custom location instead.",
 			),
 		).toBeTruthy();
 		expect(screen.getByRole("button", { name: "Original path on this server" }).hasAttribute("disabled")).toBe(

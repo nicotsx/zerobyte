@@ -351,7 +351,7 @@ export const agentsService = {
 	revokeRemoteAgentToken,
 	markAgentConnecting,
 	markAgentOnline,
-	isBackupDispatchFenced: (agentId: string) => agentUpdates.isBackupDispatchFenced(agentId),
+	isJobDispatchFenced: (agentId: string) => agentUpdates.isJobDispatchFenced(agentId),
 	markAgentProtocolRejected,
 	markAgentSeen,
 	markAgentOffline,

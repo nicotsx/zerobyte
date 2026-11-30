@@ -56,11 +56,12 @@ export const createControllerSession = (
 	const runningJobsRef = Effect.runSync(Ref.make<Map<string, RunningJob>>(new Map()));
 
 	const { trustedRoots, builtinLocal = false, excludedPaths = [] } = options;
+	const trustedRootDescriptors = getTrustedRootDescriptors(trustedRoots);
 	const capabilities: AgentCapabilities = {
 		agentVersion: process.env.ZEROBYTE_AGENT_VERSION ?? "dev",
 		resticVersion: options.resticVersion,
-		restore: builtinLocal,
-		trustedRoots: getTrustedRootDescriptors(trustedRoots),
+		restore: builtinLocal || trustedRootDescriptors.some((root) => root.canRestore),
+		trustedRoots: trustedRootDescriptors,
 		updateTrial: options.updateTrial,
 		selfUpdate: options.updateJobs && !builtinLocal ? "systemd" : undefined,
 	};
@@ -124,10 +125,9 @@ export const createControllerSession = (
 	const setRunningJob = (jobId: string, job: RunningJob) =>
 		Effect.gen(function* () {
 			if (isClosed) return yield* new UpdateCommitting();
-			if (job.kind === "backup") {
-				const rejection = options.updateJobs?.admit(job.scheduleId);
-				if (rejection) return yield* rejection;
-			}
+			const scheduleId = job.kind === "backup" ? job.scheduleId : undefined;
+			const rejection = options.updateJobs?.admit(jobId, scheduleId);
+			if (rejection) return yield* rejection;
 
 			yield* Ref.update(runningJobsRef, (current) => new Map(current).set(jobId, job));
 		});
@@ -142,17 +142,14 @@ export const createControllerSession = (
 		Ref.update(runningJobsRef, (current) => {
 			const next = new Map(current);
 
-			const job = next.get(jobId);
-			if (job?.kind === "backup") options.updateJobs?.finish(job.scheduleId);
-
-			next.delete(jobId);
+			if (next.delete(jobId)) options.updateJobs?.finish(jobId);
 			return next;
 		});
 
 	const offerOutbound = (message: AgentMessage) => {
 		return Effect.gen(function* () {
 			const wire = yield* Effect.try(() => createAgentMessage(message.type, message.payload));
-			const terminalJobMessage = /^backup\.(completed|failed|cancelled)$/.test(message.type);
+			const terminalJobMessage = /^(backup|restore)\.(completed|failed|cancelled)$/.test(message.type);
 			if (!options.updateJobs || !terminalJobMessage) return yield* Queue.offer(outboundQueue, { message, wire });
 
 			const sent = yield* Deferred.make<void>();
@@ -173,18 +170,16 @@ export const createControllerSession = (
 	};
 
 	const commandContext: ControllerCommandContext = {
-		allowRestore: builtinLocal,
-		startBackupJob: (jobId, job, run) => {
-			const backup = run.pipe(Effect.ensuring(deleteRunningJob(jobId)), Effect.interruptible);
-			const fork = options.updateJobs ? options.updateJobs.fork(backup) : Effect.forkChild(backup);
+		builtinLocal,
+		startJob: (jobId, job, run) => {
+			const execution = run.pipe(Effect.ensuring(deleteRunningJob(jobId)), Effect.interruptible);
+			const fork = options.updateJobs ? options.updateJobs.fork(execution) : Effect.forkChild(execution);
 
 			return setRunningJob(jobId, job).pipe(Effect.andThen(fork), Effect.asVoid, Effect.uninterruptible);
 		},
 		trustedRoots,
 		resticDeps: sessionResticDeps,
 		getRunningJob,
-		setRunningJob,
-		deleteRunningJob,
 		offerOutbound,
 	};
 

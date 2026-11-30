@@ -119,6 +119,7 @@ const restoreRunSchema = z.object({
 	type: z.literal("restore.run"),
 	payload: restoreIdentitySchema.extend({
 		target: z.string(),
+		targetRootId: filesystemSourceSchema.shape.rootId.optional(),
 		repositoryConfig: repositoryConfigSchema,
 		runtime: commandRuntimeSchema,
 		options: z.object({
@@ -178,6 +179,9 @@ const heartbeatPingSchema = z.object({
 	payload: z.object({ sentAt: z.number() }),
 });
 
+export const agentTrustedRootSchema = trustedRootDescriptorSchema.extend({ canRestore: z.boolean().optional() });
+export type AgentTrustedRoot = z.infer<typeof agentTrustedRootSchema>;
+
 export const agentCapabilitiesSchema = z
 	.object({
 		hostname: z.string().optional(),
@@ -190,7 +194,7 @@ export const agentCapabilitiesSchema = z
 			.object({ requestId: z.uuid(), attemptId: z.uuid(), locallyAccepted: z.literal(true).optional() })
 			.optional()
 			.catch(undefined),
-		trustedRoots: z.array(trustedRootDescriptorSchema).max(MAX_AGENT_TRUSTED_ROOTS).optional(),
+		trustedRoots: z.array(agentTrustedRootSchema).max(MAX_AGENT_TRUSTED_ROOTS).optional(),
 	})
 	.catchall(z.unknown());
 

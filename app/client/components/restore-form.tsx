@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useId, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { AlertTriangle, CheckCircle2, ChevronDown, Circle, Download, RotateCcw, Square } from "lucide-react";
 import { Button } from "~/client/components/ui/button";
@@ -23,6 +23,7 @@ import { RestoreProgress } from "~/client/components/restore-progress";
 import { cancelTaskMutation, restoreSnapshotMutation } from "~/client/api-client/@tanstack/react-query.gen";
 import { useRestoreTask } from "~/client/modules/repositories/restore-tasks";
 import { OVERWRITE_MODES, type OverwriteMode } from "@zerobyte/core/restic";
+import type { GetSnapshotDetailsResponse } from "~/client/api-client";
 import type { Repository, Snapshot } from "~/client/lib/types";
 import { handleRepositoryError } from "~/client/lib/errors";
 import { useNavigate } from "@tanstack/react-router";
@@ -38,6 +39,8 @@ interface RestoreFormProps {
 	queryBasePath?: string;
 	displayBasePath?: string;
 	originalLocationUnavailableReason: string | null;
+	sourceMachine?: GetSnapshotDetailsResponse["restore"]["sourceMachine"];
+	sourceMachineUnavailable?: GetSnapshotDetailsResponse["restore"]["sourceMachineUnavailable"];
 }
 
 export function RestoreForm({
@@ -47,18 +50,35 @@ export function RestoreForm({
 	queryBasePath,
 	displayBasePath,
 	originalLocationUnavailableReason,
+	sourceMachine,
+	sourceMachineUnavailable,
 }: RestoreFormProps) {
 	const snapshotId = snapshot.short_id;
 	const navigate = useNavigate();
 	const { formatDateTime } = useTimeFormat();
 
 	const snapshotBasePath = queryBasePath ?? "/";
-	const restoreRequiresCustomTarget = originalLocationUnavailableReason !== null;
+	const machineGroupName = useId();
+	const [restoreOnSource, setRestoreOnSource] = useState(false);
+	const machine = restoreOnSource && !sourceMachineUnavailable ? sourceMachine : null;
+	const sourceRestoreBlocked = restoreOnSource && !machine;
+	const machineName = machine?.name ?? "this server";
+	const originalLocationReason = machine
+		? machine.originalLocationUnavailableReason
+		: originalLocationUnavailableReason;
+	const restoreRequiresCustomTarget = originalLocationReason !== null;
+	const warningTitle = sourceRestoreBlocked
+		? "Source machine restore unavailable"
+		: `Choose a destination on ${machineName}`;
+	const warningReason = sourceRestoreBlocked
+		? (sourceMachineUnavailable?.reason ?? "This snapshot has no remote source machine.")
+		: originalLocationReason;
 
 	const [requestedRestoreLocation, setRestoreLocation] = useState<RestoreLocation>(
 		restoreRequiresCustomTarget ? "custom" : "original",
 	);
 	const [customTargetPath, setCustomTargetPath] = useState("");
+	const [targetRootId, setTargetRootId] = useState(sourceMachine?.roots[0]?.id ?? "");
 	const [overwriteMode, setOverwriteMode] = useState<OverwriteMode>("always");
 	const [showAdvanced, setShowAdvanced] = useState(false);
 	const [excludeXattr, setExcludeXattr] = useState("");
@@ -67,10 +87,17 @@ export function RestoreForm({
 	const [selectedPathKind, setSelectedPathKind] = useState<"file" | "dir" | null>(null);
 
 	const trimmedCustomTargetPath = customTargetPath.trim();
-	const hasCustomTargetPath = trimmedCustomTargetPath !== "";
+	const hasCustomTarget = machine ? !!targetRootId : trimmedCustomTargetPath !== "";
 	const selectedPathCount = selectedPaths.size;
 	const restoreLocation = restoreRequiresCustomTarget ? "custom" : requestedRestoreLocation;
-	const canRestore = restoreLocation === "original" || hasCustomTargetPath;
+	const canRestore = !sourceRestoreBlocked && (restoreLocation === "original" || hasCustomTarget);
+
+	const selectRestoreMachine = (onSource: boolean) => {
+		setRestoreOnSource(onSource);
+		setCustomTargetPath("");
+		const reason = onSource ? sourceMachine?.originalLocationUnavailableReason : originalLocationUnavailableReason;
+		setRestoreLocation(reason === null ? "original" : "custom");
+	};
 
 	const {
 		data: restoreStart,
@@ -107,7 +134,15 @@ export function RestoreForm({
 			.map((value) => value.trim())
 			.filter(Boolean);
 
-		const targetPath = restoreLocation === "custom" ? trimmedCustomTargetPath : undefined;
+		let targetPath: string | undefined;
+		let targetFolder: { rootId: string; relativePath: string } | undefined;
+		if (restoreLocation === "custom") {
+			if (machine) {
+				targetFolder = { rootId: targetRootId, relativePath: trimmedCustomTargetPath };
+			} else {
+				targetPath = trimmedCustomTargetPath;
+			}
+		}
 
 		const includePaths = Array.from(selectedPaths);
 
@@ -122,6 +157,8 @@ export function RestoreForm({
 				selectedItemKind: includePaths.length === 1 ? (selectedPathKind ?? undefined) : undefined,
 				excludeXattr: excludeXattrValues.length > 0 ? excludeXattrValues : undefined,
 				targetPath,
+				targetAgentId: machine?.id,
+				targetFolder,
 				overwrite: overwriteMode,
 			},
 		});
@@ -132,6 +169,8 @@ export function RestoreForm({
 		canRestore,
 		restoreLocation,
 		trimmedCustomTargetPath,
+		machine,
+		targetRootId,
 		selectedPaths,
 		selectedPathKind,
 		overwriteMode,
@@ -246,77 +285,155 @@ export function RestoreForm({
 				<div className="space-y-6">
 					{isRestoreRunning && <RestoreProgress progress={restoreProgress} />}
 
-					{restoreRequiresCustomTarget && (
+					{(sourceRestoreBlocked || restoreRequiresCustomTarget) && (
 						<Alert variant="warning">
 							<AlertTriangle className="size-4" />
-							<AlertTitle>Choose a destination on this server</AlertTitle>
-							<AlertDescription>{originalLocationUnavailableReason}</AlertDescription>
+							<AlertTitle>{warningTitle}</AlertTitle>
+							<AlertDescription>
+								<p>{warningReason}</p>
+								{sourceRestoreBlocked && sourceMachineUnavailable?.needsSetup && (
+									<>
+										<p>
+											On a Linux agent, run <code>sudo zerobyte-agent folders allow-restore</code>{" "}
+											and choose the folders Zerobyte may restore into.
+										</p>
+										<p>
+											For Docker Compose, set <code>"allowRestore": true</code> on a root in{" "}
+											<code>ZEROBYTE_AGENT_ROOTS</code>, make its mount writable, and recreate the
+											agent container.
+										</p>
+										<a
+											className="underline underline-offset-4"
+											href="https://zerobyte.app/docs/guides/remote-agents#restore-on-the-source-machine"
+											target="_blank"
+											rel="noreferrer"
+										>
+											Restore setup guide
+										</a>
+										<p>
+											Update the agent if it lacks this command. Reload this page after it
+											reconnects.
+										</p>
+									</>
+								)}
+							</AlertDescription>
 						</Alert>
 					)}
 
 					<Card>
 						<CardHeader>
 							<CardTitle>Restore Location</CardTitle>
-							<CardDescription>
-								Destination: This server. Choose a folder on this server to restore the files.
-							</CardDescription>
 						</CardHeader>
 						<CardContent className="space-y-4">
-							<fieldset className="min-w-0 grid grid-cols-1 gap-2" aria-label="Restore destination">
-								<Button
-									type="button"
-									variant={restoreLocation === "original" ? "secondary" : "outline"}
-									size="sm"
-									className={cn(
-										"justify-start",
-										restoreLocation === "original" && "border-primary bg-primary/5",
-									)}
-									aria-pressed={restoreLocation === "original"}
-									onClick={() => setRestoreLocation("original")}
-									disabled={!!restoreRequiresCustomTarget}
-								>
-									<span className="flex items-center gap-2">
-										<CheckCircle2
-											size={16}
-											className={cn({ hidden: restoreLocation !== "original" })}
-										/>
-										<Circle size={16} className={cn({ hidden: restoreLocation === "original" })} />
-										Original path on this server
-									</span>
-								</Button>
-								<Button
-									type="button"
-									variant={restoreLocation === "custom" ? "secondary" : "outline"}
-									size="sm"
-									className={cn(
-										"justify-start",
-										restoreLocation === "custom" && "border-primary bg-primary/5",
-									)}
-									aria-pressed={restoreLocation === "custom"}
-									onClick={() => setRestoreLocation("custom")}
-								>
-									<span className="flex items-center gap-2">
-										<CheckCircle2
-											size={16}
-											className={cn({ hidden: restoreLocation !== "custom" })}
-										/>
-										<Circle size={16} className={cn({ hidden: restoreLocation === "custom" })} />
-										Custom location
-									</span>
-								</Button>
+							<fieldset className="min-w-0 space-y-2">
+								<legend className="mb-2 text-sm font-medium">Machine</legend>
+								<label className="flex items-center gap-2 text-sm">
+									<input
+										type="radio"
+										className="size-4 accent-primary"
+										name={machineGroupName}
+										checked={!restoreOnSource}
+										onChange={() => selectRestoreMachine(false)}
+									/>
+									This server
+								</label>
+								<label className="flex items-center gap-2 text-sm">
+									<input
+										type="radio"
+										className="size-4 accent-primary"
+										name={machineGroupName}
+										checked={restoreOnSource}
+										onChange={() => selectRestoreMachine(true)}
+									/>
+									Source machine{sourceMachine ? ` (${sourceMachine.name})` : ""}
+								</label>
 							</fieldset>
-							{restoreLocation === "custom" && (
+							{!sourceRestoreBlocked && (
+								<fieldset className="min-w-0 grid grid-cols-1 gap-2" aria-label="Restore destination">
+									<Button
+										type="button"
+										variant={restoreLocation === "original" ? "secondary" : "outline"}
+										size="sm"
+										className={cn(
+											"justify-start",
+											restoreLocation === "original" && "border-primary bg-primary/5",
+										)}
+										aria-pressed={restoreLocation === "original"}
+										onClick={() => setRestoreLocation("original")}
+										disabled={!!restoreRequiresCustomTarget}
+									>
+										<span className="flex items-center gap-2">
+											<CheckCircle2
+												size={16}
+												className={cn({ hidden: restoreLocation !== "original" })}
+											/>
+											<Circle
+												size={16}
+												className={cn({ hidden: restoreLocation === "original" })}
+											/>
+											Original path on {machineName}
+										</span>
+									</Button>
+									<Button
+										type="button"
+										variant={restoreLocation === "custom" ? "secondary" : "outline"}
+										size="sm"
+										className={cn(
+											"justify-start",
+											restoreLocation === "custom" && "border-primary bg-primary/5",
+										)}
+										aria-pressed={restoreLocation === "custom"}
+										onClick={() => setRestoreLocation("custom")}
+									>
+										<span className="flex items-center gap-2">
+											<CheckCircle2
+												size={16}
+												className={cn({ hidden: restoreLocation !== "custom" })}
+											/>
+											<Circle
+												size={16}
+												className={cn({ hidden: restoreLocation === "custom" })}
+											/>
+											Custom location
+										</span>
+									</Button>
+								</fieldset>
+							)}
+							{!sourceRestoreBlocked && restoreLocation === "custom" && (
 								<div className="space-y-2">
-									<FolderSelector value={customTargetPath} onChange={setCustomTargetPath} />
+									{machine ? (
+										<>
+											<Label htmlFor="restore-root">Restore location</Label>
+											<Select value={targetRootId} onValueChange={setTargetRootId}>
+												<SelectTrigger id="restore-root">
+													<SelectValue placeholder="Choose a location" />
+												</SelectTrigger>
+												<SelectContent>
+													{machine.roots.map((root) => (
+														<SelectItem key={root.id} value={root.id}>
+															{root.label}
+														</SelectItem>
+													))}
+												</SelectContent>
+											</Select>
+											<Label htmlFor="restore-relative-path">Subfolder (optional)</Label>
+											<Input
+												id="restore-relative-path"
+												value={customTargetPath}
+												onChange={(event) => setCustomTargetPath(event.target.value)}
+											/>
+										</>
+									) : (
+										<FolderSelector value={customTargetPath} onChange={setCustomTargetPath} />
+									)}
 									<p className="text-xs text-muted-foreground">
 										Files will be restored directly to this path
 									</p>
 								</div>
 							)}
-							{restoreLocation === "original" && (
+							{!sourceRestoreBlocked && restoreLocation === "original" && (
 								<p className="text-xs text-muted-foreground break-words">
-									Restore to the original paths on this server, starting at{" "}
-									<code>{snapshotBasePath}</code>.
+									Restore to the original paths on {machineName}.
 								</p>
 							)}
 						</CardContent>
