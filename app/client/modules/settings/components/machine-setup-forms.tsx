@@ -1,9 +1,10 @@
 import { Link } from "@tanstack/react-router";
 import { toControllerOrigin } from "@zerobyte/contracts/agent-connection";
 import { ArrowRight, Check, Copy, TriangleAlert } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { CreateRemoteAgentResponse } from "~/client/api-client/types.gen";
 import { Alert, AlertDescription, AlertTitle } from "~/client/components/ui/alert";
+import { Checkbox } from "~/client/components/ui/checkbox";
 import { Button } from "~/client/components/ui/button";
 import { Input } from "~/client/components/ui/input";
 import { Label } from "~/client/components/ui/label";
@@ -155,6 +156,8 @@ export function DeploymentInstructions({
 }) {
 	const insecure = toControllerOrigin(credential.controllerUrl).startsWith("http:");
 	const machineName = getMachineDisplayName(credential.agent.name);
+	const [allowRestore, setAllowRestore] = useState(false);
+	const allowRestoreId = useId();
 
 	return (
 		<div className="min-w-0 space-y-6">
@@ -201,6 +204,21 @@ export function DeploymentInstructions({
 									: `Save this as compose.yaml on ${machineName}`
 							}
 						>
+							{!reconnecting && (
+								<label htmlFor={allowRestoreId} className="flex items-start gap-2 text-sm">
+									<Checkbox
+										id={allowRestoreId}
+										checked={allowRestore}
+										onCheckedChange={(checked) => setAllowRestore(checked === true)}
+									/>
+									<span>
+										Allow restores into this folder
+										<span className="block text-muted-foreground">
+											The container can write to this mount when enabled.
+										</span>
+									</span>
+								</label>
+							)}
 							<CopyField
 								label="Docker Compose configuration"
 								filename="compose.yaml"
@@ -209,6 +227,7 @@ export function DeploymentInstructions({
 									credential.controllerUrl,
 									credential.token,
 									machineName,
+									!reconnecting && allowRestore,
 								).trimEnd()}
 							/>
 							{!reconnecting && (

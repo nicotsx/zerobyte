@@ -208,7 +208,7 @@ export const createAgentController = (onEvent: (event: AgentManagerEvent) => voi
 				agentId,
 				(connection) =>
 					connection.canBackup(payload.organizationId) &&
-					(agentId === LOCAL_AGENT_ID || !agentsService.isBackupDispatchFenced(agentId)),
+					(agentId === LOCAL_AGENT_ID || !agentsService.isJobDispatchFenced(agentId)),
 				() => ({ type: "backup.run", payload }),
 			),
 
@@ -222,7 +222,9 @@ export const createAgentController = (onEvent: (event: AgentManagerEvent) => voi
 		sendRestore: (agentId: string, payload: RestoreRunPayload) =>
 			dispatch(
 				agentId,
-				(connection) => connection.canRestore(payload.organizationId),
+				(connection) =>
+					connection.canRestore(payload.organizationId, payload.targetRootId) &&
+					(agentId === LOCAL_AGENT_ID || !agentsService.isJobDispatchFenced(agentId)),
 				() => ({ type: "restore.run", payload }),
 			),
 

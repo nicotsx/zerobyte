@@ -13,6 +13,7 @@ import {
 	createAgentMessage,
 	parseAgentMessage,
 	parseControllerMessage,
+	type AgentMessage,
 	type FilesystemCommand,
 	type FilesystemCommandResponsePayload,
 	type RestoreRunPayload,
@@ -24,6 +25,7 @@ import type { AgentIdentity } from "../helpers/tokens";
 import { LOCAL_AGENT_ID, LOCAL_AGENT_KIND, LOCAL_AGENT_NAME } from "../constants";
 
 const agentsServiceMocks = vi.hoisted(() => ({
+	isJobDispatchFenced: vi.fn(() => false),
 	markAgentConnecting: vi.fn((): Promise<unknown> => Promise.resolve({ id: "registered" })),
 	markAgentOnline: vi.fn((): Promise<unknown> => Promise.resolve({ id: "registered" })),
 	markAgentSeen: vi.fn((): Promise<unknown> => Promise.resolve(undefined)),
@@ -145,7 +147,11 @@ const connect = (controller: AgentController, socket: TestSocket, data: AgentCon
 const deliver = (controller: AgentController, socket: TestSocket, message: string) =>
 	controller.socket.message(socket.data, socket, message);
 
-const markReady = async (controller: AgentController, socket: TestSocket, payload = readyPayload) => {
+const markReady = async (
+	controller: AgentController,
+	socket: TestSocket,
+	payload: Extract<AgentMessage, { type: "agent.ready" }>["payload"] = readyPayload,
+) => {
 	await deliver(controller, socket, createAgentMessage("agent.ready", { ...payload, agentId: socket.data.agentId }));
 	await expect(run(controller.waitForReady(socket.data.agentId, "1 second"))).resolves.toBe(true);
 };
@@ -170,6 +176,7 @@ const deferred = <Value = void>() => {
 };
 
 beforeEach(() => {
+	agentsServiceMocks.isJobDispatchFenced.mockReset().mockReturnValue(false);
 	agentsServiceMocks.markAgentConnecting.mockReset().mockResolvedValue({ id: "registered" });
 	agentsServiceMocks.markAgentOnline.mockReset().mockResolvedValue({ id: "registered" });
 	agentsServiceMocks.markAgentSeen.mockReset().mockResolvedValue(undefined);
@@ -991,6 +998,40 @@ describe("Message admission", () => {
 		expect(sentMessages(socket).map((message) => message.type)).not.toContain("restore.run");
 
 		await run(controller.stop);
+	});
+
+	test("sends restores to an opted-in remote agent in the repository organization", async () => {
+		mockServe();
+
+		const { controller } = await startController();
+		const socket = createSocket("remote-restore-connection", "remote-agent");
+		const data = { ...socket.data, organizationId: "org-1", agentKind: "remote" as const, credentialVersion: 1 };
+		const payload = { ...restorePayload, target: "recovered", targetRootId: "restore" };
+
+		await connect(controller, socket, data);
+		await markReady(controller, socket, {
+			...readyPayload,
+			capabilities: {
+				restore: true,
+				trustedRoots: [{ id: "restore", label: "Restore", canBackup: false, canRestore: true }],
+			},
+		});
+		try {
+			await expect(
+				run(controller.sendRestore(data.agentId, { ...payload, organizationId: "other-org" })),
+			).resolves.toBe(false);
+			await expect(
+				run(controller.sendRestore(data.agentId, { ...payload, targetRootId: "unknown" })),
+			).resolves.toBe(false);
+			agentsServiceMocks.isJobDispatchFenced.mockReturnValue(true);
+			await expect(run(controller.sendRestore(data.agentId, payload))).resolves.toBe(false);
+
+			agentsServiceMocks.isJobDispatchFenced.mockReturnValue(false);
+			await expect(run(controller.sendRestore(data.agentId, payload))).resolves.toBe(true);
+			await vi.waitFor(() => expect(sentMessages(socket)).toContainEqual({ type: "restore.run", payload }));
+		} finally {
+			await run(controller.stop);
+		}
 	});
 
 	test("admission rejects capability and organization mismatches while cancels only need readiness", async () => {

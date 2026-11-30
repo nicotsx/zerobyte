@@ -134,7 +134,23 @@ In **Sources**, create a source and choose **Another machine**. Select your conn
 
 Save the source, then create a backup job using it. Choose a repository that the remote machine can reach and set your schedule. Local and rclone repositories aren't available for remote sources because they rely on paths or configuration on the Zerobyte server.
 
-Restores currently run on the Zerobyte server. To recover files from a remote backup, restore them to a custom location on the server or download them, then copy them back to the remote machine.
+### Restore on the source machine
+
+Update both the server and the source agent before using direct restore. Each destination needs explicit permission on the agent because restoring can overwrite files in that folder.
+
+**Linux installer.** Run this command on the source machine. Choose an existing backup folder to allow restores there, or choose a separate recovery folder. The command saves the permission and restarts the installed agent.
+
+```bash
+sudo zerobyte-agent folders allow-restore
+```
+
+You can pass paths directly, for example `sudo zerobyte-agent folders allow-restore /srv/recovery`. Run `sudo zerobyte-agent folders list` to see which folders allow backups and restores.
+
+**Docker Compose.** For new deployments, select **Allow restores into this folder** when copying the Compose configuration from Zerobyte. For existing deployments, open the Compose file on the source machine and add `"allowRestore": true` to the root in `ZEROBYTE_AGENT_ROOTS`. Keep its existing ID and use its container path, such as `/data`. Change the matching bind mount from `:ro` to `:rw` and run `docker compose up -d agent`. You can also keep your backup mount read-only and add a separate writable recovery mount with `"allowBackup": false, "allowRestore": true` on that root.
+
+Once the agent reconnects, reload the restore page and select **Source machine**. The agent must be online and able to reach the repository. Zerobyte also needs a matching backup run in its history, and the backup job must still link the same machine and repository. The restore page explains when one of these conditions is missing.
+
+Choose **Original path** to restore files to their original locations inside restore-enabled roots. For a custom destination, select a restore-enabled root and optionally enter a subfolder relative to it. Restoring to **This server** and downloading the snapshot are also available.
 
 ## Check the agent
 
