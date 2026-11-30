@@ -1,10 +1,10 @@
-import { useCallback, useId, useState } from "react";
+import { useCallback, useState, type ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { AlertTriangle, CheckCircle2, ChevronDown, Circle, Download, RotateCcw, Square } from "lucide-react";
+import { AlertTriangle, ChevronRight, Download, RotateCcw, Square } from "lucide-react";
 import { Button } from "~/client/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "~/client/components/ui/tooltip";
-import { Alert, AlertDescription, AlertTitle } from "~/client/components/ui/alert";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "~/client/components/ui/card";
+import { Card, CardContent } from "~/client/components/ui/card";
+import { SegmentedControl } from "~/client/components/ui/segmented-control";
 import { Input } from "~/client/components/ui/input";
 import { Label } from "~/client/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "~/client/components/ui/select";
@@ -18,6 +18,11 @@ import {
 	AlertDialogTitle,
 } from "~/client/components/ui/alert-dialog";
 import { FolderSelector } from "~/client/components/folder-selector";
+import {
+	RestoreDestinationPicker,
+	getRestoreDestinationOptions,
+	type RestoreDestinationId,
+} from "~/client/components/restore-destination";
 import { SnapshotTreeBrowser } from "~/client/components/file-browsers/snapshot-tree-browser";
 import { RestoreProgress } from "~/client/components/restore-progress";
 import { cancelTaskMutation, restoreSnapshotMutation } from "~/client/api-client/@tanstack/react-query.gen";
@@ -30,7 +35,32 @@ import { useNavigate } from "@tanstack/react-router";
 import { cn } from "~/client/lib/utils";
 import { useTimeFormat } from "~/client/lib/datetime";
 
-type RestoreLocation = "original" | "custom";
+const overwriteOptions: Array<{ value: OverwriteMode; label: string; description: string; summary: string }> = [
+	{
+		value: OVERWRITE_MODES.always,
+		label: "Always",
+		description: "Existing files are replaced with the snapshot version.",
+		summary: "Always overwritten",
+	},
+	{
+		value: OVERWRITE_MODES.ifChanged,
+		label: "If changed",
+		description: "Existing files are replaced only when their content differs from the snapshot.",
+		summary: "Overwritten if the content changed",
+	},
+	{
+		value: OVERWRITE_MODES.ifNewer,
+		label: "If newer",
+		description: "Existing files are replaced only when the snapshot version is newer.",
+		summary: "Overwritten if the snapshot is newer",
+	},
+	{
+		value: OVERWRITE_MODES.never,
+		label: "Never",
+		description: "Existing files are kept. Only missing files are restored.",
+		summary: "Never overwritten",
+	},
+];
 
 interface RestoreFormProps {
 	repository: Repository;
@@ -58,26 +88,17 @@ export function RestoreForm({
 	const { formatDateTime } = useTimeFormat();
 
 	const snapshotBasePath = queryBasePath ?? "/";
-	const machineGroupName = useId();
-	const [restoreOnSource, setRestoreOnSource] = useState(false);
-	const machine = restoreOnSource && !sourceMachineUnavailable ? sourceMachine : null;
-	const sourceRestoreBlocked = restoreOnSource && !machine;
-	const machineName = machine?.name ?? "this server";
-	const originalLocationReason = machine
-		? machine.originalLocationUnavailableReason
-		: originalLocationUnavailableReason;
-	const restoreRequiresCustomTarget = originalLocationReason !== null;
-	const warningTitle = sourceRestoreBlocked
-		? "Source machine restore unavailable"
-		: `Choose a destination on ${machineName}`;
-	const warningReason = sourceRestoreBlocked
-		? (sourceMachineUnavailable?.reason ?? "This snapshot has no remote source machine.")
-		: originalLocationReason;
 
-	const [requestedRestoreLocation, setRestoreLocation] = useState<RestoreLocation>(
-		restoreRequiresCustomTarget ? "custom" : "original",
-	);
-	const [customTargetPath, setCustomTargetPath] = useState("");
+	const destinationOptions = getRestoreDestinationOptions({
+		originalLocationUnavailableReason,
+		sourceMachine,
+		sourceMachineUnavailable,
+	});
+	const availableDestinations = destinationOptions.filter((option) => option.unavailableReason === null);
+
+	const [requestedDestination, setRequestedDestination] = useState<RestoreDestinationId | null>(null);
+	const [serverTargetPath, setServerTargetPath] = useState("");
+	const [sourceSubfolder, setSourceSubfolder] = useState("");
 	const [targetRootId, setTargetRootId] = useState(sourceMachine?.roots[0]?.id ?? "");
 	const [overwriteMode, setOverwriteMode] = useState<OverwriteMode>("always");
 	const [showAdvanced, setShowAdvanced] = useState(false);
@@ -86,18 +107,17 @@ export function RestoreForm({
 	const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set());
 	const [selectedPathKind, setSelectedPathKind] = useState<"file" | "dir" | null>(null);
 
-	const trimmedCustomTargetPath = customTargetPath.trim();
-	const hasCustomTarget = machine ? !!targetRootId : trimmedCustomTargetPath !== "";
-	const selectedPathCount = selectedPaths.size;
-	const restoreLocation = restoreRequiresCustomTarget ? "custom" : requestedRestoreLocation;
-	const canRestore = !sourceRestoreBlocked && (restoreLocation === "original" || hasCustomTarget);
+	const requestedOption = availableDestinations.find((option) => option.id === requestedDestination);
+	const destination = (requestedOption ?? availableDestinations[0])?.id ?? null;
+	const restoresOnSource = !!sourceMachine && destination !== "serverFolder";
 
-	const selectRestoreMachine = (onSource: boolean) => {
-		setRestoreOnSource(onSource);
-		setCustomTargetPath("");
-		const reason = onSource ? sourceMachine?.originalLocationUnavailableReason : originalLocationUnavailableReason;
-		setRestoreLocation(reason === null ? "original" : "custom");
-	};
+	const trimmedServerTargetPath = serverTargetPath.trim();
+	const selectedPathCount = selectedPaths.size;
+
+	const missingFolder =
+		(destination === "serverFolder" && trimmedServerTargetPath === "") ||
+		(destination === "sourceFolder" && !targetRootId);
+	const canRestore = destination !== null && !missingFolder;
 
 	const {
 		data: restoreStart,
@@ -134,15 +154,9 @@ export function RestoreForm({
 			.map((value) => value.trim())
 			.filter(Boolean);
 
-		let targetPath: string | undefined;
-		let targetFolder: { rootId: string; relativePath: string } | undefined;
-		if (restoreLocation === "custom") {
-			if (machine) {
-				targetFolder = { rootId: targetRootId, relativePath: trimmedCustomTargetPath };
-			} else {
-				targetPath = trimmedCustomTargetPath;
-			}
-		}
+		const targetPath = destination === "serverFolder" ? trimmedServerTargetPath : undefined;
+		const targetFolder =
+			destination === "sourceFolder" ? { rootId: targetRootId, relativePath: sourceSubfolder.trim() } : undefined;
 
 		const includePaths = Array.from(selectedPaths);
 
@@ -157,7 +171,7 @@ export function RestoreForm({
 				selectedItemKind: includePaths.length === 1 ? (selectedPathKind ?? undefined) : undefined,
 				excludeXattr: excludeXattrValues.length > 0 ? excludeXattrValues : undefined,
 				targetPath,
-				targetAgentId: machine?.id,
+				targetAgentId: restoresOnSource ? sourceMachine.id : undefined,
 				targetFolder,
 				overwrite: overwriteMode,
 			},
@@ -167,9 +181,11 @@ export function RestoreForm({
 		snapshotId,
 		excludeXattr,
 		canRestore,
-		restoreLocation,
-		trimmedCustomTargetPath,
-		machine,
+		destination,
+		restoresOnSource,
+		sourceMachine,
+		trimmedServerTargetPath,
+		sourceSubfolder,
 		targetRootId,
 		selectedPaths,
 		selectedPathKind,
@@ -203,6 +219,11 @@ export function RestoreForm({
 		resetRestoreMutation();
 	}, [clearFinishedRestoreTask, resetRestoreMutation]);
 
+	const clearSelection = () => {
+		setSelectedPaths(new Set());
+		setSelectedPathKind(null);
+	};
+
 	const canDownload = selectedPathCount <= 1;
 	const isRestoreRunning = isRestoring || isRestoreTaskRunning;
 	const restoreSucceeded = finishedRestoreTask?.status === "succeeded";
@@ -225,269 +246,170 @@ export function RestoreForm({
 		return "Restore All";
 	}
 
+	const filesSummary =
+		selectedPathCount === 0
+			? "Whole snapshot"
+			: `${selectedPathCount} selected ${selectedPathCount === 1 ? "item" : "items"}`;
+
+	const overwriteOption = overwriteOptions.find((option) => option.value === overwriteMode);
+
+	const selectedRoot = sourceMachine?.roots.find((root) => root.id === targetRootId);
+	const trimmedSourceSubfolder = sourceSubfolder.trim().replace(/^\/+|\/+$/g, "");
+	const destinationMachine = restoresOnSource ? sourceMachine.name : "this server";
+
+	let destinationSummary: string | null = "Original location";
+	if (destination === "serverFolder") {
+		destinationSummary = trimmedServerTargetPath || null;
+	} else if (destination === "sourceFolder") {
+		const folderParts = [selectedRoot?.label, trimmedSourceSubfolder].filter(Boolean);
+		destinationSummary = selectedRoot ? folderParts.join("/") : null;
+	}
+
 	return (
-		<div className="space-y-6">
-			<div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-				<div>
+		<div className="@container space-y-6">
+			<div className="flex flex-wrap items-start justify-between gap-4">
+				<div className="space-y-1">
 					<h1 className="text-2xl font-bold">Restore Snapshot</h1>
-					<p className="text-sm text-muted-foreground">
-						{repository.name} / {snapshotId}
-						{` / ${snapshot.hostname || "Unknown"} / ${formatDateTime(snapshot.time)}`}
+					<p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
+						<span className="rounded-sm bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground">
+							{snapshotId}
+						</span>
+						<span>{repository.name}</span>
+						<span aria-hidden="true">·</span>
+						<span>{snapshot.hostname || "Unknown host"}</span>
+						<span aria-hidden="true">·</span>
+						<span>{formatDateTime(snapshot.time)}</span>
 					</p>
 				</div>
-				<div className="flex flex-wrap gap-2">
-					<Button variant="outline" onClick={() => navigate({ to: returnPath })}>
-						Cancel
-					</Button>
-					<Tooltip>
-						<TooltipTrigger asChild>
-							<span className="inline-flex">
-								<Button variant="outline" onClick={handleDownload} disabled={!canDownload}>
-									<Download className="h-4 w-4 mr-2" />
-									{getDownloadButtonText()}
-								</Button>
-							</span>
-						</TooltipTrigger>
-						<TooltipContent className={cn({ hidden: canDownload })}>
-							<p>
-								Download is available only for one selected item, or with no selection to download
-								everything.
-							</p>
-						</TooltipContent>
-					</Tooltip>
-					<Button
-						variant="destructive"
-						className={cn({ hidden: !activeRestoreTaskId })}
-						loading={cancelRestore.isPending}
-						onClick={() =>
-							activeRestoreTaskId &&
-							cancelRestore.mutate({
-								path: { taskId: activeRestoreTaskId },
-							})
-						}
-					>
-						<Square className="h-4 w-4 mr-2" />
-						Cancel restore
-					</Button>
-					<Button
-						variant="primary"
-						className={cn({ hidden: !!activeRestoreTaskId })}
-						onClick={handleRestore}
-						disabled={isRestoreRunning || !canRestore}
-					>
-						<RotateCcw className="h-4 w-4 mr-2" />
-						{getRestoreButtonText()}
-					</Button>
-				</div>
+				<Button variant="outline" onClick={() => navigate({ to: returnPath })}>
+					Cancel
+				</Button>
 			</div>
 
-			<div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-				<div className="space-y-6">
-					{isRestoreRunning && <RestoreProgress progress={restoreProgress} />}
-
-					{(sourceRestoreBlocked || restoreRequiresCustomTarget) && (
-						<Alert variant="warning">
-							<AlertTriangle className="size-4" />
-							<AlertTitle>{warningTitle}</AlertTitle>
-							<AlertDescription>
-								<p>{warningReason}</p>
-								{sourceRestoreBlocked && sourceMachineUnavailable?.needsSetup && (
-									<>
-										<p>
-											On a Linux agent, run <code>sudo zerobyte-agent folders allow-restore</code>{" "}
-											and choose the folders Zerobyte may restore into.
-										</p>
-										<p>
-											For Docker Compose, set <code>"allowRestore": true</code> on a root in{" "}
-											<code>ZEROBYTE_AGENT_ROOTS</code>, make its mount writable, and recreate the
-											agent container.
-										</p>
-										<a
-											className="underline underline-offset-4"
-											href="https://zerobyte.app/docs/guides/remote-agents#restore-on-the-source-machine"
-											target="_blank"
-											rel="noreferrer"
-										>
-											Restore setup guide
-										</a>
-										<p>
-											Update the agent if it lacks this command. Reload this page after it
-											reconnects.
-										</p>
-									</>
+			<div className="grid grid-cols-1 gap-6 @wide:grid-cols-2">
+				<RestoreStep
+					number={1}
+					title="Files"
+					description="Tick what you need, or leave everything unticked to restore the whole snapshot."
+					className="min-w-0"
+					contentClassName="flex min-h-0 flex-1 flex-col"
+					action={
+						<>
+							<span
+								className={cn(
+									"rounded-sm border border-border px-2 py-1 text-xs text-muted-foreground",
+									{ "border-foreground/30 text-foreground": selectedPathCount > 0 },
 								)}
-							</AlertDescription>
-						</Alert>
-					)}
+							>
+								{selectedPathCount === 0 && "Whole snapshot"}
+								{selectedPathCount > 0 &&
+									`${selectedPathCount} ${selectedPathCount === 1 ? "item" : "items"} selected`}
+							</span>
+							<Button
+								variant="ghost"
+								size="sm"
+								className={cn({ hidden: selectedPathCount === 0 })}
+								onClick={clearSelection}
+							>
+								Clear
+							</Button>
+						</>
+					}
+				>
+					<SnapshotTreeBrowser
+						repositoryId={repository.shortId}
+						snapshotId={snapshotId}
+						queryBasePath={snapshotBasePath}
+						displayBasePath={displayBasePath}
+						pageSize={500}
+						className="flex min-h-0 flex-1 flex-col"
+						treeContainerClassName="max-h-[34rem] min-h-40 flex-1 overflow-auto rounded-sm border border-border"
+						treeClassName="px-2 py-2"
+						loadingMessage="Loading files..."
+						emptyMessage="No files in this snapshot"
+						withCheckboxes
+						selectedPaths={selectedPaths}
+						onSelectionChange={setSelectedPaths}
+						onSingleSelectionKindChange={setSelectedPathKind}
+						stateClassName="flex-1 rounded-sm border border-border"
+					/>
+				</RestoreStep>
 
-					<Card>
-						<CardHeader>
-							<CardTitle>Restore Location</CardTitle>
-						</CardHeader>
-						<CardContent className="space-y-4">
-							<fieldset className="min-w-0 space-y-2">
-								<legend className="mb-2 text-sm font-medium">Machine</legend>
-								<label className="flex items-center gap-2 text-sm">
-									<input
-										type="radio"
-										className="size-4 accent-primary"
-										name={machineGroupName}
-										checked={!restoreOnSource}
-										onChange={() => selectRestoreMachine(false)}
-									/>
-									This server
-								</label>
-								<label className="flex items-center gap-2 text-sm">
-									<input
-										type="radio"
-										className="size-4 accent-primary"
-										name={machineGroupName}
-										checked={restoreOnSource}
-										onChange={() => selectRestoreMachine(true)}
-									/>
-									Source machine{sourceMachine ? ` (${sourceMachine.name})` : ""}
-								</label>
-							</fieldset>
-							{!sourceRestoreBlocked && (
-								<fieldset className="min-w-0 grid grid-cols-1 gap-2" aria-label="Restore destination">
-									<Button
-										type="button"
-										variant={restoreLocation === "original" ? "secondary" : "outline"}
-										size="sm"
-										className={cn(
-											"justify-start",
-											restoreLocation === "original" && "border-primary bg-primary/5",
-										)}
-										aria-pressed={restoreLocation === "original"}
-										onClick={() => setRestoreLocation("original")}
-										disabled={!!restoreRequiresCustomTarget}
-									>
-										<span className="flex items-center gap-2">
-											<CheckCircle2
-												size={16}
-												className={cn({ hidden: restoreLocation !== "original" })}
-											/>
-											<Circle
-												size={16}
-												className={cn({ hidden: restoreLocation === "original" })}
-											/>
-											Original path on {machineName}
-										</span>
-									</Button>
-									<Button
-										type="button"
-										variant={restoreLocation === "custom" ? "secondary" : "outline"}
-										size="sm"
-										className={cn(
-											"justify-start",
-											restoreLocation === "custom" && "border-primary bg-primary/5",
-										)}
-										aria-pressed={restoreLocation === "custom"}
-										onClick={() => setRestoreLocation("custom")}
-									>
-										<span className="flex items-center gap-2">
-											<CheckCircle2
-												size={16}
-												className={cn({ hidden: restoreLocation !== "custom" })}
-											/>
-											<Circle
-												size={16}
-												className={cn({ hidden: restoreLocation === "custom" })}
-											/>
-											Custom location
-										</span>
-									</Button>
-								</fieldset>
-							)}
-							{!sourceRestoreBlocked && restoreLocation === "custom" && (
-								<div className="space-y-2">
-									{machine ? (
-										<>
-											<Label htmlFor="restore-root">Restore location</Label>
+				<div className="min-w-0 space-y-6">
+					<RestoreStep
+						number={2}
+						title="Destination"
+						description="Choose where the restored files are written."
+					>
+						<RestoreDestinationPicker
+							options={destinationOptions}
+							value={destination}
+							onChange={setRequestedDestination}
+							details={{
+								sourceFolder: (
+									<div className="grid gap-4 @medium:grid-cols-2">
+										<div className="space-y-2">
+											<Label htmlFor="restore-root">Folder</Label>
 											<Select value={targetRootId} onValueChange={setTargetRootId}>
-												<SelectTrigger id="restore-root">
-													<SelectValue placeholder="Choose a location" />
+												<SelectTrigger id="restore-root" className="w-full">
+													<SelectValue placeholder="Choose a folder" />
 												</SelectTrigger>
 												<SelectContent>
-													{machine.roots.map((root) => (
+													{sourceMachine?.roots.map((root) => (
 														<SelectItem key={root.id} value={root.id}>
 															{root.label}
 														</SelectItem>
 													))}
 												</SelectContent>
 											</Select>
+										</div>
+										<div className="space-y-2">
 											<Label htmlFor="restore-relative-path">Subfolder (optional)</Label>
 											<Input
 												id="restore-relative-path"
-												value={customTargetPath}
-												onChange={(event) => setCustomTargetPath(event.target.value)}
+												placeholder="restored/photos"
+												value={sourceSubfolder}
+												onChange={(event) => setSourceSubfolder(event.target.value)}
 											/>
-										</>
-									) : (
-										<FolderSelector value={customTargetPath} onChange={setCustomTargetPath} />
-									)}
-									<p className="text-xs text-muted-foreground">
-										Files will be restored directly to this path
-									</p>
-								</div>
-							)}
-							{!sourceRestoreBlocked && restoreLocation === "original" && (
-								<p className="text-xs text-muted-foreground break-words">
-									Restore to the original paths on {machineName}.
-								</p>
-							)}
-						</CardContent>
-					</Card>
+										</div>
+									</div>
+								),
+								serverFolder: (
+									<FolderSelector value={serverTargetPath} onChange={setServerTargetPath} />
+								),
+							}}
+						/>
+					</RestoreStep>
 
-					<Card>
-						<CardHeader>
-							<CardTitle>Overwrite Mode</CardTitle>
-							<CardDescription>How to handle existing files</CardDescription>
-						</CardHeader>
-						<CardContent className="space-y-3">
-							<Select
-								value={overwriteMode}
-								onValueChange={(value) => setOverwriteMode(value as OverwriteMode)}
+					<RestoreStep
+						number={3}
+						title="Overwrite existing files"
+						description="Applies when a file already exists at the destination."
+					>
+						<SegmentedControl
+							aria-label="Overwrite existing files"
+							value={overwriteMode}
+							onValueChange={setOverwriteMode}
+							options={overwriteOptions}
+							className="grid-flow-row grid-cols-2 @narrow:grid-flow-col @narrow:grid-cols-none"
+						/>
+						<p className="mt-3 text-sm text-muted-foreground">{overwriteOption?.description}</p>
+
+						<div className="mt-4 border-t border-border pt-4">
+							<button
+								type="button"
+								className="flex cursor-pointer items-center gap-2 text-sm text-muted-foreground transition-colors hover:text-foreground"
+								aria-expanded={showAdvanced}
+								onClick={() => setShowAdvanced(!showAdvanced)}
 							>
-								<SelectTrigger className="w-full">
-									<SelectValue placeholder="Select overwrite behavior" />
-								</SelectTrigger>
-								<SelectContent>
-									<SelectItem value={OVERWRITE_MODES.always}>Always overwrite</SelectItem>
-									<SelectItem value={OVERWRITE_MODES.ifChanged}>Only if content changed</SelectItem>
-									<SelectItem value={OVERWRITE_MODES.ifNewer}>Only if snapshot is newer</SelectItem>
-									<SelectItem value={OVERWRITE_MODES.never}>Never overwrite</SelectItem>
-								</SelectContent>
-							</Select>
-							<p className="text-xs text-muted-foreground">
-								{overwriteMode === OVERWRITE_MODES.always &&
-									"Existing files will always be replaced with the snapshot version."}
-								{overwriteMode === OVERWRITE_MODES.ifChanged &&
-									"Files are only replaced if their content differs from the snapshot."}
-								{overwriteMode === OVERWRITE_MODES.ifNewer &&
-									"Files are only replaced if the snapshot version has a newer modification time."}
-								{overwriteMode === OVERWRITE_MODES.never &&
-									"Existing files will never be replaced, only missing files are restored."}
-							</p>
-						</CardContent>
-					</Card>
-
-					<Card>
-						<CardHeader className="cursor-pointer" onClick={() => setShowAdvanced(!showAdvanced)}>
-							<div className="flex items-center justify-between">
-								<CardTitle className="text-base">Advanced options</CardTitle>
-								<ChevronDown
-									size={16}
-									className={`transition-transform ${showAdvanced ? "rotate-180" : ""}`}
+								<ChevronRight
+									className={cn("size-4 transition-transform", { "rotate-90": showAdvanced })}
 								/>
-							</div>
-						</CardHeader>
-						{showAdvanced && (
-							<CardContent className="space-y-4">
-								<div className="space-y-2">
-									<Label htmlFor="exclude-xattr" className="text-sm">
-										Exclude extended attributes
-									</Label>
+								Advanced options
+							</button>
+							{showAdvanced && (
+								<div className="mt-4 space-y-2">
+									<Label htmlFor="exclude-xattr">Exclude extended attributes</Label>
 									<Input
 										id="exclude-xattr"
 										placeholder="com.apple.metadata,user.*,nfs4.*"
@@ -495,44 +417,91 @@ export function RestoreForm({
 										onChange={(e) => setExcludeXattr(e.target.value)}
 									/>
 									<p className="text-xs text-muted-foreground">
-										Exclude specific extended attributes during restore (comma-separated)
+										Comma-separated attributes to skip during the restore.
 									</p>
 								</div>
-							</CardContent>
-						)}
-					</Card>
+							)}
+						</div>
+					</RestoreStep>
 				</div>
-				<Card className="lg:col-span-2 flex flex-col pb-0">
-					<CardHeader>
-						<CardTitle>Select Files to Restore</CardTitle>
-						<CardDescription>
-							<span className={cn({ hidden: selectedPaths.size === 0 })}>
-								{selectedPaths.size} {selectedPaths.size === 1 ? "item" : "items"} selected
-							</span>
-							<span className={cn({ hidden: selectedPaths.size > 0 })}>
-								Select specific files or folders, or leave empty to restore everything
-							</span>
-						</CardDescription>
-					</CardHeader>
-					<CardContent className="flex-1 overflow-hidden flex flex-col p-0">
-						<SnapshotTreeBrowser
-							repositoryId={repository.shortId}
-							snapshotId={snapshotId}
-							queryBasePath={snapshotBasePath}
-							displayBasePath={displayBasePath}
-							pageSize={500}
-							className="flex flex-1 min-h-0 flex-col"
-							treeContainerClassName="overflow-auto flex-1 min-h-0 border border-border rounded-md bg-card m-4"
-							treeClassName="px-2 py-2"
-							loadingMessage="Loading files..."
-							emptyMessage="No files in this snapshot"
-							withCheckboxes
-							selectedPaths={selectedPaths}
-							onSelectionChange={setSelectedPaths}
-							onSingleSelectionKindChange={setSelectedPathKind}
-							stateClassName="flex-1 min-h-0"
-						/>
-					</CardContent>
+			</div>
+
+			<div className="pointer-events-none sticky bottom-0 z-20 -mt-6 space-y-3 bg-linear-to-t from-background from-45% to-transparent pt-6 pb-4 *:pointer-events-auto">
+				{isRestoreRunning && <RestoreProgress progress={restoreProgress} />}
+
+				<Card className="gap-4 px-5 py-4 shadow-xl @medium:flex-row @medium:items-center @medium:gap-8">
+					<dl className="grid min-w-0 flex-1 gap-x-6 gap-y-3 @wide:grid-cols-[auto_minmax(0,auto)_auto] @wide:justify-start">
+						<SummaryItem label="Files" className="hidden @wide:block">
+							{filesSummary}
+						</SummaryItem>
+						<SummaryItem label="Destination" className="@wide:border-l @wide:border-border @wide:pl-6">
+							{destinationSummary === null && (
+								<span className="flex items-center gap-2 whitespace-nowrap text-alert-warning">
+									<AlertTriangle className="size-3.5 shrink-0" />
+									No folder chosen
+								</span>
+							)}
+							{destinationSummary !== null && (
+								<span className="block truncate" title={destinationSummary}>
+									{destinationSummary}
+									<span className="font-normal text-muted-foreground"> on {destinationMachine}</span>
+								</span>
+							)}
+						</SummaryItem>
+						<SummaryItem
+							label="Existing files"
+							className="hidden @wide:block @wide:border-l @wide:border-border @wide:pl-6"
+						>
+							{overwriteOption?.summary}
+						</SummaryItem>
+					</dl>
+
+					<div className="flex shrink-0 gap-2">
+						<Tooltip>
+							<TooltipTrigger asChild>
+								<span className="flex flex-1 @medium:flex-none">
+									<Button
+										variant="outline"
+										className="w-full"
+										onClick={handleDownload}
+										disabled={!canDownload}
+									>
+										<Download className="h-4 w-4 mr-2" />
+										{getDownloadButtonText()}
+									</Button>
+								</span>
+							</TooltipTrigger>
+							<TooltipContent className={cn({ hidden: canDownload })}>
+								<p>
+									Download is available only for one selected item, or with no selection to download
+									everything.
+								</p>
+							</TooltipContent>
+						</Tooltip>
+						<Button
+							variant="destructive"
+							className={cn("flex-1 @medium:flex-none", { hidden: !activeRestoreTaskId })}
+							loading={cancelRestore.isPending}
+							onClick={() =>
+								activeRestoreTaskId &&
+								cancelRestore.mutate({
+									path: { taskId: activeRestoreTaskId },
+								})
+							}
+						>
+							<Square className="h-4 w-4 mr-2" />
+							Cancel restore
+						</Button>
+						<Button
+							variant="primary"
+							className={cn("flex-1 @medium:flex-none", { hidden: !!activeRestoreTaskId })}
+							onClick={handleRestore}
+							disabled={isRestoreRunning || !canRestore}
+						>
+							<RotateCcw className="h-4 w-4 mr-2" />
+							{getRestoreButtonText()}
+						</Button>
+					</div>
 				</Card>
 			</div>
 
@@ -561,6 +530,52 @@ export function RestoreForm({
 					</AlertDialogFooter>
 				</AlertDialogContent>
 			</AlertDialog>
+		</div>
+	);
+}
+
+function RestoreStep({
+	number,
+	title,
+	description,
+	action,
+	className,
+	contentClassName,
+	children,
+}: {
+	number: number;
+	title: string;
+	description: string;
+	action?: ReactNode;
+	className?: string;
+	contentClassName?: string;
+	children: ReactNode;
+}) {
+	return (
+		<Card className={cn("gap-4", className)}>
+			<div className="space-y-1 px-6">
+				<div className="flex min-h-8 items-center gap-3">
+					<span
+						aria-hidden="true"
+						className="flex size-6 shrink-0 items-center justify-center rounded-sm border border-border bg-muted/40 text-xs font-semibold text-muted-foreground"
+					>
+						{number}
+					</span>
+					<h2 className="min-w-0 flex-1 text-base font-semibold">{title}</h2>
+					<div className="flex shrink-0 items-center gap-2">{action}</div>
+				</div>
+				<p className="text-sm text-muted-foreground">{description}</p>
+			</div>
+			<CardContent className={contentClassName}>{children}</CardContent>
+		</Card>
+	);
+}
+
+function SummaryItem({ label, className, children }: { label: string; className?: string; children: ReactNode }) {
+	return (
+		<div className={cn("min-w-0 space-y-0.5", className)}>
+			<dt className="text-[11px] uppercase tracking-wide text-muted-foreground">{label}</dt>
+			<dd className="text-sm font-medium">{children}</dd>
 		</div>
 	);
 }

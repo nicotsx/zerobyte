@@ -169,7 +169,7 @@ afterEach(() => {
 });
 
 describe("RestoreForm", () => {
-	test("selecting an unavailable source replaces the server warning and disables restoring", async () => {
+	test("explains how to enable source restores inside the unavailable original location", async () => {
 		server.use(snapshotFilesHandler);
 		render(
 			<RestoreForm
@@ -181,37 +181,30 @@ describe("RestoreForm", () => {
 			/>,
 		);
 
-		const serverRadio = await screen.findByRole("radio", { name: "This server" });
-		const sourceRadio = screen.getByRole("radio", { name: "Source machine" });
-		const warning = screen.getByRole("alert");
-		expect(within(warning).getByText("Choose a destination on this server")).toBeTruthy();
-		expect(screen.queryByText("Source machine restore unavailable")).toBeNull();
+		const original = await screen.findByRole("radio", {
+			name: "Original location",
+			description: "NAS has no restore-enabled folders.",
+		});
+		expect(original.hasAttribute("disabled")).toBe(true);
+		expect(
+			within(screen.getByRole("radiogroup", { name: "Restore destination" })).getAllByRole("radio"),
+		).toHaveLength(2);
+		expect(screen.getByRole("radio", { name: "A folder on this server", checked: true })).toBeTruthy();
 
-		await userEvent.click(sourceRadio);
-
-		expect(screen.queryByText("Choose a destination on this server")).toBeNull();
-		expect(within(warning).getByText("Source machine restore unavailable")).toBeTruthy();
-		expect(screen.getByText("NAS has no restore-enabled folders.")).toBeTruthy();
 		expect(screen.getByText("sudo zerobyte-agent folders allow-restore")).toBeTruthy();
 		expect(screen.getByText("ZEROBYTE_AGENT_ROOTS")).toBeTruthy();
 		expect(screen.getByRole("link", { name: "Restore setup guide" })).toBeTruthy();
 		expect(screen.getByRole("button", { name: "Restore All" }).hasAttribute("disabled")).toBe(true);
-		expect(screen.queryByRole("button", { name: "Custom location" })).toBeNull();
-
-		await userEvent.click(serverRadio);
-
-		expect(screen.getByText("Choose a destination on this server")).toBeTruthy();
-		expect(screen.queryByText("Source machine restore unavailable")).toBeNull();
 	});
 
-	test("an offline source disables Restore even when a server restore is available", async () => {
+	test("an offline source disables its destinations and falls back to a server folder", async () => {
 		server.use(snapshotFilesHandler);
 		render(
 			<RestoreForm
 				repository={fromAny({ shortId: repositoryId, name: "Repo 1" })}
 				snapshot={snapshotFixture(snapshotId)}
 				returnPath="/repositories/repo-1"
-				originalLocationUnavailableReason={null}
+				originalLocationUnavailableReason="Choose a server folder."
 				sourceMachine={{
 					id: "nas",
 					name: "NAS",
@@ -221,17 +214,15 @@ describe("RestoreForm", () => {
 				sourceMachineUnavailable={{ reason: "NAS is offline.", needsSetup: false }}
 			/>,
 		);
-		const restoreButton = await screen.findByRole("button", { name: "Restore All" });
-		expect(restoreButton.hasAttribute("disabled")).toBe(false);
 
-		await userEvent.click(screen.getByRole("radio", { name: "Source machine (NAS)" }));
-
-		expect(screen.getByText("NAS is offline.")).toBeTruthy();
-		expect(restoreButton.hasAttribute("disabled")).toBe(true);
+		const original = await screen.findByRole("radio", {
+			name: "Original location",
+			description: "NAS is offline.",
+		});
+		expect(original.hasAttribute("disabled")).toBe(true);
+		expect(screen.getByRole("radio", { name: "Another folder on NAS" }).hasAttribute("disabled")).toBe(true);
+		expect(screen.getByRole("radio", { name: "A folder on this server", checked: true })).toBeTruthy();
 		expect(screen.queryByText("sudo zerobyte-agent folders allow-restore")).toBeNull();
-
-		await userEvent.click(screen.getByRole("radio", { name: "This server" }));
-		expect(restoreButton.hasAttribute("disabled")).toBe(false);
 	});
 
 	test("submits a source-machine restore to the selected root and subfolder", async () => {
@@ -259,9 +250,8 @@ describe("RestoreForm", () => {
 			/>,
 		);
 
-		expect((await screen.findByRole("button", { name: "Restore All" })).hasAttribute("disabled")).toBe(true);
-		await userEvent.click(screen.getByRole("radio", { name: "Source machine (NAS)" }));
-		await userEvent.click(screen.getByRole("button", { name: "Custom location" }));
+		expect(await screen.findByRole("radio", { name: "Original location", checked: true })).toBeTruthy();
+		await userEvent.click(screen.getByRole("radio", { name: "Another folder on NAS" }));
 		await userEvent.type(screen.getByRole("textbox", { name: "Subfolder (optional)" }), "photos");
 		await userEvent.click(screen.getByRole("button", { name: "Restore All" }));
 
@@ -301,10 +291,8 @@ describe("RestoreForm", () => {
 			/>,
 		);
 
-		expect(
-			(await screen.findByRole("button", { name: "Original path on this server" })).hasAttribute("disabled"),
-		).toBe(true);
-		expect(screen.getByRole("button", { name: "Custom location" }).getAttribute("aria-pressed")).toBe("true");
+		expect((await screen.findByRole("radio", { name: "Original location" })).hasAttribute("disabled")).toBe(true);
+		expect(screen.getByRole("radio", { name: "A folder on this server", checked: true })).toBeTruthy();
 		expect(screen.getByRole("button", { name: "Restore All" }).hasAttribute("disabled")).toBe(true);
 		expect(screen.getByRole("button", { name: "Download All" }).hasAttribute("disabled")).toBe(false);
 		expect(screen.getByText("No folder selected")).toBeTruthy();
@@ -325,12 +313,12 @@ describe("RestoreForm", () => {
 		server.use(snapshotFilesHandler);
 		renderRestoreForm();
 
-		const original = screen.getByRole("button", { name: "Original path on this server" });
-		const custom = screen.getByRole("button", { name: "Custom location" });
-		expect(original.getAttribute("aria-pressed")).toBe("true");
+		const original = screen.getByRole<HTMLInputElement>("radio", { name: "Original location" });
+		const custom = screen.getByRole<HTMLInputElement>("radio", { name: "A folder on this server" });
+		expect(original.checked).toBe(true);
 		await userEvent.click(custom);
-		expect(custom.getAttribute("aria-pressed")).toBe("true");
-		expect(original.getAttribute("aria-pressed")).toBe("false");
+		expect(custom.checked).toBe(true);
+		expect(original.checked).toBe(false);
 	});
 
 	test("recovers the active restore from the cached exact filtered collection", async () => {
@@ -650,9 +638,7 @@ describe("RestoreForm", () => {
 				"This snapshot was created from paths that do not match its current linked volume. Restore it to a custom location instead.",
 			),
 		).toBeTruthy();
-		expect(screen.getByRole("button", { name: "Original path on this server" }).hasAttribute("disabled")).toBe(
-			true,
-		);
+		expect(screen.getByRole("radio", { name: "Original location" }).hasAttribute("disabled")).toBe(true);
 		expect(screen.getByRole("button", { name: "Restore All" }).hasAttribute("disabled")).toBe(true);
 
 		await userEvent.click(screen.getByRole("button", { name: "Change" }));
@@ -719,9 +705,7 @@ describe("RestoreForm", () => {
 				"The volume backing this backup is mounted read-only. Restoring to the original location is unavailable. Restore it to a custom location, or download it instead.",
 			),
 		).toBeTruthy();
-		expect(screen.getByRole("button", { name: "Original path on this server" }).hasAttribute("disabled")).toBe(
-			true,
-		);
+		expect(screen.getByRole("radio", { name: "Original location" }).hasAttribute("disabled")).toBe(true);
 		expect(screen.getByRole("button", { name: "Restore All" }).hasAttribute("disabled")).toBe(true);
 
 		await userEvent.click(screen.getByRole("button", { name: "Change" }));
