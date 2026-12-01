@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { BackupWebhooks } from "@zerobyte/core/backup-hooks";
 import { COMPRESSION_MODES } from "@zerobyte/core/restic";
+import { keepWithinDurationSchema } from "~/schemas/retention";
 
 const webhookHeadersSchema = z.string().refine(
 	(value) =>
@@ -24,6 +25,12 @@ const optionalNumberInputSchema = (numberSchema: z.ZodNumber = z.number()) =>
 		.pipe(numberSchema.optional());
 
 const optionalRetentionCountSchema = optionalNumberInputSchema();
+
+const optionalKeepWithinDurationSchema = z
+	.string()
+	.optional()
+	.transform((value) => value?.trim() || undefined)
+	.pipe(keepWithinDurationSchema.optional());
 
 const internalWebhookFormSchema = z.object({
 	url: z.union([z.url(), z.literal("")]).optional(),
@@ -50,6 +57,7 @@ export const internalFormSchema = z.object({
 	keepWeekly: optionalRetentionCountSchema,
 	keepMonthly: optionalRetentionCountSchema,
 	keepYearly: optionalRetentionCountSchema,
+	keepWithinDuration: optionalKeepWithinDurationSchema,
 	oneFileSystem: z.boolean().optional(),
 	customResticParamsText: z.string().optional(),
 	compressionMode: z.enum(COMPRESSION_MODES).nullable(),
@@ -83,6 +91,7 @@ export type BackupScheduleFormValues = Omit<
 	| "keepWeekly"
 	| "keepMonthly"
 	| "keepYearly"
+	| "keepWithinDuration"
 	| "customResticParamsText"
 	| "preBackupWebhook"
 	| "postBackupWebhook"
@@ -98,4 +107,5 @@ export type BackupScheduleFormValues = Omit<
 	keepWeekly?: number;
 	keepMonthly?: number;
 	keepYearly?: number;
+	keepWithinDuration?: string;
 };

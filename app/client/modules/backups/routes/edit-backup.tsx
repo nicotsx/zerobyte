@@ -40,15 +40,13 @@ export function EditBackupPage({ backupId }: { backupId: string }) {
 		);
 
 		const retentionPolicy: NonNullable<typeof schedule.retentionPolicy> = {};
-		if (schedule.retentionPolicy?.keepWithinDuration) {
-			retentionPolicy.keepWithinDuration = schedule.retentionPolicy.keepWithinDuration;
-		}
 		if (formValues.keepLast) retentionPolicy.keepLast = formValues.keepLast;
 		if (formValues.keepHourly) retentionPolicy.keepHourly = formValues.keepHourly;
 		if (formValues.keepDaily) retentionPolicy.keepDaily = formValues.keepDaily;
 		if (formValues.keepWeekly) retentionPolicy.keepWeekly = formValues.keepWeekly;
 		if (formValues.keepMonthly) retentionPolicy.keepMonthly = formValues.keepMonthly;
 		if (formValues.keepYearly) retentionPolicy.keepYearly = formValues.keepYearly;
+		if (formValues.keepWithinDuration) retentionPolicy.keepWithinDuration = formValues.keepWithinDuration;
 
 		updateSchedule.mutate({
 			path: { shortId: schedule.shortId },

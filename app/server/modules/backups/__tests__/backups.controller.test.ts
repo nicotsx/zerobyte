@@ -282,6 +282,42 @@ describe("backups security", () => {
 			expect(persistedSchedule.retentionPolicy).toBeNull();
 		});
 
+		test("validates the keep within duration when creating and updating a schedule", async () => {
+			const volume = await createTestVolume({ organizationId: session.organizationId });
+			const repository = await createTestRepository({ organizationId: session.organizationId });
+			const request = (method: string, path: string, keepWithinDuration: string) =>
+				app.request(path, {
+					method,
+					headers: {
+						...session.headers,
+						"Content-Type": "application/json",
+					},
+					body: JSON.stringify({
+						name: `Keep within duration ${volume.shortId}`,
+						volumeId: volume.shortId,
+						repositoryId: repository.shortId,
+						enabled: false,
+						cronExpression: "",
+						retentionPolicy: { keepWithinDuration },
+					}),
+				});
+
+			expect((await request("POST", "/api/v1/backups", "2w")).status).toBe(400);
+
+			const createResponse = await request("POST", "/api/v1/backups", "90d");
+			expect(createResponse.status).toBe(201);
+			const createdSchedule = await createResponse.json();
+			expect(createdSchedule.retentionPolicy).toEqual({ keepWithinDuration: "90d" });
+
+			const schedulePath = `/api/v1/backups/${createdSchedule.shortId}`;
+			expect((await request("PATCH", schedulePath, "2w")).status).toBe(400);
+
+			const updateResponse = await request("PATCH", schedulePath, "1y6m");
+			expect(updateResponse.status).toBe(200);
+			const updatedSchedule = await updateResponse.json();
+			expect(updatedSchedule.retentionPolicy).toEqual({ keepWithinDuration: "1y6m" });
+		});
+
 		test("starts a retention task and rejects a duplicate active request", async () => {
 			const volume = await createTestVolume({ organizationId: session.organizationId });
 			const repository = await createTestRepository({ organizationId: session.organizationId });
