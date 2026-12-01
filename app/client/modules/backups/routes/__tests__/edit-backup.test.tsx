@@ -1,4 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
+import type { RetentionPolicy } from "~/schemas/retention";
 import { HttpResponse, http, server } from "~/test/msw/server";
 import { cleanup, fireEvent, render, screen, userEvent } from "~/test/test-utils";
 
@@ -42,7 +43,7 @@ const renderEditBackupPage = ({
 }: {
 	enabled: boolean;
 	cronExpression: string;
-	retentionPolicy?: Record<string, number> | null;
+	retentionPolicy?: RetentionPolicy | null;
 	maxRetries?: number;
 	retryDelay?: number;
 }) => {
@@ -165,6 +166,55 @@ test("submits an empty retention policy when clearing the last keep value", asyn
 	await expect(submittedBody).resolves.toMatchObject({
 		retentionPolicy: {},
 	});
+});
+
+test.each([
+	{ name: "keeps an unchanged", typed: null, expected: { keepDaily: 7, keepWithinDuration: "30d" } },
+	{ name: "trims and updates", typed: " 1y6m ", expected: { keepDaily: 7, keepWithinDuration: "1y6m" } },
+	{ name: "removes a cleared", typed: "", expected: { keepDaily: 7 } },
+])("$name keep within duration", async ({ typed, expected }) => {
+	const { submittedBody } = renderEditBackupPage({
+		enabled: true,
+		cronExpression: "0 2 * * *",
+		retentionPolicy: { keepDaily: 7, keepWithinDuration: "30d" },
+	});
+
+	const input = await screen.findByLabelText<HTMLInputElement>("Keep within duration");
+	expect(input.value).toBe("30d");
+
+	if (typed !== null) {
+		fireEvent.change(input, { target: { value: typed } });
+	}
+	await userEvent.click(screen.getByRole("button", { name: "Update schedule" }));
+
+	const body = await submittedBody;
+	expect(body.retentionPolicy).toEqual(expected);
+});
+
+test("submits an empty retention policy when clearing the only keep within duration", async () => {
+	const { submittedBody } = renderEditBackupPage({
+		enabled: true,
+		cronExpression: "0 2 * * *",
+		retentionPolicy: { keepWithinDuration: "30d" },
+	});
+
+	await userEvent.clear(await screen.findByLabelText("Keep within duration"));
+	await userEvent.click(screen.getByRole("button", { name: "Update schedule" }));
+
+	const body = await submittedBody;
+	expect(body.retentionPolicy).toEqual({});
+});
+
+test("does not submit an invalid keep within duration", async () => {
+	const onSubmitted = vi.fn();
+	const { submittedBody } = renderEditBackupPage({ enabled: true, cronExpression: "0 2 * * *" });
+	void submittedBody.then(onSubmitted);
+
+	await userEvent.type(await screen.findByLabelText("Keep within duration"), "2w");
+	await userEvent.click(screen.getByRole("button", { name: "Update schedule" }));
+
+	expect(await screen.findByText(/Use a duration like 90d/)).toBeTruthy();
+	expect(onSubmitted).not.toHaveBeenCalled();
 });
 
 test("clears optional advanced numeric fields visually", async () => {

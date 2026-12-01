@@ -4,7 +4,7 @@ import { backupWebhooksSchema } from "@zerobyte/core/backup-hooks";
 import { COMPRESSION_MODES } from "@zerobyte/core/restic";
 import { publicVolumeSchema } from "@zerobyte/contracts/volumes";
 import { finishedTaskStatusSchema } from "~/schemas/tasks";
-import { retentionPolicySchema } from "~/schemas/retention";
+import { retentionPolicyInputSchema, retentionPolicySchema } from "~/schemas/retention";
 import { repositorySchema } from "../repositories/repositories.dto";
 import { BACKUP_SCHEDULE_NAME_MAX_LENGTH } from "./backup-schedule-name";
 
@@ -127,7 +127,7 @@ export const createBackupScheduleBody = z.object({
 	repositoryId: z.string(),
 	enabled: z.boolean(),
 	cronExpression: z.string(),
-	retentionPolicy: retentionPolicySchema.optional(),
+	retentionPolicy: retentionPolicyInputSchema.optional(),
 	excludePatterns: z.array(z.string()).optional(),
 	excludeIfPresent: z.array(z.string()).optional(),
 	includePaths: z.array(z.string()).optional(),
@@ -174,7 +174,7 @@ export const updateBackupScheduleBody = z.object({
 	repositoryId: z.string(),
 	enabled: z.boolean().optional(),
 	cronExpression: z.string(),
-	retentionPolicy: retentionPolicySchema.optional(),
+	retentionPolicy: retentionPolicyInputSchema.optional(),
 	excludePatterns: z.array(z.string()).optional(),
 	excludeIfPresent: z.array(z.string()).optional(),
 	includePaths: z.array(z.string()).optional(),

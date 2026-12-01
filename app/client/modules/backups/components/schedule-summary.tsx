@@ -85,6 +85,7 @@ export const ScheduleSummary = (props: Props) => {
 			if (rp.keepWeekly) retentionParts.push(`${rp.keepWeekly} weekly`);
 			if (rp.keepMonthly) retentionParts.push(`${rp.keepMonthly} monthly`);
 			if (rp.keepYearly) retentionParts.push(`${rp.keepYearly} yearly`);
+			if (rp.keepWithinDuration) retentionParts.push(`within ${rp.keepWithinDuration}`);
 		}
 
 		return {

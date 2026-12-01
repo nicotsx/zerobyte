@@ -141,6 +141,24 @@ export const RetentionSection = ({ form }: RetentionSectionProps) => {
 					</FormItem>
 				)}
 			/>
+
+			<FormField
+				control={form.control}
+				name="keepWithinDuration"
+				render={({ field }) => (
+					<FormItem>
+						<FormLabel>Keep within duration</FormLabel>
+						<FormControl>
+							<Input {...field} placeholder="e.g., 90d or 1y6m" value={field.value ?? ""} />
+						</FormControl>
+						<FormDescription>
+							Keep every snapshot made within this time before the latest snapshot. Recommended for
+							append-only repositories, where forged snapshots can displace those kept by the other rules.
+						</FormDescription>
+						<FormMessage />
+					</FormItem>
+				)}
+			/>
 		</>
 	);
 };
