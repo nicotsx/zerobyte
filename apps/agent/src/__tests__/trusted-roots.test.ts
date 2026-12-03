@@ -187,6 +187,28 @@ describe("trusted root configuration", () => {
 		},
 	);
 
+	test("registers a WinFsp Windows drive when the native realpath fails with EUNKNOWN", () => {
+		vi.stubGlobal("process", { ...process, platform: "win32" });
+		vi.spyOn(fs, "existsSync").mockImplementation((rootPath) => rootPath === "C:\\" || rootPath === "O:\\");
+		vi.spyOn(path, "resolve").mockImplementation(path.win32.resolve);
+		vi.spyOn(fs.realpathSync, "native").mockImplementation((rootPath) => {
+			if (rootPath === "O:\\") throw Object.assign(new Error("EUNKNOWN: unknown error"), { code: "EUNKNOWN" });
+
+			return String(rootPath);
+		});
+		const realpathSync = vi.spyOn(fs, "realpathSync").mockImplementation((rootPath) => String(rootPath));
+		vi.spyOn(fs, "statSync").mockReturnValue(fromPartial<fs.Stats>({ isDirectory: () => true }));
+
+		const registry = createTrustedRootRegistry({ builtinLocal: true });
+
+		expect(getTrustedRootDescriptors(registry)).toEqual([
+			{ id: "local-filesystem-c", label: "Local filesystem (C:)", canBackup: true },
+			{ id: "local-filesystem-o", label: "Local filesystem (O:)", canBackup: true },
+		]);
+		expect(registry.get("local-filesystem-o")?.canonicalPath).toBe("O:\\");
+		expect(realpathSync).toHaveBeenCalledWith("O:\\");
+	});
+
 	test("grants an implicit whole-filesystem root to the built-in local agent", () => {
 		const registry = createTrustedRootRegistry({ builtinLocal: true });
 		const descriptors = getTrustedRootDescriptors(registry);

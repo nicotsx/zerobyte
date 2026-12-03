@@ -90,13 +90,25 @@ const assertUniqueRootFields = (roots: ConfiguredRoot[]) => {
 	}
 };
 
+const resolveCanonicalPath = (absolutePath: string) => {
+	try {
+		return fs.realpathSync.native(absolutePath);
+	} catch (error) {
+		// WinFsp drives (e.g. rclone mount) make the native realpath fail with EUNKNOWN
+		if (process.platform === "win32" && (error as NodeJS.ErrnoException).code === "EUNKNOWN") {
+			return fs.realpathSync(absolutePath);
+		}
+		throw error;
+	}
+};
+
 const canonicalizeRoot = (root: ConfiguredRoot): TrustedRoot => {
 	const absolutePath = resolveConfiguredRootPath(root.path);
 
 	let canonicalPath: string;
 
 	try {
-		canonicalPath = fs.realpathSync.native(absolutePath);
+		canonicalPath = resolveCanonicalPath(absolutePath);
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
 		throw new Error(`Trusted root "${root.id}" cannot be resolved: ${message}`);
