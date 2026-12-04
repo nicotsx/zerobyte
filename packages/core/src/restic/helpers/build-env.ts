@@ -78,6 +78,11 @@ export const buildEnv = async (
 				env.AWS_ACCESS_KEY_ID = await deps.resolveSecret(config.accessKeyId);
 				env.AWS_SECRET_ACCESS_KEY = await deps.resolveSecret(config.secretAccessKey);
 
+				if (config.region) {
+					env.AWS_DEFAULT_REGION = config.region;
+					env.AWS_REGION = config.region;
+				}
+
 				if (config.endpoint.includes("myhuaweicloud")) {
 					env.AWS_S3_BUCKET_LOOKUP = "dns";
 				}
