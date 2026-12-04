@@ -48,6 +48,23 @@ export const S3RepositoryForm = ({ form }: Props) => {
 			/>
 			<FormField
 				control={form.control}
+				name="region"
+				render={({ field }) => (
+					<FormItem>
+						<FormLabel>Region (Optional)</FormLabel>
+						<FormControl>
+							<Input placeholder="e.g. eu-central-1" {...field} value={field.value ?? ""} />
+						</FormControl>
+						<FormDescription>
+							Leave empty for default. Required for S3 providers or AWS buckets that enforce strict SigV4
+							region matching.
+						</FormDescription>
+						<FormMessage />
+					</FormItem>
+				)}
+			/>
+			<FormField
+				control={form.control}
 				name="accessKeyId"
 				render={({ field }) => (
 					<FormItem>

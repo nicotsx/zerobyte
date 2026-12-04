@@ -176,6 +176,15 @@ describe("buildEnv", () => {
 
 			expect(env.AWS_ACCESS_KEY_ID).toBe("my-access-key");
 			expect(env.AWS_SECRET_ACCESS_KEY).toBe("my-secret-key");
+			expect(env.AWS_DEFAULT_REGION).toBeUndefined();
+			expect(env.AWS_REGION).toBeUndefined();
+		});
+
+		test("sets AWS region env vars when region is configured", async () => {
+			const env = await buildEnvForTest({ ...base, region: "eu-central-1" }, "org-1");
+
+			expect(env.AWS_DEFAULT_REGION).toBe("eu-central-1");
+			expect(env.AWS_REGION).toBe("eu-central-1");
 		});
 
 		test("sets AWS_S3_BUCKET_LOOKUP=dns for Huawei Cloud endpoints", async () => {

@@ -35,8 +35,22 @@ const loadV2Fixture = async () =>
 		await readFile(new URL("../../__fixtures__/config-transfer/v2-full.payload.json", import.meta.url), "utf8"),
 	);
 
-test("round-trips the permanent v2 recovery artifact", async () => {
+const loadV3Fixture = async () =>
+	JSON.parse(
+		await readFile(new URL("../../__fixtures__/config-transfer/v3-full.payload.json", import.meta.url), "utf8"),
+	);
+
+test("migrates the permanent v2 recovery artifact to the current format", async () => {
 	const fixture = await loadV2Fixture();
+
+	expect(encodeCurrentConfigTransferPayload(parseConfigTransferPayload(fixture))).toEqual({
+		...fixture,
+		version: 3,
+	});
+});
+
+test("round-trips the permanent v3 recovery artifact", async () => {
+	const fixture = await loadV3Fixture();
 
 	expect(encodeCurrentConfigTransferPayload(parseConfigTransferPayload(fixture))).toEqual(fixture);
 });
