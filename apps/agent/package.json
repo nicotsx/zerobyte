@@ -13,7 +13,7 @@
 		"@zerobyte/contracts": "workspace:*",
 		"@zerobyte/core": "workspace:*",
 		"commander": "^15.1.0",
-		"effect": "^4.1.7",
+		"effect": "^4.2.0",
 		"inquirer-file-selector": "^2.0.0",
 		"semver": "^7.8.6"
 	},
