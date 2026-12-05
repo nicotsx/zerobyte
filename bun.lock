@@ -92,7 +92,7 @@
         "@total-typescript/shoehorn": "^0.1.2",
         "@types/babel__core": "^7.20.5",
         "@types/bun": "^1.4.5",
-        "@types/content-disposition": "^0.5.9",
+        "@types/content-disposition": "^3.0.0",
         "@types/node": "^26.6.11",
         "@types/react": "^19.3.3",
         "@types/react-dom": "^19.3.0",
@@ -1160,7 +1160,7 @@
 
     "@types/chai": ["@types/chai@5.2.3", "", { "dependencies": { "@types/deep-eql": "*", "assertion-error": "^2.0.1" } }, "sha512-Mw558oeA9fFbv65/y4mHtXDs9bPnFMZAL/jxdPFUpOHHIXX91mcgEHbS5Lahr+pwZFR8A7GQleRWeI6cGFC2UA=="],
 
-    "@types/content-disposition": ["@types/content-disposition@0.5.9", "", {}, "sha512-8uYXI3Gw35MhiVYhG3s295oihrxRyytcRHjSjqnqZVDDy/xcGBRny7+Xj1Wgfhv5QzRtN2hB2dVRBUX9XW3UcQ=="],
+    "@types/content-disposition": ["@types/content-disposition@3.0.0", "", { "dependencies": { "content-disposition": "*" } }, "sha512-If4ZRSGIjVrzPdTGtSxHGrlzyVyiDvKHsm/+Y2qiVl3dX+hLMVNDEzTwUtXnZixU9QsBVPO29B4lGbhf9CPvyA=="],
 
     "@types/d3-array": ["@types/d3-array@3.2.2", "", {}, "sha512-hOLWVbm7uRza0BYXpIIW5pxfrKe0W+D5lrFiAEYR+pb6w3N2SwSMaJbXdUfSEv+dT4MfHBLtn5js0LAWaO6otw=="],
 
