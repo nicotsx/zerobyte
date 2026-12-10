@@ -157,6 +157,8 @@ export const buildEnv = async (
 					"-o",
 					"IdentitiesOnly=yes",
 					"-o",
+					"IdentityAgent=none",
+					"-o",
 					"ConnectTimeout=10",
 					"-o",
 					"ConnectionAttempts=1",

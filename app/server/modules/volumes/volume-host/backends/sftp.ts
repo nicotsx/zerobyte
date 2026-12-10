@@ -173,7 +173,7 @@ const mount = async (config: BackendConfig, mountPath: string) => {
 			let key = config.privateKey.replace(/\r\n/g, "\n");
 			if (!key.endsWith("\n")) key += "\n";
 			await writeFileWithMode(getPrivateKeyPath(mountPath), key, FILE_MODES.ownerReadWrite);
-			options.push(`IdentityFile=${getPrivateKeyPath(mountPath)}`);
+			options.push(`IdentityFile=${getPrivateKeyPath(mountPath)}`, "IdentityAgent=none");
 		}
 
 		const args = [`${config.username}@${config.host}:${config.path || ""}`, mountPath, "-o", options.join(",")];
