@@ -20,7 +20,7 @@ type FlagSpec = {
 };
 
 const positiveIntegerValue = (value: string) => {
-	return /^\d+$/.test(value) ? null : `Flag value "${value}" must be a positive integer`;
+	return /^[1-9]\d*$/.test(value) ? null : `Flag value "${value}" must be a positive integer`;
 };
 
 const FLAG_SPECS = new Map<string, FlagSpec>([
@@ -113,7 +113,7 @@ function collectCustomResticParams(
 			let collectedParam = token;
 
 			if (!spec.requiresValue) {
-				if (inlineValue !== null && inlineValue !== "") {
+				if (inlineValue !== null) {
 					return `Flag "${flag}" does not accept a value`;
 				}
 			} else if (inlineValue !== null) {
