@@ -49,6 +49,12 @@ describe("sanitizeSensitiveData", () => {
 			expected: "request failed for https://alice:***@example.com/hook",
 			secret: "supersecret",
 		},
+		{
+			name: "URL basic auth with @ in password",
+			input: "request failed for https://alice:p@ssw0rd@example.com/hook",
+			expected: "request failed for https://alice:***@example.com/hook",
+			secret: "p@ssw0rd",
+		},
 	])("redacts $name", ({ input, expected, secret }) => {
 		withNodeEnv("production", () => {
 			const sanitized = sanitizeSensitiveData(input);
