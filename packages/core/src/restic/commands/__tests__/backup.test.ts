@@ -442,4 +442,41 @@ describe("backup command", () => {
 			expect(progressUpdates).toHaveLength(0);
 		});
 	});
+
+	describe("temp directory cleanup", () => {
+		test("removes temporary include and exclude directories even when spawn fails", async () => {
+			const fs = await import("node:fs/promises");
+			const path = await import("node:path");
+			let includeDir = "";
+			let excludeDir = "";
+
+			setup({
+				onSpawnCall: (params) => {
+					const includeIndex = params.args.indexOf("--files-from-raw");
+					const excludeIndex = params.args.indexOf("--exclude-file");
+					includeDir = path.dirname(params.args[includeIndex + 1]!);
+					excludeDir = path.dirname(params.args[excludeIndex + 1]!);
+					throw new Error("spawn failed");
+				},
+			});
+
+			await expect(
+				runBackup(
+					config,
+					"/mnt/data",
+					{
+						organizationId: "org-1",
+						includePaths: ["/mnt/data/a"],
+						exclude: ["*.tmp"],
+					},
+					mockDeps,
+				),
+			).rejects.toThrow("spawn failed");
+
+			expect(includeDir).not.toBe("");
+			expect(excludeDir).not.toBe("");
+			await expect(fs.stat(includeDir)).rejects.toThrow();
+			await expect(fs.stat(excludeDir)).rejects.toThrow();
+		});
+	});
 });
