@@ -13,6 +13,14 @@ This software includes the following third-party components that are subject to 
 
 Restic is a backup program that is fast, secure, and efficient. It's included in this distribution as-is without any modifications.
 
+## Bubblewrap
+
+Native Linux agent releases include a separate, statically linked [Bubblewrap](https://github.com/containers/bubblewrap) executable built from the unmodified upstream source under LGPL-2.1-or-later. The Docker agent image does not include Bubblewrap.
+
+Copyright (C) 2016 Alexander Larsson. Additional copyright notices are in the upstream source. Each agent release provides the corresponding source in `zerobyte-agent-bubblewrap-source.tar.xz` and the license text in the agent's `.LICENSE.txt` file. The build recipe is [bubblewrap.Dockerfile](apps/agent/scripts/bubblewrap.Dockerfile).
+
+The executable includes [libcap](LICENSES/BSD-3-Clause-libcap.txt) under the BSD 3-Clause License and [musl](LICENSES/MIT-musl.txt) under its MIT license.
+
 ---
 
 ## License Information

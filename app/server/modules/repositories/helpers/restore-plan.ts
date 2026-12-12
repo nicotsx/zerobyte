@@ -114,7 +114,12 @@ const resolveSource = async (repository: RestoreRepository, snapshot: RestoreSna
 	if (!agent) return unavailable("The source machine is no longer available in this organization.");
 
 	const roots = agent.capabilities.trustedRoots?.filter((root) => root.canRestore);
-	if (!agent.capabilities.restore || !roots?.length) return { status: "setup" as const, name: agent.name };
+	if (!roots?.length) return { status: "setup" as const, name: agent.name };
+	if (!agent.capabilities.restore || !agent.capabilities.restoreSandbox) {
+		return unavailable(
+			"Update the agent and run zerobyte-agent check on the source machine to verify restore isolation.",
+		);
+	}
 	if (!agentManager.isAgentReady(agent.id)) return { status: "offline" as const, id: agent.id, name: agent.name };
 	return { status: "available" as const, id: agent.id, name: agent.name, roots };
 };

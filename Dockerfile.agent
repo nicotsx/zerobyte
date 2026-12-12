@@ -59,8 +59,9 @@ COPY --from=restic /download/restic /usr/local/bin/restic
 COPY LICENSE NOTICES.md /usr/share/doc/zerobyte-agent/
 COPY LICENSES /usr/share/doc/zerobyte-agent/LICENSES
 
-RUN test "$(zerobyte-agent --version)" = "${APP_VERSION}" && \
-    zerobyte-agent check && \
+RUN mkdir -p /usr/share/zerobyte-agent && touch /usr/share/zerobyte-agent/container && \
+    test "$(zerobyte-agent --version)" = "${APP_VERSION}" && \
+    zerobyte-agent check | grep -Fx "Remote restore isolation: container" && \
     ssh -V
 
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/zerobyte-agent"]

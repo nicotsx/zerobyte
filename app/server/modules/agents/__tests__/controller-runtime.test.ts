@@ -984,29 +984,12 @@ describe("Message admission", () => {
 		await run(controller.stop);
 	});
 
-	test("remote restore is rejected before it reaches the transport", async () => {
+	test("a remote agent with writable roots but no sandbox cannot receive restores", async () => {
 		mockServe();
 
 		const { controller } = await startController();
 		const socket = createSocket("remote-connection", "remote-agent");
 		const data = { ...socket.data, organizationId: "org-1", agentKind: "remote" as const, credentialVersion: 1 };
-
-		await connect(controller, socket, data);
-		await markReady(controller, socket);
-
-		await expect(run(controller.sendRestore(data.agentId, restorePayload))).resolves.toBe(false);
-		expect(sentMessages(socket).map((message) => message.type)).not.toContain("restore.run");
-
-		await run(controller.stop);
-	});
-
-	test("sends restores to an opted-in remote agent in the repository organization", async () => {
-		mockServe();
-
-		const { controller } = await startController();
-		const socket = createSocket("remote-restore-connection", "remote-agent");
-		const data = { ...socket.data, organizationId: "org-1", agentKind: "remote" as const, credentialVersion: 1 };
-		const payload = { ...restorePayload, target: "recovered", targetRootId: "restore" };
 
 		await connect(controller, socket, data);
 		await markReady(controller, socket, {
@@ -1016,23 +999,55 @@ describe("Message admission", () => {
 				trustedRoots: [{ id: "restore", label: "Restore", canBackup: false, canRestore: true }],
 			},
 		});
-		try {
-			await expect(
-				run(controller.sendRestore(data.agentId, { ...payload, organizationId: "other-org" })),
-			).resolves.toBe(false);
-			await expect(
-				run(controller.sendRestore(data.agentId, { ...payload, targetRootId: "unknown" })),
-			).resolves.toBe(false);
-			agentsServiceMocks.isJobDispatchFenced.mockReturnValue(true);
-			await expect(run(controller.sendRestore(data.agentId, payload))).resolves.toBe(false);
 
-			agentsServiceMocks.isJobDispatchFenced.mockReturnValue(false);
-			await expect(run(controller.sendRestore(data.agentId, payload))).resolves.toBe(true);
-			await vi.waitFor(() => expect(sentMessages(socket)).toContainEqual({ type: "restore.run", payload }));
-		} finally {
-			await run(controller.stop);
-		}
+		await expect(run(controller.sendRestore(data.agentId, restorePayload))).resolves.toBe(false);
+		expect(sentMessages(socket).map((message) => message.type)).not.toContain("restore.run");
+
+		await run(controller.stop);
 	});
+
+	test.each(["bubblewrap", "container"] as const)(
+		"sends restores to an opted-in %s agent in the repository organization",
+		async (restoreSandbox) => {
+			mockServe();
+
+			const { controller } = await startController();
+			const socket = createSocket("remote-restore-connection", "remote-agent");
+			const data = {
+				...socket.data,
+				organizationId: "org-1",
+				agentKind: "remote" as const,
+				credentialVersion: 1,
+			};
+			const payload = { ...restorePayload, target: "recovered", targetRootId: "restore" };
+
+			await connect(controller, socket, data);
+			await markReady(controller, socket, {
+				...readyPayload,
+				capabilities: {
+					restore: true,
+					restoreSandbox,
+					trustedRoots: [{ id: "restore", label: "Restore", canBackup: false, canRestore: true }],
+				},
+			});
+			try {
+				await expect(
+					run(controller.sendRestore(data.agentId, { ...payload, organizationId: "other-org" })),
+				).resolves.toBe(false);
+				await expect(
+					run(controller.sendRestore(data.agentId, { ...payload, targetRootId: "unknown" })),
+				).resolves.toBe(false);
+				agentsServiceMocks.isJobDispatchFenced.mockReturnValue(true);
+				await expect(run(controller.sendRestore(data.agentId, payload))).resolves.toBe(false);
+
+				agentsServiceMocks.isJobDispatchFenced.mockReturnValue(false);
+				await expect(run(controller.sendRestore(data.agentId, payload))).resolves.toBe(true);
+				await vi.waitFor(() => expect(sentMessages(socket)).toContainEqual({ type: "restore.run", payload }));
+			} finally {
+				await run(controller.stop);
+			}
+		},
+	);
 
 	test("admission rejects capability and organization mismatches while cancels only need readiness", async () => {
 		mockServe();

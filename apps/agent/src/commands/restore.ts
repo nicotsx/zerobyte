@@ -7,6 +7,7 @@ import type { ResticDeps } from "@zerobyte/core/restic";
 import { isPathWithin, toMessage } from "@zerobyte/core/utils";
 import { logger } from "@zerobyte/core/node";
 import type { ControllerCommandContext } from "../context";
+import { sandboxedRestore, type RestoreGrant } from "../restic/restore-sandbox";
 import { isInsideRoot, resolveCanonicalPath, resolveRestorePath } from "../trusted-roots";
 
 const REPOSITORY_BASE = process.env.ZEROBYTE_REPOSITORIES_DIR || "/var/lib/zerobyte/repositories";
@@ -35,10 +36,10 @@ const resolveRestoreTarget = async (
 	const { target, targetRootId, options } = payload;
 	if (context.builtinLocal) {
 		assertAllowedRestoreTarget(target);
-		return target;
+		return { target, deps };
 	}
 
-	if (![...context.trustedRoots.values()].some((root) => root.descriptor.canRestore)) {
+	if (!context.restoreSandbox) {
 		throw new Error("Restore is not allowed on this agent");
 	}
 
@@ -59,21 +60,34 @@ const resolveRestoreTarget = async (
 	};
 
 	if (targetRootId) {
-		const canonical = await resolveRestorePath(context.trustedRoots, target, targetRootId);
+		const { canonical, existing, missingSegments } = await resolveRestorePath(
+			context.trustedRoots,
+			target,
+			targetRootId,
+		);
 		assertAllowed(canonical, canonical);
-		return canonical;
+		return {
+			target: canonical,
+			deps: {
+				...deps,
+				spawnRestore: sandboxedRestore(context.restoreSandbox, [{ existing, subfolders: missingSegments }]),
+			},
+		};
 	}
 
 	if (target !== "/" || !options.include?.length) {
 		throw new Error("Choose a restore location on this machine");
 	}
 
+	// For a missing entry, grant its immediate parent so Restic can create the file or directory.
+	const grants = new Map<string, RestoreGrant>();
 	for (const entry of options.include) {
-		const canonical = await resolveRestorePath(context.trustedRoots, entry);
-		assertAllowed(path.resolve(entry), canonical);
+		const { canonical, existing, missingSegments } = await resolveRestorePath(context.trustedRoots, entry);
+		const writable = missingSegments.length ? path.dirname(canonical) : canonical;
+		assertAllowed(path.resolve(entry), writable);
+		grants.set(writable, { existing, subfolders: missingSegments.slice(0, -1) });
 	}
-
-	return target;
+	return { target, deps: { ...deps, spawnRestore: sandboxedRestore(context.restoreSandbox, [...grants.values()]) } };
 };
 
 export const handleRestoreRunCommand = (context: ControllerCommandContext, payload: RestoreRunPayload) => {
@@ -89,9 +103,8 @@ export const handleRestoreRunCommand = (context: ControllerCommandContext, paylo
 		const run = Effect.gen(function* () {
 			logger.info(`Starting restore ${payload.restoreId} for snapshot ${payload.snapshotId}`);
 
-			const deps = context.resticDeps(payload.runtime.password);
-			const target = yield* Effect.tryPromise({
-				try: () => resolveRestoreTarget(context, payload, deps),
+			const { target, deps } = yield* Effect.tryPromise({
+				try: () => resolveRestoreTarget(context, payload, context.resticDeps(payload.runtime.password)),
 				catch: (error) => error,
 			});
 			yield* Effect.try(() => abortController.signal.throwIfAborted());

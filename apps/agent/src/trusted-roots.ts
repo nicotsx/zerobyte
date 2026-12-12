@@ -263,15 +263,17 @@ const resolvePath = async (absolutePath: string) => {
 			throw new Error("Restore path cannot be resolved safely");
 		}
 
-		return path.join(existingPath, ...missingSegments);
+		return { canonical: path.join(existingPath, ...missingSegments), existing: existingPath, missingSegments };
 	}
 };
 
-export const resolveCanonicalPath = (absolutePath: string) =>
+const resolveRestoreEntry = (absolutePath: string) =>
 	resolvePath(absolutePath).catch((error: unknown) => {
 		logger.warn("Could not resolve a restore path", error);
 		throw new Error("Restore path cannot be resolved safely");
 	});
+
+export const resolveCanonicalPath = async (absolutePath: string) => (await resolveRestoreEntry(absolutePath)).canonical;
 
 export const resolveRestorePath = async (registry: TrustedRootRegistry, target: string, rootId?: string) => {
 	const root = rootId === undefined ? undefined : registry.get(rootId);
@@ -289,8 +291,7 @@ export const resolveRestorePath = async (registry: TrustedRootRegistry, target: 
 	const outsideLocation = "Restore path is outside the locations that allow restores on this machine";
 	if (!isAllowed(candidate)) throw new Error(outsideLocation);
 
-	const canonical = await resolveCanonicalPath(candidate);
-	if (!isAllowed(canonical)) throw new Error(outsideLocation);
-
-	return canonical;
+	const entry = await resolveRestoreEntry(candidate);
+	if (!isAllowed(entry.canonical) || !isAllowed(entry.existing)) throw new Error(outsideLocation);
+	return entry;
 };

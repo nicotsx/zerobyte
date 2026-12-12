@@ -1,3 +1,4 @@
+import type { RestoreSandbox } from "./restic/restore-sandbox";
 import type { AgentMessage } from "@zerobyte/contracts/agent-protocol";
 import type { Cause, Effect } from "effect";
 import type { ResticDeps } from "@zerobyte/core/restic";
@@ -12,6 +13,7 @@ type JobAdmissionError = UpdateCommitting | BackupScheduleBusy | JobAlreadyRunni
 
 export type ControllerCommandContext = {
 	builtinLocal: boolean;
+	restoreSandbox?: RestoreSandbox;
 	trustedRoots: TrustedRootRegistry;
 	resticDeps: (password: string) => ResticDeps;
 	startJob: (

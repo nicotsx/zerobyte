@@ -30,6 +30,7 @@ const setup = async ({ linked = true, useLocalRepository = false, recordBackup =
 		organizationId,
 		capabilities: {
 			restore: true,
+			restoreSandbox: "container",
 			trustedRoots: [
 				{ id: "recovery", label: "Recovery", canBackup: false, canRestore: allowRestore },
 				{ id: "data", label: "Data", canBackup: true },
@@ -288,4 +289,24 @@ test("preserves selected paths for an original source restore", async () => {
 	const include = ["/data/photos/album"];
 	await restore({ targetAgentId: agentId, include });
 	await vi.waitFor(() => expect(startRestore.mock.calls[0]?.[1].payload.options.include).toEqual(include));
+});
+
+test("older agents with writable folders still need sandbox support for direct restore", async () => {
+	const { agentId, details, restore, startRestore } = await setup();
+	await db
+		.update(agentsTable)
+		.set({
+			capabilities: {
+				restore: true,
+				trustedRoots: [{ id: "recovery", label: "Recovery", canBackup: false, canRestore: true }],
+			},
+		})
+		.where(eq(agentsTable.id, agentId));
+	expect((await details()).restore.sourceMachine).toMatchObject({
+		status: "unavailable",
+		reason: expect.stringContaining("zerobyte-agent check"),
+		needsSetup: false,
+	});
+	await expect(restore({ targetAgentId: agentId })).rejects.toThrow("requested source machine");
+	expect(startRestore).not.toHaveBeenCalled();
 });

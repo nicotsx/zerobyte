@@ -17,6 +17,7 @@ import { toMessage } from "@zerobyte/core/utils";
 import { handleControllerCommand } from "./commands";
 import type { ControllerCommandContext, RunningJob } from "./context";
 import { getTrustedRootDescriptors, type TrustedRootRegistry } from "./trusted-roots";
+import { getRestoreSandbox } from "./restic/restore-sandbox";
 import { resticDeps } from "./restic/deps";
 import { JobAlreadyRunning, UpdateCommitting, type UpdateJobs } from "./update-jobs";
 
@@ -36,6 +37,7 @@ export const createControllerSession = (
 		excludedPaths?: string[];
 		resticVersion?: string;
 		resticCommand?: string;
+		bubblewrapCommand?: string;
 		updateJobs?: UpdateJobs;
 		updateTrial?: AgentCapabilities["updateTrial"];
 	},
@@ -57,10 +59,15 @@ export const createControllerSession = (
 
 	const { trustedRoots, builtinLocal = false, excludedPaths = [] } = options;
 	const trustedRootDescriptors = getTrustedRootDescriptors(trustedRoots);
+	const restoreSandbox =
+		!builtinLocal && trustedRootDescriptors.some((root) => root.canRestore)
+			? getRestoreSandbox(options.bubblewrapCommand)
+			: undefined;
 	const capabilities: AgentCapabilities = {
 		agentVersion: process.env.ZEROBYTE_AGENT_VERSION ?? "dev",
 		resticVersion: options.resticVersion,
-		restore: builtinLocal || trustedRootDescriptors.some((root) => root.canRestore),
+		restore: builtinLocal || restoreSandbox !== undefined,
+		restoreSandbox: restoreSandbox?.kind,
 		trustedRoots: trustedRootDescriptors,
 		updateTrial: options.updateTrial,
 		selfUpdate: options.updateJobs && !builtinLocal ? "systemd" : undefined,
@@ -163,6 +170,7 @@ export const createControllerSession = (
 
 	const commandContext: ControllerCommandContext = {
 		builtinLocal,
+		restoreSandbox,
 		startJob,
 		trustedRoots,
 		resticDeps: sessionResticDeps,

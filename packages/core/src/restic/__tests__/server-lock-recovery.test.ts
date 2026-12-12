@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { Effect } from "effect";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import * as nodeModule from "../../node";
@@ -57,6 +58,27 @@ afterEach(() => {
 });
 
 describe("restic command lock recovery", () => {
+	test("keeps restore, unlock and retry in the sandbox and removes their private directories", async () => {
+		const calls: string[] = [];
+		const directories: string[] = [];
+		const spawnRestore: ResticDeps["spawnRestore"] = async (operation, { args, env }) => {
+			expect(args).toContain(operation);
+			calls.push(operation);
+			if (!env?._RUNTIME_SECRETS_DIR) throw new Error("Expected a private directory");
+			directories.push(env._RUNTIME_SECRETS_DIR);
+			return {
+				exitCode: calls.length === 1 ? 11 : 0,
+				summary: JSON.stringify({ message_type: "summary", files_restored: 1, files_skipped: 0 }),
+				error: "",
+			};
+		};
+		const restic = createRestic({ ...mockDeps, spawnRestore });
+		await Effect.runPromise(restic.restore(repositoryConfig, "snap", "/target", { organizationId: "org" }));
+		expect(calls).toEqual(["restore", "unlock", "restore"]);
+		expect(new Set(directories).size).toBe(3);
+		expect(directories.some((path) => existsSync(path))).toBe(false);
+	});
+
 	test("runs stale-only unlock and retries once after a lock failure", async () => {
 		vi.spyOn(cleanupModule, "cleanupTemporaryKeys").mockImplementation(() => Promise.resolve());
 		const safeExecMock = vi.spyOn(nodeModule, "safeExec").mockResolvedValue({

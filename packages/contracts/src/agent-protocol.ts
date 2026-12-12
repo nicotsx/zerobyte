@@ -189,6 +189,7 @@ export const agentCapabilitiesSchema = z
 		agentVersion: z.string().optional(),
 		resticVersion: z.string().optional(),
 		restore: z.boolean().optional(),
+		restoreSandbox: z.enum(["bubblewrap", "container"]).optional().catch(undefined),
 		selfUpdate: agentSelfUpdateSchema.optional().catch(undefined),
 		updateTrial: z
 			.object({ requestId: z.uuid(), attemptId: z.uuid(), locallyAccepted: z.literal(true).optional() })

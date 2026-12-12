@@ -30,12 +30,17 @@ const createRunPayload = (overrides: Partial<RestoreRunPayload> = {}) =>
 		...overrides,
 	});
 
-const createContext = (builtinLocal = true, trustedRoots: TrustedRootRegistry = new Map()) => {
+const createContext = (
+	builtinLocal = true,
+	trustedRoots: TrustedRootRegistry = new Map(),
+	restoreSandbox?: ControllerCommandContext["restoreSandbox"],
+) => {
 	const outboundMessages: string[] = [];
 	const runningJobs = new Map<string, RunningJob>();
 
 	const context: ControllerCommandContext = {
 		builtinLocal,
+		restoreSandbox,
 		startJob: (jobId, job, run) =>
 			Effect.gen(function* () {
 				runningJobs.set(jobId, job);
@@ -134,10 +139,13 @@ test("cancels a running restore with the shared running job registry", async () 
 	);
 });
 
-test("refuses restore when permission is disabled", async () => {
+test("refuses restore without isolation even with a writable root", async () => {
 	const restic = vi.spyOn(resticServer, "createRestic");
-	const payload = createRunPayload();
-	const { context, messages } = createContext(false);
+	const payload = createRunPayload({ targetRootId: "data", target: "recovered" });
+	const roots = createTrustedRootRegistry({
+		roots: [{ id: "data", label: "Data", path: process.cwd(), allowBackup: true, allowRestore: true }],
+	});
+	const { context, messages } = createContext(false, roots);
 
 	await Effect.runPromise(
 		Effect.gen(function* () {
@@ -165,84 +173,87 @@ test("refuses restore when permission is disabled", async () => {
 	]);
 });
 
-test("validates every original restore path and resolves a new folder inside a restore-enabled root", async () => {
-	const directory = await mkdtemp(path.join(process.cwd(), "restore-fixture-"));
-	try {
-		const base = await realpath(directory);
-		const photos = path.join(base, "photos");
-		const documents = path.join(base, "documents");
-		await Promise.all([mkdir(photos), mkdir(documents)]);
-		const roots = createTrustedRootRegistry({
-			roots: [
-				{ id: "photos", label: "Photos", path: photos, allowBackup: true, allowRestore: true },
-				{ id: "documents", label: "Documents", path: documents, allowBackup: false, allowRestore: true },
-			],
-		});
-		const restore = vi.fn(() =>
-			Effect.succeed({ message_type: "summary" as const, files_restored: 2, files_skipped: 0 }),
-		);
-		vi.spyOn(resticServer, "createRestic").mockReturnValue(fromPartial({ restore }));
-
-		const send = async (overrides: Partial<RestoreRunPayload>) => {
-			const { context, messages } = createContext(false, roots);
-			const payload = createRunPayload({
-				repositoryConfig: { backend: "rest", url: "https://repository.example.test/backup" },
-				...overrides,
+test.each(["container", "bubblewrap"] as const)(
+	"validates original paths and resolves a new restore folder with %s isolation",
+	async (sandbox) => {
+		const directory = await mkdtemp(path.join(process.cwd(), "restore-fixture-"));
+		try {
+			const base = await realpath(directory);
+			const photos = path.join(base, "photos");
+			const documents = path.join(base, "documents");
+			await Promise.all([mkdir(photos), mkdir(documents)]);
+			const roots = createTrustedRootRegistry({
+				roots: [
+					{ id: "photos", label: "Photos", path: photos, allowBackup: true, allowRestore: true },
+					{ id: "documents", label: "Documents", path: documents, allowBackup: false, allowRestore: true },
+				],
 			});
-			await Effect.runPromise(
-				Effect.gen(function* () {
-					yield* handleControllerCommand(context, { type: "restore.run", payload });
-					yield* Effect.promise(() =>
-						vi.waitFor(() =>
-							expect(messages().at(-1)?.data?.type).toMatch(/^restore\.(completed|failed)$/),
-						),
-					);
-				}),
+			const restore = vi.fn(() =>
+				Effect.succeed({ message_type: "summary" as const, files_restored: 2, files_skipped: 0 }),
 			);
-			return messages().at(-1)?.data;
-		};
+			vi.spyOn(resticServer, "createRestic").mockReturnValue(fromPartial({ restore }));
 
-		const originalPaths = [photos, documents];
-		expect(await send({ target: "/", options: { organizationId: "org-1", include: originalPaths } })).toMatchObject(
-			{
+			const send = async (overrides: Partial<RestoreRunPayload>) => {
+				const { context, messages } = createContext(false, roots, { kind: sandbox, command: "/fixture/bwrap" });
+				const payload = createRunPayload({
+					repositoryConfig: { backend: "rest", url: "https://repository.example.test/backup" },
+					...overrides,
+				});
+				await Effect.runPromise(
+					Effect.gen(function* () {
+						yield* handleControllerCommand(context, { type: "restore.run", payload });
+						yield* Effect.promise(() =>
+							vi.waitFor(() =>
+								expect(messages().at(-1)?.data?.type).toMatch(/^restore\.(completed|failed)$/),
+							),
+						);
+					}),
+				);
+				return messages().at(-1)?.data;
+			};
+
+			const originalPaths = [photos, documents];
+			expect(
+				await send({ target: "/", options: { organizationId: "org-1", include: originalPaths } }),
+			).toMatchObject({
 				type: "restore.completed",
-			},
-		);
-		expect(restore).toHaveBeenLastCalledWith(
-			expect.anything(),
-			"snapshot-1",
-			"/",
-			expect.objectContaining({ include: originalPaths }),
-		);
-		expect(await send({ target: "new/folder", targetRootId: "photos" })).toMatchObject({
-			type: "restore.completed",
-		});
-		expect(restore).toHaveBeenLastCalledWith(
-			expect.anything(),
-			"snapshot-1",
-			path.join(photos, "new", "folder"),
-			expect.anything(),
-		);
+			});
+			expect(restore).toHaveBeenLastCalledWith(
+				expect.anything(),
+				"snapshot-1",
+				"/",
+				expect.objectContaining({ include: originalPaths }),
+			);
+			expect(await send({ target: "new/folder", targetRootId: "photos" })).toMatchObject({
+				type: "restore.completed",
+			});
+			expect(restore).toHaveBeenLastCalledWith(
+				expect.anything(),
+				"snapshot-1",
+				path.join(photos, "new", "folder"),
+				expect.anything(),
+			);
 
-		const alias = path.join(base, "photos-alias");
-		await symlink(photos, alias);
-		expect(
-			await send({ target: "/", options: { organizationId: "org-1", include: [photos, alias] } }),
-		).toMatchObject({
-			type: "restore.failed",
-			payload: { error: "Restore path is outside the locations that allow restores on this machine" },
-		});
+			const alias = path.join(base, "photos-alias");
+			await symlink(photos, alias);
+			expect(
+				await send({ target: "/", options: { organizationId: "org-1", include: [photos, alias] } }),
+			).toMatchObject({
+				type: "restore.failed",
+				payload: { error: "Restore path is outside the locations that allow restores on this machine" },
+			});
 
-		await writeFile(path.join(photos, "existing-file"), "fixture");
-		expect(await send({ target: "existing-file/child", targetRootId: "photos" })).toMatchObject({
-			type: "restore.failed",
-			payload: {
-				error: "Restore path cannot be resolved safely",
-				errorDetails: "Restore path cannot be resolved safely",
-			},
-		});
-		expect(restore).toHaveBeenCalledTimes(2);
-	} finally {
-		await rm(directory, { recursive: true, force: true });
-	}
-});
+			await writeFile(path.join(photos, "existing-file"), "fixture");
+			expect(await send({ target: "existing-file/child", targetRootId: "photos" })).toMatchObject({
+				type: "restore.failed",
+				payload: {
+					error: "Restore path cannot be resolved safely",
+					errorDetails: "Restore path cannot be resolved safely",
+				},
+			});
+			expect(restore).toHaveBeenCalledTimes(2);
+		} finally {
+			await rm(directory, { recursive: true, force: true });
+		}
+	},
+);

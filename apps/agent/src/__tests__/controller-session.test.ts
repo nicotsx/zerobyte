@@ -9,6 +9,7 @@ import { fromPartial } from "@total-typescript/shoehorn";
 import { createControllerMessage, parseAgentMessage } from "@zerobyte/contracts/agent-protocol";
 import * as resticServer from "@zerobyte/core/restic/server";
 import { CONTROLLER_SILENCE_TIMEOUT_MS, createControllerSession } from "../controller-session";
+import * as sandbox from "../restic/restore-sandbox";
 import { createUpdateJobs } from "../update-jobs";
 import { createTrustedRootRegistry } from "../trusted-roots";
 import { createRunPayload } from "../commands/__tests__/backup-run.harness";
@@ -357,14 +358,19 @@ test("continues processing after standalone restore policy rejection", async () 
 });
 
 test.each([
-	[false, undefined, false, false],
-	[false, false, false, false],
-	[false, true, false, false],
-	[false, false, true, true],
-	[true, false, false, true],
+	[false, undefined, false, "bubblewrap", false],
+	[false, false, false, "container", false],
+	[false, true, false, "bubblewrap", false],
+	[false, false, true, "bubblewrap", true],
+	[false, true, true, "container", true],
+	[false, true, true, undefined, false],
+	[true, false, false, undefined, true],
 ] as const)(
-	"advertises capabilities from its configured roots, builtinLocal=%s, allowBackup=%s, allowRestore=%s",
-	async (builtinLocal, allowBackup, allowRestore, restore) => {
+	"advertises capabilities from its configured roots, builtinLocal=%s, allowBackup=%s, allowRestore=%s, sandbox=%s",
+	async (builtinLocal, allowBackup, allowRestore, supported, restore) => {
+		vi.spyOn(sandbox, "getRestoreSandbox").mockReturnValue(
+			supported && { kind: supported, command: "/fixture/bwrap" },
+		);
 		const roots =
 			allowBackup === undefined
 				? []
@@ -387,6 +393,7 @@ test.each([
 				agentVersion: process.env.ZEROBYTE_AGENT_VERSION ?? "dev",
 				resticVersion: "0.18.1",
 				restore,
+				...(!builtinLocal && restore && { restoreSandbox: supported }),
 				trustedRoots: [...trustedRoots.values()].map((root) => root.descriptor),
 			});
 			expect(ready.data.payload.capabilities.trustedRoots).toHaveLength(
@@ -732,6 +739,7 @@ test("admits jobs while staging and rejects backup dispatch while committing", a
 });
 
 test("defers an agent update during restore and rejects restores once the update commits", async () => {
+	vi.spyOn(sandbox, "getRestoreSandbox").mockReturnValue({ kind: "bubblewrap", command: "/fixture/bwrap" });
 	const directory = await fs.mkdtemp(path.join(process.cwd(), "restore-update-"));
 	const jobs = createUpdateJobs();
 	const finishRestore = Promise.withResolvers<void>();

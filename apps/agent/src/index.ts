@@ -9,8 +9,9 @@ import { readConfiguration, writeConfiguration } from "./config";
 import { enrollMachine, parseControllerUrl } from "./enrollment";
 import { addFolders, allowRestoreFolders, chooseFolders, listFolders } from "./folders";
 import * as fs from "./fs";
-import { HostLive, type Host } from "./host";
-import { checkRestic, MIN_RESTIC_VERSION, prepareRestic } from "./restic/prerequisites";
+import { HostLive, Host } from "./host";
+import { getRestoreSandbox } from "./restic/restore-sandbox";
+import { checkRestic, MIN_RESTIC_VERSION, prepareBubblewrap, prepareRestic } from "./restic/prerequisites";
 import { loadStartupConfiguration } from "./startup";
 import { controlService, defaultServicePaths, installSystemService, SERVICE_CONFIG, showLogs } from "./system-service";
 
@@ -89,8 +90,13 @@ program
 				const restic = yield* prepareRestic(managedService);
 				const configuration = yield* loadStartupConfiguration(options.config, options.allowInsecure);
 
+				const bubblewrap =
+					!builtinLocal && configuration.roots.some((root) => root.allowRestore)
+						? yield* prepareBubblewrap(managedService)
+						: undefined;
 				yield* Effect.raceFirst(
 					runAgent({
+						bubblewrap,
 						configuration,
 						restic,
 						builtinLocal,
@@ -205,8 +211,33 @@ program
 
 program
 	.command("check")
-	.description("Verify the Restic prerequisite without enrolling or connecting")
-	.action(() => runCommand(Effect.flatMap(checkRestic, (version) => Console.log(`Restic ${version}: ready`))));
+	.description("Check Restic and remote restore support without enrolling or connecting")
+	.action(() =>
+		runCommand(
+			Effect.gen(function* () {
+				const version = yield* checkRestic;
+				yield* Console.log(`Restic ${version}: ready`);
+				const bubblewrap = yield* prepareBubblewrap();
+				if (bubblewrap?.bundledDirectory) {
+					const host = yield* Host;
+					const output = yield* host
+						.output(bubblewrap.command, ["--version"])
+						.pipe(Effect.orElseSucceed(() => ""));
+					yield* Console.log(
+						output
+							? `${output.replace(/^bubblewrap /, "Bubblewrap ")}: bundled`
+							: "Bundled Bubblewrap unavailable",
+					);
+				}
+				const sandbox = getRestoreSandbox(bubblewrap?.command);
+				yield* Console.log(
+					sandbox
+						? `Remote restore isolation: ${sandbox.kind}`
+						: "Remote restore unavailable. Check Bubblewrap execution and Linux namespace permissions.",
+				);
+			}).pipe(Effect.scoped),
+		),
+	);
 
 for (const action of ["start", "stop", "restart", "status"] as const) {
 	program

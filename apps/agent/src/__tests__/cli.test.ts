@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -164,4 +164,17 @@ test.skipIf(!binary || !bundled)("a released agent honors the operator's explici
 
 	expect(result.status).toBe(0);
 	expect(result.stdout).toContain("Restic 0.18.7: ready");
+	if (process.env.AGENT_BUNDLED_BWRAP) expect(result.stdout).toMatch(/^Bubblewrap .*: bundled/m);
 });
+
+test.skipIf(!binary || !process.env.AGENT_BUNDLED_BWRAP)(
+	"runs the embedded Bubblewrap with an empty PATH and cleans up both tools",
+	async () => {
+		const result = run(["check"], { PATH: directory, RESTIC_COMMAND: undefined, TMPDIR: directory });
+		expect(result.status, result.stderr).toBe(0);
+		expect(result.stdout).toMatch(/^Bubblewrap \d+\.\d+\.\d+: bundled/m);
+		// CI runners may restrict namespace creation even when the helper is executable.
+		expect(result.stdout).toMatch(/^Remote restore (isolation: bubblewrap|unavailable\.)/m);
+		expect(await readdir(directory)).toEqual([]);
+	},
+);
