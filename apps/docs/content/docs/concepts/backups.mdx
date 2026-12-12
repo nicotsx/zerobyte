@@ -54,13 +54,14 @@ Retention policies control how long snapshots are kept. After each backup, Resti
 
 You can configure the following retention rules:
 
-| Rule             | Description                             |
-| ---------------- | --------------------------------------- |
-| **Keep Last**    | Number of most recent snapshots to keep |
-| **Keep Daily**   | Number of daily snapshots to keep       |
-| **Keep Weekly**  | Number of weekly snapshots to keep      |
-| **Keep Monthly** | Number of monthly snapshots to keep     |
-| **Keep Yearly**  | Number of yearly snapshots to keep      |
+| Rule                     | Description                                                                           |
+| ------------------------ | ------------------------------------------------------------------------------------- |
+| **Keep Last**            | Number of most recent snapshots to keep                                               |
+| **Keep Daily**           | Number of daily snapshots to keep                                                     |
+| **Keep Weekly**          | Number of weekly snapshots to keep                                                    |
+| **Keep Monthly**         | Number of monthly snapshots to keep                                                   |
+| **Keep Yearly**          | Number of yearly snapshots to keep                                                    |
+| **Keep Within Duration** | Keep every snapshot made within this time before the latest one, e.g. `90d` or `1y6m` |
 
 ### Example retention policy
 

@@ -70,5 +70,6 @@ export const backupScheduleToFormValues = (schedule?: BackupSchedule): InternalF
 		keepWeekly: schedule.retentionPolicy?.keepWeekly?.toString(),
 		keepMonthly: schedule.retentionPolicy?.keepMonthly?.toString(),
 		keepYearly: schedule.retentionPolicy?.keepYearly?.toString(),
+		keepWithinDuration: schedule.retentionPolicy?.keepWithinDuration,
 	};
 };

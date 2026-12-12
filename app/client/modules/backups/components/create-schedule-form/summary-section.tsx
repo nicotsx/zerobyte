@@ -28,6 +28,7 @@ export const SummarySection = ({ volume, frequency, formValues }: SummarySection
 	]
 		.filter(([, value]) => Boolean(value))
 		.map(([label, value]) => `${value} ${label}`)
+		.concat(formValues.keepWithinDuration ? `within ${formValues.keepWithinDuration}` : [])
 		.join(", ");
 
 	return (
