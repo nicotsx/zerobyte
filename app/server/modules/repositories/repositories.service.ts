@@ -1,3 +1,4 @@
+import { repositoryRestic } from "~/server/modules/repositories/repository-restic";
 import * as os from "node:os";
 import nodePath from "node:path";
 import { and, eq } from "drizzle-orm";
@@ -160,17 +161,13 @@ const createRepository = async (
 	let error: string | null = null;
 
 	if (config.isExistingRepository) {
-		const result = await runEffectPromise(restic.snapshots(encryptedConfig, { organizationId }))
+		const result = await runEffectPromise(repositoryRestic(created).snapshots())
 			.then(() => ({ error: null }))
 			.catch((error) => ({ error }));
 
 		error = result.error;
 	} else {
-		const initResult = await runEffectPromise(
-			restic.init(encryptedConfig, {
-				organizationId,
-			}),
-		);
+		const initResult = await runEffectPromise(repositoryRestic(created).init());
 		error = initResult.error;
 	}
 
@@ -254,7 +251,6 @@ const deleteRepository = async (shortId: ShortId) => {
  * @returns List of snapshots
  */
 const listSnapshots = async (shortId: ShortId, backupId?: ShortId) => {
-	const organizationId = getOrganizationId();
 	const repository = await findRepository(shortId);
 
 	if (!repository) {
@@ -269,16 +265,9 @@ const listSnapshots = async (shortId: ShortId, backupId?: ShortId) => {
 
 	const releaseLock = await repoMutex.acquireShared(repository.id, "snapshots");
 	try {
-		let snapshots = [];
-
-		if (backupId) {
-			snapshots = await runEffectPromise(
-				restic.snapshots(repository.config, { tags: [backupId], organizationId }),
-			);
-		} else {
-			snapshots = await runEffectPromise(restic.snapshots(repository.config, { organizationId }));
-		}
-
+		const snapshots = await runEffectPromise(
+			repositoryRestic(repository).snapshots(backupId ? { tags: [backupId] } : {}),
+		);
 		cache.set(cacheKey, snapshots);
 
 		return snapshots;
@@ -293,7 +282,6 @@ const listSnapshotFiles = async (
 	path?: string,
 	options?: { offset?: number; limit?: number },
 ) => {
-	const organizationId = getOrganizationId();
 	const repository = await findRepository(shortId);
 
 	if (!repository) {
@@ -323,9 +311,7 @@ const listSnapshotFiles = async (
 	try {
 		const releaseLock = await repoMutex.acquireShared(repository.id, `ls:${snapshotId}`);
 		try {
-			const result = await runEffectPromise(
-				restic.ls(repository.config, snapshotId, path, { organizationId, offset, limit }),
-			);
+			const result = await runEffectPromise(repositoryRestic(repository).ls(snapshotId, path, offset, limit));
 
 			if (!result.snapshot) {
 				throw new NotFoundError("Snapshot not found or empty");
@@ -459,7 +445,7 @@ const dumpSnapshot = async (shortId: ShortId, snapshotId: string, path?: string,
 };
 
 const getRepositorySnapshot = async (repository: Repository, snapshotId: string) => {
-	const { organizationId, shortId } = repository;
+	const { shortId } = repository;
 
 	const cacheKey = cacheKeys.repository.snapshots(repository.id);
 	let snapshots = cache.get<Effect.Success<ReturnType<typeof restic.snapshots>>>(cacheKey);
@@ -467,7 +453,7 @@ const getRepositorySnapshot = async (repository: Repository, snapshotId: string)
 	if (!snapshots) {
 		const releaseLock = await repoMutex.acquireShared(repository.id, `snapshot_details:${snapshotId}`);
 		try {
-			snapshots = await runEffectPromise(restic.snapshots(repository.config, { organizationId }));
+			snapshots = await runEffectPromise(repositoryRestic(repository).snapshots());
 			cache.set(cacheKey, snapshots);
 		} finally {
 			releaseLock();
@@ -503,7 +489,6 @@ const getSnapshotDetailsWithRestorePlan = async (shortId: ShortId, snapshotId: s
 };
 
 const checkHealth = async (shortId: ShortId) => {
-	const organizationId = getOrganizationId();
 	const repository = await findRepository(shortId);
 
 	if (!repository) {
@@ -512,7 +497,7 @@ const checkHealth = async (shortId: ShortId) => {
 
 	const releaseLock = await repoMutex.acquireExclusive(repository.id, "check");
 	try {
-		const { hasErrors, error } = await runEffectPromise(restic.check(repository.config, { organizationId }));
+		const { hasErrors, error } = await runEffectPromise(repositoryRestic(repository).check());
 
 		await db
 			.update(repositoriesTable)
@@ -591,7 +576,6 @@ const tagSnapshots = async (
 };
 
 const refreshSnapshots = async (shortId: ShortId) => {
-	const organizationId = getOrganizationId();
 	const repository = await findRepository(shortId);
 
 	if (!repository) {
@@ -602,7 +586,7 @@ const refreshSnapshots = async (shortId: ShortId) => {
 
 	const releaseLock = await repoMutex.acquireShared(repository.id, "refresh");
 	try {
-		const snapshots = await runEffectPromise(restic.snapshots(repository.config, { organizationId }));
+		const snapshots = await runEffectPromise(repositoryRestic(repository).snapshots());
 		const cacheKey = cacheKeys.repository.snapshots(repository.id);
 		cache.set(cacheKey, snapshots);
 
@@ -692,7 +676,6 @@ const updateRepository = async (shortId: ShortId, updates: UpdateRepositoryBody)
 };
 
 const unlockRepository = async (shortId: ShortId) => {
-	const organizationId = getOrganizationId();
 	const repository = await findRepository(shortId);
 
 	if (!repository) {
@@ -701,7 +684,7 @@ const unlockRepository = async (shortId: ShortId) => {
 
 	const releaseLock = await repoMutex.acquireExclusive(repository.id, "unlock");
 	try {
-		const result = await runEffectPromise(restic.unlock(repository.config, { organizationId }));
+		const result = await runEffectPromise(repositoryRestic(repository).unlock());
 		return result;
 	} finally {
 		releaseLock();
@@ -772,9 +755,8 @@ const getRetentionCategories = async (repositoryId: ShortId, scheduleId?: ShortI
 		}
 
 		const dryRunResults = await runEffectPromise(
-			restic.forget(repository.config, schedule.retentionPolicy, {
+			repositoryRestic(repository).forget(schedule.retentionPolicy, {
 				tag: scheduleId,
-				organizationId: getOrganizationId(),
 				dryRun: true,
 			}),
 		);

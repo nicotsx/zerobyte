@@ -1,5 +1,5 @@
+import { repositoryRestic } from "~/server/modules/repositories/repository-restic";
 import { repoMutex } from "../../../core/repository-mutex";
-import { restic } from "../../../core/restic";
 import type { Repository } from "../../../db/schema";
 import { cache, cacheKeys } from "../../../utils/cache";
 import { runEffectPromise } from "../../../utils/errors";
@@ -16,13 +16,12 @@ type TagSnapshotsCommandParams = {
 };
 
 const tagSnapshots = async (params: TagSnapshotsCommandParams): Promise<TagSnapshotsTaskResult> => {
-	const organizationId = params.repository.organizationId;
 	const repositoryCachePrefix = cacheKeys.repository.all(params.repository.id);
 	const releaseLock = await repoMutex.acquireExclusive(params.repository.id, "tag:snapshots");
 
 	try {
 		const { changes } = await runEffectPromise(
-			restic.tagSnapshots(params.repository.config, params.snapshotIds, params.tags, { organizationId }),
+			repositoryRestic(params.repository).tagSnapshots(params.snapshotIds, params.tags),
 		);
 		taskStore.recordSnapshotTagChanges(params.repository, changes);
 	} finally {

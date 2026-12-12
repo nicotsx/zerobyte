@@ -1,10 +1,10 @@
+import { repositoryRestic } from "~/server/modules/repositories/repository-restic";
 import { ConflictError } from "http-errors-enhanced";
 import { logger } from "@zerobyte/core/node";
 import type { RetentionPolicy } from "@zerobyte/core/restic";
 import type { Repository } from "~/server/db/schema";
 import type { TaskResult } from "~/schemas/tasks";
 import { repoMutex } from "../../../core/repository-mutex";
-import { restic } from "../../../core/restic";
 import { cache, cacheKeys } from "../../../utils/cache";
 import { runEffectPromise, toMessage } from "../../../utils/errors";
 import { runTaskLifecycle, TaskCancelledError } from "../../tasks/tasks.lifecycle";
@@ -70,9 +70,8 @@ const executeMirrorSync = async (
 		try {
 			const snapshotIds = getTaskSnapshotIds(plan.organizationId, taskId);
 			await runEffectPromise(
-				restic.copy(plan.sourceRepository.config, plan.mirrorRepository.config, {
+				repositoryRestic(plan.sourceRepository).copy(plan.mirrorRepository, {
 					tag: plan.scheduleShortId,
-					organizationId: plan.organizationId,
 					snapshotIds,
 					customResticParams: plan.customResticParams,
 					signal,
@@ -99,7 +98,6 @@ const executeMirrorSync = async (
 					repository: plan.mirrorRepository,
 					retentionPolicy: plan.retentionPolicy,
 					tag: plan.scheduleShortId,
-					organizationId: plan.organizationId,
 					signal,
 				});
 			} catch (error) {
