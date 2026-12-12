@@ -10,8 +10,7 @@
 		"build": "bun run og-images && vite build",
 		"og-images": "bun scripts/generate-og-images.ts",
 		"preview": "vite preview",
-		"deploy": "bun run build && wrangler deploy",
-		"cf-typegen": "wrangler types",
+		"deploy": "bun run build && cf deploy --prebuilt",
 		"tsc": "bun run typecheck",
 		"typecheck": "bun check --no-script"
 	},
@@ -52,6 +51,7 @@
 		"@types/react": "^19.3.3",
 		"@types/react-dom": "^19.3.0",
 		"@vitejs/plugin-react": "^6.3.0",
+		"cf": "1.1.0",
 		"jsdom": "^31.0.1",
 		"typescript": "^7.0.2",
 		"vite": "^8.4.0",
