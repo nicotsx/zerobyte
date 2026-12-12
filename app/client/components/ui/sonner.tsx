@@ -1,7 +1,7 @@
 import { useTheme } from "~/client/components/theme-provider";
 import { Toaster as Sonner, type ToasterProps } from "sonner";
 
-const Toaster = ({ ...props }: ToasterProps) => {
+const Toaster = ({ toastOptions, ...props }: ToasterProps) => {
 	const { theme } = useTheme();
 
 	return (
@@ -9,6 +9,13 @@ const Toaster = ({ ...props }: ToasterProps) => {
 			theme={theme as ToasterProps["theme"]}
 			className="toaster group"
 			position="top-center"
+			toastOptions={{
+				...toastOptions,
+				classNames: {
+					...toastOptions?.classNames,
+					toast: ["select-text", toastOptions?.classNames?.toast].filter(Boolean).join(" "),
+				},
+			}}
 			style={
 				{
 					"--normal-bg": "var(--popover)",
