@@ -30,6 +30,7 @@ export const restore = (
 	target: string,
 	options: {
 		basePath?: string;
+		originalRoot?: string;
 		organizationId: string;
 		include?: string[];
 		selectedItemKind?: "file" | "dir";
@@ -51,27 +52,15 @@ export const restore = (
 			);
 
 			const includes = options.include?.length ? options.include : [options.basePath ?? "/"];
+			const commonAncestor =
+				options.selectedItemKind === "file" && includes.length === 1
+					? path.posix.dirname(includes[0] ?? "/")
+					: findCommonAncestor(includes);
 			const original = target === "/";
-			// Restic also applies metadata to ancestors. In a user namespace their owners (e.g. /home's
-			// root UID) may be unmapped. Start at the common parent so each selected entry keeps its
-			// metadata. Exclude patterns must retain their original snapshot-relative meaning.
-			let root = "/";
-			if (
-				original &&
-				deps.spawnRestore &&
-				options.include?.length &&
-				!options.exclude?.length &&
-				includes.every((entry) => path.posix.resolve(entry) === entry)
-			) {
-				root = findCommonAncestor(includes.map((entry) => path.posix.dirname(entry)));
-			} else if (!original) {
-				root =
-					options.selectedItemKind === "file" && includes.length === 1
-						? path.posix.dirname(includes[0] ?? "/")
-						: findCommonAncestor(includes);
-			}
-			const restoreArg = original && root === "/" ? snapshotId : `${snapshotId}:${root}`;
-			const args = ["--repo", repoUrl, "restore", "--target", original ? root : target];
+			const snapshotRoot = original ? options.originalRoot : commonAncestor;
+			const restoreArg = snapshotRoot ? `${snapshotId}:${snapshotRoot}` : snapshotId;
+
+			const args = ["--repo", repoUrl, "restore", "--target", original && snapshotRoot ? snapshotRoot : target];
 
 			if (options.overwrite) {
 				args.push("--overwrite", options.overwrite);
@@ -80,11 +69,13 @@ export const restore = (
 			if (options.include?.length) {
 				if (original) {
 					for (const pattern of options.include) {
-						const anchored = root === "/" ? pattern : pattern.slice(root.length);
+						const anchored = snapshotRoot ? pattern.slice(snapshotRoot.length) : pattern;
 						args.push("--include", escapeResticIncludePattern(anchored));
 					}
 				} else {
-					const strippedIncludes = options.include.map((pattern) => path.posix.relative(root, pattern));
+					const strippedIncludes = options.include.map((pattern) =>
+						path.posix.relative(commonAncestor, pattern),
+					);
 					const includesCoverRestoreRoot = strippedIncludes.some(
 						(pattern) => pattern === "" || pattern === ".",
 					);
@@ -148,7 +139,6 @@ export const restore = (
 			);
 
 			if (res.exitCode !== 0) {
-				// Remote process output may contain repository credentials. Only report the exit-code summary.
 				const error = createResticError(res.exitCode, deps.spawnRestore ? "" : res.stderr || res.error);
 				logger.error(`Restic restore failed: ${error.summary}`);
 				return yield* Effect.fail(error);

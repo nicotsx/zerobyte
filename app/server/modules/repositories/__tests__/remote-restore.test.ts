@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import * as node from "@zerobyte/core/node";
 import { Effect } from "effect";
@@ -29,7 +29,6 @@ const connectAgent = async (organizationId: string) => {
 	const { agent, token: enrollment } = await agentsService.createRemoteAgent(organizationId, "Recovery test");
 	const { token } = await agentsService.exchangeEnrollmentToken(enrollment);
 
-	// The development listener serves the remote WebSocket route on an ephemeral loopback port.
 	const environment = config.environment;
 	config.environment = "development";
 	vi.spyOn(config, "flags", "get").mockReturnValue({ ...config.flags, enableRemoteAgents: true });
@@ -53,7 +52,6 @@ const connectAgent = async (organizationId: string) => {
 test("a pre-restore protocol 2 agent can still answer filesystem requests without receiving restore commands", async () => {
 	const { organizationId } = await createTestSession();
 	const { agentId, socket, controller } = await connectAgent(organizationId);
-	// Keep the old wire format independent of today's schema defaults.
 	socket.send(
 		JSON.stringify({
 			type: "agent.ready",
@@ -158,14 +156,16 @@ test.skipIf(!available && !requireNative)(
 			expect(Bun.which("restic")).toBeTruthy();
 			expect(Bun.which("rclone")).toBeTruthy();
 		}
-		// The agent normally selects this adapter only inside the official container image.
 		if (!linux) vi.spyOn(sandbox, "getRestoreSandbox").mockReturnValue({ kind: "container" });
 		const dir = await realpath(await mkdtemp(join(process.cwd(), "remote-restore-")));
 		onTestFinished(() => rm(dir, { recursive: true, force: true }));
 		const source = join(dir, "data");
 		const file = join(source, "document.txt");
+		const sibling = join(source, "other.txt");
 		await mkdir(source);
+		await chmod(source, 0o750);
 		await writeFile(file, "snapshot contents");
+		await writeFile(sibling, "other contents");
 		const cache = join(dir, "cache");
 		vi.stubEnv("RESTIC_CACHE_DIR", cache);
 		const previousCache = resticDeps.resticCacheDir;
@@ -220,20 +220,35 @@ test.skipIf(!available && !requireNative)(
 		const result = await waitForTask(organizationId, (await backup.json()).taskId);
 		if (result?.kind !== "backup" || !result.result?.snapshot_id) throw new Error("Expected a backup snapshot");
 
-		await rm(file);
+		const snapshotId = result.result.snapshot_id;
 		const spawnRestore = vi.spyOn(node, "safeSpawn");
-		// Only Bubblewrap gives Restic disposable ancestors for an original-path restore.
 		const targetFolder = linux ? undefined : { rootId: "data", relativePath: "recovered" };
-		const response = await app.request(`/api/v1/repositories/${repository.shortId}/restore`, {
-			method: "POST",
-			headers: { ...headers, "Content-Type": "application/json" },
-			body: JSON.stringify({ snapshotId: result.result.snapshot_id, targetAgentId: agentId, targetFolder }),
-		});
-		expect(response.status).toBe(202);
-		const restored = await waitForTask(organizationId, (await response.json()).restoreId);
-		expect(restored?.kind === "restore" && restored.result.files_restored).toBeGreaterThan(0);
-		const recovered = targetFolder ? join(source, targetFolder.relativePath, "document.txt") : file;
-		expect(await readFile(recovered, "utf8")).toBe("snapshot contents");
+		const restore = async (include?: string[]) => {
+			const response = await app.request(`/api/v1/repositories/${repository.shortId}/restore`, {
+				method: "POST",
+				headers: { ...headers, "Content-Type": "application/json" },
+				body: JSON.stringify({ snapshotId, targetAgentId: agentId, targetFolder, include }),
+			});
+			expect(response.status).toBe(202);
+			const restored = await waitForTask(organizationId, (await response.json()).restoreId);
+			expect(restored?.kind === "restore" && restored.result.files_restored).toBeGreaterThan(0);
+		};
+
+		await rm(file);
+		await rm(sibling);
+		await chmod(source, 0o700);
+		if (linux) {
+			await restore([file]);
+			expect(await readFile(file, "utf8")).toBe("snapshot contents");
+			await expect(stat(sibling)).rejects.toMatchObject({ code: "ENOENT" });
+			expect((await stat(source)).mode & 0o777).toBe(0o700);
+		}
+
+		await restore();
+		const recovered = targetFolder ? join(source, targetFolder.relativePath) : source;
+		expect(await readFile(join(recovered, "document.txt"), "utf8")).toBe("snapshot contents");
+		expect(await readFile(join(recovered, "other.txt"), "utf8")).toBe("other contents");
+		if (linux) expect((await stat(source)).mode & 0o777).toBe(0o750);
 
 		const processOptions = spawnRestore.mock.calls.find(([options]) => options.args.includes("restore"))?.[0];
 		expect(processOptions?.command).toBe(linux ? bubblewrapCommand : Bun.which("restic"));

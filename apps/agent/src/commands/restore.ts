@@ -3,7 +3,7 @@ import path from "node:path";
 import { Effect } from "effect";
 import type { RestoreRunPayload } from "@zerobyte/contracts/agent-protocol";
 import { createRestic } from "@zerobyte/core/restic/server";
-import { isPathWithin, toMessage } from "@zerobyte/core/utils";
+import { findCommonAncestor, isPathWithin, toMessage } from "@zerobyte/core/utils";
 import { logger } from "@zerobyte/core/node";
 import type { ControllerCommandContext } from "../context";
 import { sandboxedRestore } from "../restic/restore-sandbox";
@@ -27,6 +27,15 @@ const assertAllowedRestoreTarget = (target: string) => {
 	}
 };
 
+const getOriginalRestoreRoot = ({ include, exclude }: RestoreRunPayload["options"]) => {
+	if (!include?.length || exclude?.length || include.some((entry) => path.posix.resolve(entry) !== entry)) {
+		return undefined;
+	}
+
+	const parent = findCommonAncestor(include.map((entry) => path.posix.dirname(entry)));
+	return parent === "/" ? undefined : parent;
+};
+
 const resolveRestoreTarget = async (context: ControllerCommandContext, payload: RestoreRunPayload) => {
 	const { target, targetRootId, options, repositoryConfig, runtime } = payload;
 	if (context.builtinLocal) {
@@ -43,6 +52,7 @@ const resolveRestoreTarget = async (context: ControllerCommandContext, payload: 
 	const sftp = repositoryConfig.backend === "sftp" ? repositoryConfig : undefined;
 	return {
 		target: remote.target,
+		originalRoot: sandbox.kind === "bubblewrap" && !targetRootId ? getOriginalRestoreRoot(options) : undefined,
 		deps: { ...context.resticDeps(runtime.password), spawnRestore: sandboxedRestore(sandbox, remote.grants, sftp) },
 	};
 };
@@ -60,7 +70,7 @@ export const handleRestoreRunCommand = (context: ControllerCommandContext, paylo
 		const run = Effect.gen(function* () {
 			logger.info(`Starting restore ${payload.restoreId} for snapshot ${payload.snapshotId}`);
 
-			const { target, deps } = yield* Effect.tryPromise({
+			const { target, originalRoot, deps } = yield* Effect.tryPromise({
 				try: () => resolveRestoreTarget(context, payload),
 				catch: (error) => error,
 			});
@@ -73,6 +83,7 @@ export const handleRestoreRunCommand = (context: ControllerCommandContext, paylo
 
 			const result = yield* restic.restore(payload.repositoryConfig, payload.snapshotId, target, {
 				...payload.options,
+				originalRoot,
 				signal: abortController.signal,
 				onProgress: (progress) => {
 					void Effect.runPromiseWith(services)(

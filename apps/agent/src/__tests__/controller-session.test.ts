@@ -327,7 +327,6 @@ test.each([true, false])(
 		});
 		onTestFinished(() => session.close());
 
-		// A controller predating source restores sent an absolute local target without a root ID.
 		session.onMessage(
 			JSON.stringify({
 				type: "restore.run",
@@ -375,7 +374,6 @@ test.each(["completed", "failed", "cancelled", "retried"] as const)(
 			vi.spyOn(node.logger, level).mockImplementation(() => {}),
 		);
 
-		// Only replace the child process. The agent prepares and removes real temporary files.
 		const finish = Promise.withResolvers<node.SpawnResult>();
 		const spawn = vi.spyOn(node, "safeSpawn").mockImplementation(({ signal }) => {
 			signal?.addEventListener("abort", () => finish.reject(new Error("Cancelled")), { once: true });

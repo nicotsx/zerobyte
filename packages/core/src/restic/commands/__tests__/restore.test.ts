@@ -103,28 +103,25 @@ const runRestoreError = (...args: Parameters<typeof restore>) => Effect.runPromi
 
 describe("restore command", () => {
 	describe("path selection", () => {
-		const remoteDeps: ResticDeps = {
-			...mockDeps,
-			spawnRestore: (_, params) => spawnModule.safeSpawn(params),
-		};
-
-		test.each([
-			{ include: ["/home/user/data"], root: "/home/user", patterns: ["/data"] },
-			{
-				include: ["/home/user/data/a[1].txt", "/home/user/data/b"],
-				root: "/home/user/data",
-				patterns: ["/a\\[1\\].txt", "/b"],
-			},
-			{ include: ["/home/user/data", "/srv/other"], root: "/", patterns: ["/home/user/data", "/srv/other"] },
-		])("keeps original paths anchored below $root in the sandbox", async ({ include, root, patterns }) => {
+		test("anchors literal selections under an explicit original restore root", async () => {
 			const { getRestoreArg, getOptionValues } = setup();
-			await runRestore(config, "snapshot", "/", { organizationId: "org-1", include }, remoteDeps);
-			expect(getRestoreArg()).toBe(root === "/" ? "snapshot" : "snapshot:" + root);
-			expect(getOptionValues("--target")).toEqual([root]);
-			expect(getOptionValues("--include")).toEqual(patterns);
+			await runRestore(
+				config,
+				"snapshot",
+				"/",
+				{
+					organizationId: "org-1",
+					originalRoot: "/home/user/data",
+					include: ["/home/user/data/a[1].txt", "/home/user/data/b"],
+				},
+				mockDeps,
+			);
+			expect(getRestoreArg()).toBe("snapshot:/home/user/data");
+			expect(getOptionValues("--target")).toEqual(["/home/user/data"]);
+			expect(getOptionValues("--include")).toEqual(["/a\\[1\\].txt", "/b"]);
 		});
 
-		test("keeps exclusions relative to the original snapshot root", async () => {
+		test("keeps original paths and exclusions anchored at the snapshot root by default", async () => {
 			const { getRestoreArg, getOptionValues } = setup();
 			await runRestore(
 				config,
@@ -135,7 +132,7 @@ describe("restore command", () => {
 					include: ["/home/user/data"],
 					exclude: ["/home/user/data/private*"],
 				},
-				remoteDeps,
+				{ ...mockDeps, spawnRestore: (_, params) => spawnModule.safeSpawn(params) },
 			);
 			expect(getRestoreArg()).toBe("snapshot");
 			expect(getOptionValues("--target")).toEqual(["/"]);
