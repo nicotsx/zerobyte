@@ -1,4 +1,4 @@
-FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 AS build
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS build
 RUN apk add --no-cache build-base linux-headers meson libcap-dev libcap-static
 WORKDIR /src
 # Renovate tracks the release tag and the SHA-256 of its source archive together.
