@@ -1,6 +1,7 @@
-import { Data, Deferred, Effect, Fiber, Queue } from "effect";
+import { Cause, Data, Deferred, Effect, Exit, Fiber, Queue } from "effect";
 import { logger, createConnectionDiagnostics } from "@zerobyte/core/node";
 import { toMessage } from "@zerobyte/core/utils";
+import { createResticError } from "@zerobyte/core/restic/server";
 import {
 	createControllerMessage,
 	decodeAgentFrame,
@@ -12,7 +13,10 @@ import {
 	type ControllerMessage,
 	type FilesystemCommand,
 	type FilesystemCommandResponsePayload,
+	type ResticCommandPayload,
+	type ResticCommandResponsePayload,
 } from "@zerobyte/contracts/agent-protocol";
+import { trustedRootAllows } from "@zerobyte/contracts/volumes";
 import { agentsService } from "../agents.service";
 import type { AgentIdentity } from "../helpers/tokens";
 import { serverHasRuntimeFeature } from "../../../lib/permission-service";
@@ -22,6 +26,7 @@ const MAX_QUEUED_MESSAGES = 64;
 const READY_TIMEOUT_MS = 10_000;
 const LIVENESS_TIMEOUT_MS = 45_000;
 const LIVENESS_CHECK_INTERVAL_MS = 5_000;
+const MAX_RESTIC_COMMAND_RESULT_LENGTH = 64 * 1024 * 1024;
 
 export type AgentConnectionData = AgentIdentity & { id: string; connectionSecurity?: "secure" | "insecure" };
 
@@ -32,7 +37,7 @@ export type ControllerTransport = {
 };
 
 export type ConnectionEvent =
-	| Exclude<AgentMessage, { type: "filesystem.commandResult" }>
+	| Exclude<AgentMessage, { type: "filesystem.commandResult" | "restic.commandResult" }>
 	| { type: "agent.protocolRejected"; payload: AgentProtocolRejection };
 
 type ConnectionHooks = {
@@ -42,6 +47,54 @@ type ConnectionHooks = {
 };
 
 type PendingCommand = { deferred: Deferred.Deferred<FilesystemCommandResponsePayload, Error>; name: string };
+
+type PendingResticCommand = {
+	name: string;
+	deferred: Deferred.Deferred<unknown, Error>;
+
+	chunks: string[];
+	chunkLength: number;
+};
+
+export type ResticCommandRequest = Omit<ResticCommandPayload, "commandId"> & {
+	signal?: AbortSignal;
+};
+
+export class AgentSessionClosed extends Data.TaggedError("AgentSessionClosed")<{ message: string }> {}
+
+const receiveResticCommandResult = (pending: PendingResticCommand, payload: ResticCommandResponsePayload) =>
+	Effect.gen(function* () {
+		if (payload.status === "error") {
+			const error =
+				payload.resticExitCode === undefined
+					? new Error(payload.error)
+					: createResticError(payload.resticExitCode, "");
+
+			return yield* Deferred.fail(pending.deferred, error);
+		}
+
+		pending.chunkLength += payload.data.length;
+		if (pending.chunkLength > MAX_RESTIC_COMMAND_RESULT_LENGTH) {
+			return yield* Deferred.fail(
+				pending.deferred,
+				new Error(
+					`Restic command ${pending.name} returned more than ${MAX_RESTIC_COMMAND_RESULT_LENGTH} characters`,
+				),
+			);
+		}
+
+		if (payload.status === "chunk") {
+			pending.chunks.push(payload.data);
+			return;
+		}
+
+		const result = yield* Effect.try({
+			try: () => JSON.parse([...pending.chunks, payload.data].join("")) as unknown,
+			catch: () => new Error(`Restic command ${pending.name} returned an invalid result`),
+		});
+
+		return yield* Deferred.succeed(pending.deferred, result);
+	}).pipe(Effect.catch((error) => Deferred.fail(pending.deferred, error)));
 
 class ConnectionClosed extends Data.TaggedError("ConnectionClosed")<{ reason: string; code: number }> {}
 
@@ -57,6 +110,7 @@ export const createAgentConnection = (
 	const heartbeatUpdates = Effect.runSync(Queue.sliding<number>(1));
 	const outbound = Effect.runSync(Queue.bounded<{ message: ControllerMessage; wire: string }>(MAX_QUEUED_MESSAGES));
 	const pendingCommands = new Map<string, PendingCommand>();
+	const pendingResticCommands = new Map<string, PendingResticCommand>();
 
 	const readyDeadline = performance.now() + READY_TIMEOUT_MS;
 	let livenessDeadline = performance.now() + LIVENESS_TIMEOUT_MS;
@@ -119,6 +173,23 @@ export const createAgentConnection = (
 				),
 			);
 		});
+
+	const abortResticCommand = (commandId: string, name: string, signal: AbortSignal | undefined) =>
+		signal === undefined
+			? Effect.never
+			: Effect.callback<never, Error>((resume) => {
+					const onAbort = () =>
+						resume(
+							send({ type: "restic.cancel", payload: { commandId } }).pipe(
+								Effect.andThen(Effect.fail(new Error(`Restic command ${name} was cancelled`))),
+							),
+						);
+
+					if (signal.aborted) return onAbort();
+
+					signal.addEventListener("abort", onAbort, { once: true });
+					return Effect.sync(() => signal.removeEventListener("abort", onAbort));
+				});
 
 	const rejectStartup = (rejection: AgentProtocolRejection) =>
 		Effect.gen(function* () {
@@ -209,6 +280,26 @@ export const createAgentConnection = (
 					}
 
 					return yield* Deferred.succeed(pending.deferred, event.payload);
+				}
+				case "restic.commandResult": {
+					const pending = pendingResticCommands.get(event.payload.commandId);
+
+					if (!pending) {
+						return yield* logger.effect.warn(
+							`Received response for unknown restic command ${event.payload.commandId}`,
+						);
+					}
+
+					yield* receiveResticCommandResult(pending, event.payload);
+
+					if (event.payload.status !== "chunk") return;
+
+					const { commandId } = event.payload;
+					return yield* send(
+						(yield* Deferred.isDone(pending.deferred))
+							? { type: "restic.cancel", payload: { commandId } }
+							: { type: "restic.resultAck", payload: { commandId } },
+					);
 				}
 				default:
 					return yield* hooks.onEvent(event);
@@ -338,7 +429,17 @@ export const createAgentConnection = (
 			);
 		}
 
+		for (const pending of pendingResticCommands.values()) {
+			yield* Deferred.fail(
+				pending.deferred,
+				new AgentSessionClosed({
+					message: `Agent session closed before restic command ${pending.name} completed`,
+				}),
+			);
+		}
+
 		pendingCommands.clear();
+		pendingResticCommands.clear();
 
 		yield* inbox.shutdown;
 		yield* Queue.shutdown(heartbeatUpdates);
@@ -381,6 +482,14 @@ export const createAgentConnection = (
 		data.agentKind === "local" ||
 		(serverHasRuntimeFeature("remoteAgents") && data.organizationId === organizationId);
 
+	const canUseRepository = (config: ResticCommandPayload["repositoryConfig"]) => {
+		if (config.backend !== "local") return data.agentKind === "local" || config.backend !== "rclone";
+		if (data.agentKind === "local") return config.trustedRootId === undefined;
+		return (
+			capabilities?.trustedRoots?.some((root) => root.id === config.trustedRootId && root.canStoreRepository) ===
+			true
+		);
+	};
 	const canRestore = (organizationId: string, rootId?: string) =>
 		isReady() &&
 		ownedBy(organizationId) &&
@@ -426,6 +535,13 @@ export const createAgentConnection = (
 		canBackup: (organizationId: string) =>
 			isReady() && ownedBy(organizationId) && capabilities?.trustedRoots?.some((root) => root.canBackup) === true,
 
+		canRunRestic: ({ organizationId, repositoryConfig }: ResticCommandRequest) =>
+			data.agentKind === "remote" &&
+			isReady() &&
+			ownedBy(organizationId) &&
+			repositoryConfig.backend === "local" &&
+			canUseRepository(repositoryConfig),
+		canUseRepository,
 		canRestore,
 
 		canRunFilesystemCommand: (command: FilesystemCommand, organizationId: string) => {
@@ -435,7 +551,11 @@ export const createAgentConnection = (
 			return (
 				isReady() &&
 				ownedBy(organizationId) &&
-				capabilities?.trustedRoots?.some((root) => root.id === command.source.rootId && root.canBackup) === true
+				capabilities?.trustedRoots?.some(
+					(root) =>
+						root.id === command.source.rootId &&
+						trustedRootAllows(root, command.name === "filesystem.browse" ? "browse" : "backup"),
+				) === true
 			);
 		},
 
@@ -460,6 +580,37 @@ export const createAgentConnection = (
 					}),
 				);
 			}).pipe(Effect.ensuring(Effect.sync(() => pendingCommands.delete(commandId))));
+		},
+
+		runResticCommand: ({ signal, ...request }: ResticCommandRequest) => {
+			const commandId = Bun.randomUUIDv7();
+
+			return Effect.gen(function* () {
+				const deferred = yield* Deferred.make<unknown, Error>();
+
+				pendingResticCommands.set(commandId, {
+					name: request.command.name,
+					deferred,
+
+					chunks: [],
+					chunkLength: 0,
+				});
+
+				if (!(yield* send({ type: "restic.command", payload: { ...request, commandId } }))) {
+					return yield* new AgentSessionClosed({
+						message: `Agent session closed before restic command ${request.command.name} could be sent`,
+					});
+				}
+
+				return yield* Deferred.await(deferred).pipe(
+					Effect.raceFirst(abortResticCommand(commandId, request.command.name, signal)),
+					Effect.onExit((exit) =>
+						Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)
+							? send({ type: "restic.cancel", payload: { commandId } }).pipe(Effect.asVoid)
+							: Effect.void,
+					),
+				);
+			}).pipe(Effect.ensuring(Effect.sync(() => pendingResticCommands.delete(commandId))));
 		},
 	};
 };

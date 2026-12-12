@@ -37,7 +37,12 @@ test.each([false, true])(
 
 		try {
 			const execution = await Effect.runPromise(
-				prepareBackupExecution({ trustedRoots, resticDeps }, payload, new AbortController().signal, () => {}),
+				prepareBackupExecution(
+					{ trustedRoots, resticDeps, builtinLocal },
+					payload,
+					new AbortController().signal,
+					() => {},
+				),
 			);
 
 			await expect(Effect.runPromise(execution.runBackup())).rejects.toThrow("Backup failed");

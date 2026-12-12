@@ -122,7 +122,15 @@ test.skipIf(getRestoreSandbox(bubblewrap.command)?.kind !== "bubblewrap")(
 				writeFile(config, "private\n"),
 			]);
 			process.env.ZEROBYTE_TEST_AGENT_ONLY = "private";
-			const run = sandboxedRestore(bubblewrap, [{ existing: output, subfolders: ["new folder"] }]);
+			const repo = join(base, "repository");
+			await mkdir(join(repo, "locks"), { recursive: true });
+			await writeFile(join(repo, "config"), "original");
+			const run = sandboxedRestore(
+				bubblewrap,
+				[{ existing: output, subfolders: ["new folder"] }],
+				undefined,
+				repo,
+			);
 			const env = { _RUNTIME_SECRETS_DIR: secrets };
 			const folder = join(output, "new folder");
 			const runShell = (script: string, ...paths: string[]) =>
@@ -133,6 +141,10 @@ test.skipIf(getRestoreSandbox(bubblewrap.command)?.kind !== "bubblewrap")(
 			);
 			expect(result.exitCode, result.stderr).toBe(0);
 			expect(await readFile(join(folder, "file"), "utf8")).toBe("restored\n");
+			expect((await runShell('echo overwrite > "$1/config"', repo)).exitCode).not.toBe(0);
+			expect((await runShell('echo lock > "$1/locks/test"', repo)).exitCode).toBe(0);
+			expect(await readFile(join(repo, "config"), "utf8")).toBe("original");
+			expect(await readFile(join(repo, "locks/test"), "utf8")).toBe("lock\n");
 			// Restic applies ancestor metadata during original restores. These parents are disposable.
 			const scratch = await runShell(
 				'test ! -e "$1" && echo changed > "$1" && echo scratch > "$2/file"',

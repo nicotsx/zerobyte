@@ -17,6 +17,7 @@ import {
 	type AgentConnectionData,
 	type ConnectionEvent,
 	type ControllerTransport,
+	type ResticCommandRequest,
 } from "./connection";
 import { createAgentControllerListener } from "./listener";
 
@@ -208,6 +209,7 @@ export const createAgentController = (onEvent: (event: AgentManagerEvent) => voi
 				agentId,
 				(connection) =>
 					connection.canBackup(payload.organizationId) &&
+					connection.canUseRepository(payload.repositoryConfig) &&
 					(agentId === LOCAL_AGENT_ID || !agentsService.isJobDispatchFenced(agentId)),
 				() => ({ type: "backup.run", payload }),
 			),
@@ -224,6 +226,7 @@ export const createAgentController = (onEvent: (event: AgentManagerEvent) => voi
 				agentId,
 				(connection) =>
 					connection.canRestore(payload.organizationId, payload.targetRootId) &&
+					connection.canUseRepository(payload.repositoryConfig) &&
 					(agentId === LOCAL_AGENT_ID || !agentsService.isJobDispatchFenced(agentId)),
 				() => ({ type: "restore.run", payload }),
 			),
@@ -242,6 +245,20 @@ export const createAgentController = (onEvent: (event: AgentManagerEvent) => voi
 				if (!connection?.canRunFilesystemCommand(command, organizationId)) return Effect.succeed(null);
 
 				return connection.runFilesystemCommand(command);
+			}),
+
+		runResticCommand: (agentId: string, request: ResticCommandRequest) =>
+			Effect.suspend(() => {
+				const connection = connections.get(agentId);
+
+				if (
+					request.signal?.aborted ||
+					!connection?.canRunRestic(request) ||
+					agentsService.isJobDispatchFenced(agentId)
+				)
+					return Effect.succeed(null);
+
+				return connection.runResticCommand(request);
 			}),
 	};
 };

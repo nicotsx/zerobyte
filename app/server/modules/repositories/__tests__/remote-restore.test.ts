@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { AGENT_PROTOCOL_VERSION } from "@zerobyte/contracts/agent-protocol";
 import * as node from "@zerobyte/core/node";
 import { Effect } from "effect";
 import { afterEach, expect, onTestFinished, test, vi } from "vitest";
@@ -49,21 +50,31 @@ const connectAgent = async (organizationId: string) => {
 	return { agentId: agent.id, socket, controller };
 };
 
-test("a pre-restore protocol 2 agent can still answer filesystem requests without receiving restore commands", async () => {
+const readyWithoutRestore = (protocolVersion: number) =>
+	JSON.stringify({
+		type: "agent.ready",
+		payload: {
+			agentId: "",
+			protocolVersion,
+			hostname: "backup-only",
+			platform: "linux",
+			capabilities: { restore: false, trustedRoots: [{ id: "data", label: "Data", canBackup: true }] },
+		},
+	});
+
+test("rejects protocol 2 agents before dispatching commands", async () => {
+	const { organizationId } = await createTestSession();
+	const { socket } = await connectAgent(organizationId);
+	const closed = once(socket, "close");
+	socket.send(readyWithoutRestore(2));
+	const [event] = await closed;
+	expect(event).toMatchObject({ code: 1002, reason: "agent_too_old" });
+});
+
+test("a backup-only agent can answer filesystem requests without receiving restore commands", async () => {
 	const { organizationId } = await createTestSession();
 	const { agentId, socket, controller } = await connectAgent(organizationId);
-	socket.send(
-		JSON.stringify({
-			type: "agent.ready",
-			payload: {
-				agentId: "",
-				protocolVersion: 2,
-				hostname: "legacy",
-				platform: "linux",
-				capabilities: { restore: false, trustedRoots: [{ id: "data", label: "Data", canBackup: true }] },
-			},
-		}),
-	);
+	socket.send(readyWithoutRestore(AGENT_PROTOCOL_VERSION));
 	expect(await Effect.runPromise(controller.waitForReady(agentId, "2 seconds"))).toBe(true);
 	const received: string[] = [];
 	socket.onmessage = ({ data }) => {

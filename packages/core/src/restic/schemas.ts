@@ -65,6 +65,8 @@ export const localRepositoryConfigSchema = z
 	.object({
 		backend: z.literal("local"),
 		path: z.string().min(1),
+		/** When set, path is relative to this root on the agent. "." selects the root itself. */
+		trustedRootId: z.string().min(1).optional(),
 	})
 	.extend(baseRepositoryConfigSchema.shape);
 

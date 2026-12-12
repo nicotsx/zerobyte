@@ -22,7 +22,12 @@ const executeFilesystemCommand = (context: ControllerCommandContext, command: Fi
 		}
 
 		const resolved = yield* Effect.tryPromise({
-			try: () => resolveFilesystemSource(context.trustedRoots, command.source),
+			try: () =>
+				resolveFilesystemSource(
+					context.trustedRoots,
+					command.source,
+					command.name === "filesystem.browse" ? "browse" : "backup",
+				),
 			catch: (cause) => new FilesystemCommandError({ cause }),
 		});
 

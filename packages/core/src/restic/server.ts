@@ -19,13 +19,15 @@ import { ResticLockError } from "./error";
 import type { RepositoryConfig } from "./schemas";
 import type { ResticDeps } from "./types";
 
+export { snapshotInfoSchema } from "./commands/snapshots";
+export { lsResultSchema } from "./commands/ls";
 export { addCommonArgs } from "./helpers/add-common-args";
 export { buildEnv } from "./helpers/build-env";
 export { buildRepoUrl } from "./helpers/build-repo-url";
 export { buildRcloneRemotePath } from "./helpers/rclone-remote";
 export { cleanupTemporaryKeys } from "./helpers/cleanup-temporary-keys";
 export { validateCustomResticParams } from "./helpers/validate-custom-params";
-export { isResticError, ResticError, ResticLockError } from "./error";
+export { createResticError, isResticError, ResticError, ResticLockError } from "./error";
 export { resolveBackupTargets } from "./backup-selection";
 
 type LockRecoveryContext = {

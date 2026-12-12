@@ -7,7 +7,7 @@ import { runAgent } from "./agent";
 import { promptConnectionCode, readConnectionCodeFromStdin } from "./connection-code";
 import { readConfiguration, writeConfiguration } from "./config";
 import { enrollMachine, parseControllerUrl } from "./enrollment";
-import { addFolders, allowRestoreFolders, chooseFolders, listFolders } from "./folders";
+import { addFolders, allowRepositoryFolders, allowRestoreFolders, chooseFolders, listFolders } from "./folders";
 import * as fs from "./fs";
 import { HostLive, Host } from "./host";
 import { getRestoreSandbox } from "./restic/restore-sandbox";
@@ -300,39 +300,42 @@ folders
 		),
 	);
 
-folders
-	.command("allow-restore")
-	.description("Allow Zerobyte to restore to selected folders on this machine")
-	.argument("[paths...]", "Folders to restore to. Omit to open the folder picker.")
-	.option("--config <file>", "Agent configuration file", SERVICE_CONFIG)
-	.action((paths: string[], options: { config: string }) =>
-		runCommand(
-			Effect.gen(function* () {
-				if (process.env.ZEROBYTE_AGENT_ROOTS !== undefined) {
-					return yield* new UsageError({
-						message:
-							'This agent uses ZEROBYTE_AGENT_ROOTS. Set "allowRestore": true on a root in your deployment configuration, give it write access, and restart the agent.',
-					});
-				}
+for (const [command, access, permission, grant] of [
+	["allow-restore", "restores", "allowRestore", allowRestoreFolders],
+	["allow-repository", "repository storage", "allowRepository", allowRepositoryFolders],
+] as const) {
+	folders
+		.command(command)
+		.description(`Allow ${access} in selected folders on this machine`)
+		.argument("[paths...]", "Folders to share. Omit to open the folder picker.")
+		.option("--config <file>", "Agent configuration file", SERVICE_CONFIG)
+		.action((paths: string[], options: { config: string }) =>
+			runCommand(
+				Effect.gen(function* () {
+					if (process.env.ZEROBYTE_AGENT_ROOTS !== undefined) {
+						return yield* new UsageError({
+							message: `This agent uses ZEROBYTE_AGENT_ROOTS. Set "${permission}": true on a root in your deployment configuration, give it write access, and restart the agent.`,
+						});
+					}
 
-				yield* readConfiguration(options.config);
-				const selected = paths.length
-					? paths.map((path) => resolve(path))
-					: yield* chooseFolders("Choose folders to allow restores into");
-				if (!selected.length) return;
+					yield* readConfiguration(options.config);
+					const selected = paths.length
+						? paths.map((path) => resolve(path))
+						: yield* chooseFolders(`Choose folders for ${access}`);
+					if (!selected.length) return;
 
-				const changed = yield* allowRestoreFolders(options.config, selected);
-				const message = changed.length
-					? `Allowed restores in ${changed.length} folder${changed.length === 1 ? "" : "s"}.`
-					: "Restores are already allowed in these folders.";
-				yield* Console.log(message);
+					const changed = yield* grant(options.config, selected);
+					const message = changed.length
+						? `Allowed ${access} in ${changed.length} folder${changed.length === 1 ? "" : "s"}.`
+						: `These folders already allow ${access}.`;
+					yield* Console.log(message);
 
-				if (resolve(options.config) === SERVICE_CONFIG) yield* controlService("restart");
-				else yield* Console.log("Restart your agent to apply the restore permissions.");
-			}),
-		),
-	);
-
+					if (resolve(options.config) === SERVICE_CONFIG) yield* controlService("restart");
+					else yield* Console.log("Restart your agent to apply the new permissions.");
+				}),
+			),
+		);
+}
 folders
 	.command("list")
 	.description("Show shared folders")
@@ -344,7 +347,11 @@ folders
 					roots.length
 						? roots
 								.map((root) => {
-									const permissions = [root.allowBackup && "backup", root.allowRestore && "restore"]
+									const permissions = [
+										root.allowBackup && "backup",
+										root.allowRestore && "restore",
+										root.allowRepository && "repository",
+									]
 										.filter(Boolean)
 										.join(", ");
 									return `${root.label}  ${root.path}  [${permissions || "blocked"}]`;

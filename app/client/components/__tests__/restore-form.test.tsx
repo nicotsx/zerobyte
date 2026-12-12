@@ -253,7 +253,7 @@ describe("RestoreForm", () => {
 		expect(screen.queryByText("sudo zerobyte-agent folders allow-restore")).toBeNull();
 	});
 
-	test.each(["original", "custom"])("submits the %s source-machine destination", async (location) => {
+	test.each(["original", "custom", "hosted"])("submits the %s source-machine destination", async (location) => {
 		let restoreBody: unknown;
 		server.use(
 			snapshotFilesHandler,
@@ -265,7 +265,11 @@ describe("RestoreForm", () => {
 
 		render(
 			<RestoreForm
-				repository={fromAny({ shortId: repositoryId, name: "Repo 1" })}
+				repository={fromAny({
+					shortId: repositoryId,
+					name: "Repo 1",
+					agentId: location === "hosted" ? "nas" : "local",
+				})}
 				snapshot={snapshotFixture(snapshotId, {
 					serverOriginalLocationUnavailableReason: "Choose a server folder.",
 					sourceMachine: {
@@ -281,6 +285,10 @@ describe("RestoreForm", () => {
 		);
 
 		expect(await screen.findByRole("radio", { name: "Original location", checked: true })).toBeTruthy();
+		if (location === "hosted") {
+			expect(screen.queryByRole("radio", { name: "A folder on this server" })).toBeNull();
+			expect(screen.getByRole("button", { name: "Download All" }).hasAttribute("disabled")).toBe(true);
+		}
 		if (location === "custom") {
 			await userEvent.click(screen.getByRole("radio", { name: "Another folder on NAS" }));
 			await userEvent.type(screen.getByRole("textbox", { name: "Subfolder (optional)" }), "photos");

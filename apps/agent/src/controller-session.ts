@@ -152,7 +152,11 @@ export const createControllerSession = (
 		return Effect.gen(function* () {
 			const wire = yield* Effect.try(() => createAgentMessage(message.type, message.payload));
 			const terminalJobMessage = /^(backup|restore)\.(completed|failed|cancelled)$/.test(message.type);
-			if (!options.updateJobs || !terminalJobMessage) return yield* Queue.offer(outboundQueue, { message, wire });
+			if (
+				!options.updateJobs ||
+				!(terminalJobMessage || (message.type === "restic.commandResult" && message.payload.status !== "chunk"))
+			)
+				return yield* Queue.offer(outboundQueue, { message, wire });
 
 			const sent = yield* Deferred.make<void>();
 			yield* Queue.offer(outboundQueue, { message, wire, sent });
@@ -170,7 +174,14 @@ export const createControllerSession = (
 		builtinLocal,
 		restore: restoreSandbox && {
 			sandbox: restoreSandbox,
-			protectedPaths: [tmpdir(), dirname(paths.resticPassFile), ...paths.defaultExcludes],
+			protectedPaths: [
+				tmpdir(),
+				dirname(paths.resticPassFile),
+				...paths.defaultExcludes,
+				...[...trustedRoots.values()]
+					.filter((root) => root.descriptor.canStoreRepository)
+					.map((root) => root.canonicalPath),
+			],
 		},
 		startJob,
 		trustedRoots,

@@ -1107,7 +1107,7 @@ test.each(["unconfirmed", "confirmed", "restored snapshot"])(
 					scheduleId: "schedule",
 					organizationId: owner.organizationId,
 					source: { rootId: "root", relativePath: "" },
-					repositoryConfig: { backend: "local", path: "/tmp/repository" },
+					repositoryConfig: { backend: "rest", url: "https://repo.test" },
 					options: {
 						oneFileSystem: false,
 						excludePatterns: null,

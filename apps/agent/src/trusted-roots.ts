@@ -1,3 +1,4 @@
+import type { RepositoryConfig } from "@zerobyte/core/restic";
 import * as fs from "node:fs";
 import { lstat, realpath } from "node:fs/promises";
 import { logger } from "@zerobyte/core/node";
@@ -11,6 +12,7 @@ import {
 	type AgentTrustedRoot,
 } from "@zerobyte/contracts/agent-protocol";
 import {
+	trustedRootAllows,
 	getLocalFilesystemRootId,
 	trustedRootDescriptorSchema,
 	filesystemSourceSchema,
@@ -24,6 +26,7 @@ const configuredRootSchema = z.object({
 	path: z.string().trim().min(1),
 	allowBackup: z.boolean().default(true),
 	allowRestore: z.boolean().optional(),
+	allowRepository: z.boolean().optional(),
 });
 
 export const configuredRootsSchema = z
@@ -117,6 +120,7 @@ const canonicalizeRoot = (root: ConfiguredRoot): TrustedRoot => {
 		id: root.id,
 		label: root.label,
 		canBackup: root.allowBackup,
+		...(root.allowRepository && { canStoreRepository: true }),
 		...(root.allowRestore && { canRestore: true }),
 	});
 
@@ -189,7 +193,11 @@ const isInsideRoot = (canonicalRoot: string, candidate: string) => {
 	);
 };
 
-export const resolveFilesystemSource = async (registry: TrustedRootRegistry, referenceInput: FilesystemSource) => {
+export const resolveFilesystemSource = async (
+	registry: TrustedRootRegistry,
+	referenceInput: FilesystemSource,
+	purpose: "backup" | "browse" = "backup",
+) => {
 	const reference = filesystemSourceSchema.parse(referenceInput);
 	const root = registry.get(reference.rootId);
 
@@ -197,7 +205,7 @@ export const resolveFilesystemSource = async (registry: TrustedRootRegistry, ref
 		throw new Error(`Unknown trusted root "${reference.rootId}"`);
 	}
 
-	if (!root.descriptor.canBackup) {
+	if (!trustedRootAllows(root.descriptor, purpose)) {
 		throw new Error(`Trusted root "${reference.rootId}" does not allow backups`);
 	}
 
@@ -351,4 +359,24 @@ export const resolveRestoreDestination = async (
 		grants.set(writable, grant);
 	}
 	return { target, grants: [...grants.values()] };
+};
+
+// Remote machines only accept root-relative local repositories. Never interpret a controller path as a host path.
+export const resolveRepositoryConfig = async (
+	registry: TrustedRootRegistry,
+	config: RepositoryConfig,
+	builtinLocal = false,
+): Promise<RepositoryConfig> => {
+	if (config.backend !== "local") return config;
+	const { trustedRootId, ...local } = config;
+	if (builtinLocal && trustedRootId === undefined) return local;
+	const root = trustedRootId && registry.get(trustedRootId);
+	if (!root || !root.descriptor.canStoreRepository)
+		throw new Error("Choose a location that allows repository storage");
+	const relative = normalizeTrustedRelativePath(config.path);
+	const target = path.resolve(root.canonicalPath, relative);
+	const { canonical } = await resolvePath(target);
+	if (!isInsideRoot(root.canonicalPath, canonical) || target !== canonical)
+		throw new Error("Invalid repository path");
+	return { ...local, path: canonical };
 };

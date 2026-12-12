@@ -13,11 +13,9 @@ import { Card, CardContent, CardHeader, CardTitle } from "~/client/components/ui
 import { parseError } from "~/client/lib/errors";
 import { Alert, AlertDescription } from "~/client/components/ui/alert";
 import { useNavigate } from "@tanstack/react-router";
-
 export function CreateRepositoryPage() {
 	const navigate = useNavigate();
 	const formId = useId();
-
 	const createRepository = useMutation({
 		...createRepositoryMutation(),
 		onSuccess: (data) => {
@@ -27,7 +25,7 @@ export function CreateRepositoryPage() {
 	});
 
 	const handleSubmit = (values: RepositoryFormValues) => {
-		const { name, compressionMode, autoCheckEnabled, ...config } = formSchema.parse(values);
+		const { name, compressionMode, autoCheckEnabled, agentId, ...config } = formSchema.parse(values);
 
 		createRepository.mutate({
 			body: {
@@ -35,6 +33,7 @@ export function CreateRepositoryPage() {
 				name,
 				compressionMode,
 				autoCheckEnabled,
+				agentId,
 			},
 		});
 	};
@@ -61,7 +60,6 @@ export function CreateRepositoryPage() {
 						</Alert>
 					)}
 					<CreateRepositoryForm
-						mode="create"
 						formId={formId}
 						onSubmit={handleSubmit}
 						loading={createRepository.isPending}

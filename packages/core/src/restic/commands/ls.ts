@@ -42,19 +42,14 @@ const lsSnapshotInfoSchema = z.object({
 	message_type: z.literal("snapshot"),
 });
 
+export const lsResultSchema = z.object({
+	snapshot: lsSnapshotInfoSchema.nullable(),
+	nodes: lsNodeSchema.array(),
+	pagination: z.object({ offset: z.number(), limit: z.number(), total: z.number(), hasMore: z.boolean() }),
+});
+type ResticLsResult = z.infer<typeof lsResultSchema>;
 type LsNode = z.infer<typeof lsNodeSchema>;
 type LsSnapshotInfo = z.infer<typeof lsSnapshotInfoSchema>;
-
-type ResticLsResult = {
-	snapshot: LsSnapshotInfo | null;
-	nodes: LsNode[];
-	pagination: {
-		offset: number;
-		limit: number;
-		total: number;
-		hasMore: boolean;
-	};
-};
 
 export const ls = (
 	config: RepositoryConfig,

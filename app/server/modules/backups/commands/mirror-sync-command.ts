@@ -68,9 +68,12 @@ const executeMirrorSync = async (
 	try {
 		progressBuffer.update({ kind: "mirrorSync", phase: "preparing", message: null });
 		try {
+			const { sourceRepository, mirrorRepository, organizationId } = plan;
+			if (sourceRepository.organizationId !== organizationId)
+				throw new Error("Mirror source belongs to another organization.");
 			const snapshotIds = getTaskSnapshotIds(plan.organizationId, taskId);
 			await runEffectPromise(
-				repositoryRestic(plan.sourceRepository).copy(plan.mirrorRepository, {
+				repositoryRestic(sourceRepository).copy(mirrorRepository, {
 					tag: plan.scheduleShortId,
 					snapshotIds,
 					customResticParams: plan.customResticParams,

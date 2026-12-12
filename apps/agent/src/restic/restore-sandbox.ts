@@ -97,7 +97,12 @@ const pinDestination = async ({ existing, subfolders }: RestoreGrant, handles: F
 };
 
 export const sandboxedRestore =
-	(sandbox: RestoreSandbox, grants: RestoreGrant[], sftp?: SftpOptions): NonNullable<ResticDeps["spawnRestore"]> =>
+	(
+		sandbox: RestoreSandbox,
+		grants: RestoreGrant[],
+		sftp?: SftpOptions,
+		repositoryPath?: string,
+	): NonNullable<ResticDeps["spawnRestore"]> =>
 	async (operation, { command, args, env, ...options }) => {
 		const secrets = env?._RUNTIME_SECRETS_DIR;
 		if (!secrets || !grants.length) throw new Error("Missing restore sandbox workspace or destination");
@@ -152,6 +157,17 @@ export const sandboxedRestore =
 		const handles: FileHandle[] = [];
 		const extraFds: number[] = [];
 		try {
+			// Restic only needs to write locks in a local repository, including during stale-lock recovery.
+			if (repositoryPath) {
+				for (const [flag, path] of [
+					["--ro-bind-fd", repositoryPath],
+					["--bind-fd", join(repositoryPath, "locks")],
+				] as const) {
+					const file = await pin(path, handles);
+					mounts.push(flag, String(3 + extraFds.length), path);
+					extraFds.push(file.fd);
+				}
+			}
 			// Stale-lock recovery only needs the repository and its private workspace.
 			for (const grant of operation === "restore" ? grants : []) {
 				options.signal?.throwIfAborted();
