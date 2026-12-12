@@ -31,7 +31,7 @@
 		"class-variance-authority": "^0.7.1",
 		"clsx": "^2.1.1",
 		"fumadocs-core": "^16.19.7",
-		"fumadocs-mdx": "^15.6.4",
+		"fumadocs-mdx": "^16.1.1",
 		"fumadocs-ui": "^16.19.7",
 		"lucide-react": "^1.82.0",
 		"react": "^19.3.1",
