@@ -39,7 +39,7 @@ export const RestoreProgress = ({ progress }: Props) => {
 	const speed = secondsElapsed > 0 ? formatBytes(bytesRestored / secondsElapsed) : null;
 
 	return (
-		<Card className="p-4">
+		<Card className="@container p-4">
 			<div className="flex items-center justify-between mb-4">
 				<div className="flex items-center gap-2">
 					<div className="h-4 w-4 animate-spin rounded-full border-2 border-primary border-t-transparent" />
@@ -50,7 +50,7 @@ export const RestoreProgress = ({ progress }: Props) => {
 
 			<Progress value={percentDone} className="h-2 mb-4" />
 
-			<div className="grid grid-cols-2 gap-4 text-sm">
+			<div className="grid grid-cols-2 gap-4 text-sm @medium:grid-cols-4">
 				<div>
 					<p className="text-xs uppercase text-muted-foreground">Files</p>
 					<p className="font-medium">
