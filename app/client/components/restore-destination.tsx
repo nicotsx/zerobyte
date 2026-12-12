@@ -59,7 +59,7 @@ export const getRestoreDestinationOptions = (plan: RestorePlan): RestoreDestinat
 		options.push({
 			id: "sourceFolder",
 			title: `Another folder on ${sourceMachine.name}`,
-			description: "Restore into a restore-enabled folder and leave the original files untouched.",
+			description: "Choose a separate folder to avoid overwriting the original files.",
 			unavailableReason:
 				sourceMachine.status === "unavailable"
 					? `Unavailable until ${sourceMachine.name} is reachable again.`
