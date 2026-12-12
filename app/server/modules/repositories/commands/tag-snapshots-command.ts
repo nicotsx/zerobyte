@@ -21,11 +21,12 @@ const tagSnapshots = async (params: TagSnapshotsCommandParams): Promise<TagSnaps
 	const releaseLock = await repoMutex.acquireExclusive(params.repository.id, "tag:snapshots");
 
 	try {
-		await runEffectPromise(
+		const { changes } = await runEffectPromise(
 			restic.tagSnapshots(params.repository.config, params.snapshotIds, params.tags, { organizationId }),
 		);
-		cache.delByPrefix(repositoryCachePrefix);
+		taskStore.recordSnapshotTagChanges(params.repository, changes);
 	} finally {
+		cache.delByPrefix(repositoryCachePrefix);
 		releaseLock();
 	}
 

@@ -21,13 +21,13 @@ const config = {
 	customPassword: "custom-password",
 };
 
-const setup = () => {
+const setup = (stdout = "") => {
 	let capturedArgs: string[] = [];
 
 	vi.spyOn(cleanupModule, "cleanupTemporaryKeys").mockImplementation(() => Promise.resolve());
 	vi.spyOn(nodeModule, "safeExec").mockImplementation(async ({ args }) => {
 		capturedArgs = args ?? [];
-		return { exitCode: 0, stdout: "", stderr: "", timedOut: false };
+		return { exitCode: 0, stdout, stderr: "", timedOut: false };
 	});
 
 	return {
@@ -40,6 +40,22 @@ afterEach(() => {
 });
 
 describe("tagSnapshots command", () => {
+	test("returns only full ID changes reported by Restic", async () => {
+		const oldId = "a".repeat(64);
+		const newId = "b".repeat(64);
+		const changed = { message_type: "changed", old_snapshot_id: oldId, new_snapshot_id: newId };
+		const { getArgs } = setup(
+			[changed, { ...changed, old_snapshot_id: "short" }, { message_type: "summary", changed_snapshots: 1 }]
+				.map((entry) => JSON.stringify(entry))
+				.join("\n"),
+		);
+		const result = await Effect.runPromise(
+			tagSnapshots(config, [oldId], { add: ["keep"] }, { organizationId: "org-1" }, mockDeps),
+		);
+		expect(result.changes).toEqual({ [oldId]: newId });
+		expect(getArgs()).toContain("--json");
+	});
+
 	test("treats flag-like snapshot IDs as positional args", async () => {
 		const { getArgs } = setup();
 		const snapshotIds = ["--help", "--password-command=sh -c 'id'"];

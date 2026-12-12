@@ -1,16 +1,20 @@
 import * as fs from "node:fs";
-import { realpath } from "node:fs/promises";
+import { lstat, realpath } from "node:fs/promises";
+import { logger } from "@zerobyte/core/node";
 import * as os from "node:os";
 import * as path from "node:path";
 import { reportSourceError } from "./filesystem-paths";
 import { z } from "zod";
-import { MAX_AGENT_TRUSTED_ROOTS } from "@zerobyte/contracts/agent-protocol";
+import {
+	agentTrustedRootSchema,
+	MAX_AGENT_TRUSTED_ROOTS,
+	type AgentTrustedRoot,
+} from "@zerobyte/contracts/agent-protocol";
 import {
 	getLocalFilesystemRootId,
 	trustedRootDescriptorSchema,
 	filesystemSourceSchema,
 	normalizeTrustedSourceRelativePath,
-	type TrustedRootDescriptor,
 	type FilesystemSource,
 } from "@zerobyte/contracts/volumes";
 
@@ -19,6 +23,7 @@ const configuredRootSchema = z.object({
 	label: trustedRootDescriptorSchema.shape.label,
 	path: z.string().trim().min(1),
 	allowBackup: z.boolean().default(true),
+	allowRestore: z.boolean().optional(),
 });
 
 export const configuredRootsSchema = z
@@ -28,7 +33,7 @@ export const configuredRootsSchema = z
 export type ConfiguredRoot = z.infer<typeof configuredRootSchema>;
 
 type TrustedRoot = {
-	descriptor: TrustedRootDescriptor;
+	descriptor: AgentTrustedRoot;
 	canonicalPath: string;
 };
 
@@ -108,10 +113,11 @@ const canonicalizeRoot = (root: ConfiguredRoot): TrustedRoot => {
 		throw new Error(`Trusted root "${root.id}" is not a directory`);
 	}
 
-	const descriptor = trustedRootDescriptorSchema.parse({
+	const descriptor = agentTrustedRootSchema.parse({
 		id: root.id,
 		label: root.label,
 		canBackup: root.allowBackup,
+		...(root.allowRestore && { canRestore: true }),
 	});
 
 	return { descriptor, canonicalPath };
@@ -218,4 +224,131 @@ export const resolveFilesystemSource = async (registry: TrustedRootRegistry, ref
 		canonicalPath,
 		containmentRootPath: root.canonicalPath,
 	};
+};
+
+const resolvePath = async (absolutePath: string) => {
+	const missingSegments: string[] = [];
+	let candidate = absolutePath;
+
+	for (;;) {
+		let existingPath: string;
+
+		try {
+			existingPath = await realpath(candidate);
+		} catch (error) {
+			const parent = path.dirname(candidate);
+			const isMissing = error instanceof Error && "code" in error && error.code === "ENOENT";
+
+			if (!isMissing || parent === candidate) {
+				throw error;
+			}
+
+			const isDanglingLink = await lstat(candidate).then(
+				() => true,
+				(error: unknown) => {
+					if (error instanceof Error && "code" in error && error.code === "ENOENT") return false;
+					throw error;
+				},
+			);
+			if (isDanglingLink) {
+				throw new Error("Restore path cannot be resolved safely");
+			}
+
+			missingSegments.unshift(path.basename(candidate));
+			candidate = parent;
+			continue;
+		}
+
+		if (missingSegments.includes("..")) {
+			throw new Error("Restore path cannot be resolved safely");
+		}
+
+		return { canonical: path.join(existingPath, ...missingSegments), existing: existingPath, missingSegments };
+	}
+};
+
+const resolveRestoreEntry = (absolutePath: string) =>
+	resolvePath(absolutePath).catch((error: unknown) => {
+		logger.warn("Could not resolve a restore path", error);
+		throw new Error("Restore path cannot be resolved safely");
+	});
+
+export type RestoreGrant = { existing: string; subfolders: string[] };
+
+const resolveRestorePath = async (
+	registry: TrustedRootRegistry,
+	target: string,
+	rootId?: string,
+): Promise<RestoreGrant> => {
+	const root = rootId === undefined ? undefined : registry.get(rootId);
+	if (rootId !== undefined && !root?.descriptor.canRestore) {
+		throw new Error("The selected location does not allow restores");
+	}
+
+	const candidate = root ? path.join(root.canonicalPath, normalizeTrustedRelativePath(target)) : target;
+	if (!path.isAbsolute(candidate)) throw new Error("Original restore paths must be absolute");
+
+	const roots = root ? [root] : [...registry.values()];
+	const isAllowed = (entry: string) =>
+		roots.some((root) => root.descriptor.canRestore && isInsideRoot(root.canonicalPath, entry));
+
+	const outsideLocation = "Restore path is outside the locations that allow restores on this machine";
+	if (!isAllowed(candidate)) throw new Error(outsideLocation);
+
+	const entry = await resolveRestoreEntry(candidate);
+	if (!isAllowed(entry.canonical) || !isAllowed(entry.existing)) throw new Error(outsideLocation);
+	if (!root && path.resolve(candidate) !== entry.canonical) {
+		throw new Error("The original path follows a symlink. Choose a custom restore location.");
+	}
+
+	const { existing, missingSegments } = entry;
+	const stats = await lstat(existing).catch(() => {
+		throw new Error("Restore path cannot be resolved safely");
+	});
+
+	// Restic must be able to replace a file, so mount its parent instead of the file itself.
+	if (!root && !missingSegments.length && stats.isFile()) {
+		const parent = path.dirname(existing);
+		if (!isAllowed(parent)) throw new Error(outsideLocation);
+		return { existing: parent, subfolders: [] };
+	}
+	if (!stats.isDirectory()) throw new Error("Choose a directory for the restore location");
+
+	// For missing originals, Restic creates the last component (which may be a file).
+	return { existing, subfolders: root ? missingSegments : missingSegments.slice(0, -1) };
+};
+
+// Planning and execution share these checks. Only execution may create directories.
+export const resolveRestoreDestination = async (
+	registry: TrustedRootRegistry,
+	protectedPaths: string[],
+	destination: string[] | FilesystemSource,
+) => {
+	const entries = Array.isArray(destination) ? destination : [destination];
+	if (!entries.length) throw new Error("Choose a restore location on this machine");
+
+	const blocked = (
+		await Promise.all(
+			protectedPaths.map(async (entry) => {
+				const absolute = path.resolve(entry);
+				return [absolute, (await resolveRestoreEntry(absolute)).canonical];
+			}),
+		)
+	).flat();
+
+	const grants = new Map<string, RestoreGrant>();
+	let target = "/";
+	for (const entry of entries) {
+		const grant =
+			typeof entry === "string"
+				? await resolveRestorePath(registry, entry)
+				: await resolveRestorePath(registry, entry.relativePath, entry.rootId);
+		const writable = path.join(grant.existing, ...grant.subfolders);
+		if (blocked.some((dir) => isInsideRoot(dir, writable) || isInsideRoot(writable, dir))) {
+			throw new Error("Restore target path overlaps a protected location");
+		}
+		if (typeof entry !== "string") target = writable;
+		grants.set(writable, grant);
+	}
+	return { target, grants: [...grants.values()] };
 };

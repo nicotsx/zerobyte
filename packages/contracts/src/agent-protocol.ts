@@ -78,6 +78,7 @@ const backupCancelSchema = z.object({
 });
 
 const filesystemCommandSchema = z.discriminatedUnion("name", [
+	z.object({ name: z.literal("filesystem.checkRestore"), paths: z.array(z.string()).min(1) }),
 	z.object({ name: z.literal("filesystem.statfs"), source: filesystemSourceSchema }),
 	z.object({
 		name: z.literal("filesystem.listFiles"),
@@ -95,6 +96,7 @@ const filesystemCommandRequestSchema = z.object({
 });
 
 const filesystemCommandResultSchema = z.discriminatedUnion("name", [
+	z.object({ name: z.literal("filesystem.checkRestore"), result: z.boolean() }),
 	z.object({ name: z.literal("filesystem.statfs"), result: statfsSchema }),
 	z.object({ name: z.literal("filesystem.listFiles"), result: listVolumeFilesResponseSchema }),
 	z.object({ name: z.literal("filesystem.browse"), result: browseFilesystemResponseSchema }),
@@ -119,6 +121,7 @@ const restoreRunSchema = z.object({
 	type: z.literal("restore.run"),
 	payload: restoreIdentitySchema.extend({
 		target: z.string(),
+		targetRootId: filesystemSourceSchema.shape.rootId.optional(),
 		repositoryConfig: repositoryConfigSchema,
 		runtime: commandRuntimeSchema,
 		options: z.object({
@@ -178,6 +181,9 @@ const heartbeatPingSchema = z.object({
 	payload: z.object({ sentAt: z.number() }),
 });
 
+export const agentTrustedRootSchema = trustedRootDescriptorSchema.extend({ canRestore: z.boolean().optional() });
+export type AgentTrustedRoot = z.infer<typeof agentTrustedRootSchema>;
+
 export const agentCapabilitiesSchema = z
 	.object({
 		hostname: z.string().optional(),
@@ -185,12 +191,14 @@ export const agentCapabilitiesSchema = z
 		agentVersion: z.string().optional(),
 		resticVersion: z.string().optional(),
 		restore: z.boolean().optional(),
+		checkRestore: z.literal(true).optional().catch(undefined),
+		restoreSandbox: z.enum(["bubblewrap", "container"]).optional().catch(undefined),
 		selfUpdate: agentSelfUpdateSchema.optional().catch(undefined),
 		updateTrial: z
 			.object({ requestId: z.uuid(), attemptId: z.uuid(), locallyAccepted: z.literal(true).optional() })
 			.optional()
 			.catch(undefined),
-		trustedRoots: z.array(trustedRootDescriptorSchema).max(MAX_AGENT_TRUSTED_ROOTS).optional(),
+		trustedRoots: z.array(agentTrustedRootSchema).max(MAX_AGENT_TRUSTED_ROOTS).optional(),
 	})
 	.catchall(z.unknown());
 

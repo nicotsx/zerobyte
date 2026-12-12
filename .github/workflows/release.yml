@@ -113,6 +113,11 @@ jobs:
 
       - uses: "./.github/actions/install-dependencies"
 
+      - name: Build static Bubblewrap for the runner architecture
+        run: |
+          docker build -f apps/agent/scripts/bubblewrap.Dockerfile \
+            --output "type=local,dest=$RUNNER_TEMP/bubblewrap" apps/agent/scripts
+
       - name: Build executable
         env:
           ZEROBYTE_AGENT_VERSION: ${{ github.ref_name }}
@@ -120,6 +125,7 @@ jobs:
           bash apps/agent/scripts/download-restic.sh "${{ matrix.arch }}" "$RUNNER_TEMP/zerobyte-restic"
           bun run build:agent --target=${{ matrix.target }} \
             --bundle-restic="$RUNNER_TEMP/zerobyte-restic" \
+            --bundle-bwrap="$RUNNER_TEMP/bubblewrap/bwrap" \
             --outfile=.output/agent-binaries/zerobyte-agent-linux-${{ matrix.arch }}
 
       - name: Test agent and compiled CLI
@@ -127,6 +133,7 @@ jobs:
           AGENT_BINARY: ${{ github.workspace }}/.output/agent-binaries/zerobyte-agent-linux-${{ matrix.arch }}
           ZEROBYTE_AGENT_VERSION: ${{ github.ref_name }}
           AGENT_BUNDLED_RESTIC: "1"
+          AGENT_BUNDLED_BWRAP: ${{ runner.temp }}/bubblewrap/bwrap
         run: bun run --cwd apps/agent test
 
       - name: Prepare release assets
@@ -137,7 +144,17 @@ jobs:
             cat ../../LICENSE
             printf '\n\nRestic\n\n'
             cat ../../LICENSES/BSD-2-Clause-Restic.txt
+            printf '\n\nBubblewrap (LGPL-2.1-or-later)\nSource: zerobyte-agent-bubblewrap-source.tar.xz in this release\n\n'
+            printf 'Copyright (C) 2016 Alexander Larsson\nCopyright (C) 1993 Rick Sladkey\nCopyright (C) 2017, 2018, 2019 Giuseppe Scrivano\n\n'
+            cat "$RUNNER_TEMP/bubblewrap/COPYING"
+            printf '\n\nlibcap\n\n'
+            cat ../../LICENSES/BSD-3-Clause-libcap.txt
+            printf '\n\nmusl\n\n'
+            cat ../../LICENSES/MIT-musl.txt
           } > zerobyte-agent-linux-${{ matrix.arch }}.LICENSE.txt
+          if [ "${{ matrix.arch }}" = x64 ]; then
+            cp "$RUNNER_TEMP/bubblewrap/zerobyte-agent-bubblewrap-source.tar.xz" .
+          fi
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

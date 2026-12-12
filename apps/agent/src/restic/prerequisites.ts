@@ -12,17 +12,17 @@ export const MIN_RESTIC_VERSION = "0.18.0";
 
 export class ResticUnavailable extends Data.TaggedError("ResticUnavailable")<{ message: string }> {}
 
-export type ResticRuntime = { command: string; version: string; bundledDirectory?: string };
+export type ToolRuntime = { command: string; bundledDirectory?: string };
+export type ResticRuntime = ToolRuntime & { version: string };
 
-const bundledResticIO = <A>(operation: () => Promise<A>) =>
-	Effect.tryPromise({
-		try: operation,
-		catch: (cause) => new ResticUnavailable({ message: "Could not prepare bundled Restic: " + toMessage(cause) }),
-	});
+type Tool = "restic" | "bwrap";
 
-async function writeBundledRestic(bundle: Blob, directory: string) {
-	const command = join(directory, "restic");
-	const staged = join(directory, "restic.tmp");
+const embeddedTool = (name: Tool) =>
+	Bun.embeddedFiles.find((file) => "name" in file && file.name === `zerobyte-bundled-${name}.bin`);
+
+async function writeTool(name: Tool, bundle: Blob, directory: string) {
+	const command = join(directory, name);
+	const staged = command + ".tmp";
 
 	await rm(staged, { force: true });
 	try {
@@ -36,12 +36,12 @@ async function writeBundledRestic(bundle: Blob, directory: string) {
 	return { command, bundledDirectory: directory };
 }
 
-const materializeBundledRestic = (bundle: Blob, service?: ManagedSystemd) =>
+const materializeTool = (name: Tool, bundle: Blob, service?: ManagedSystemd) =>
 	Effect.gen(function* () {
 		if (service) {
-			const installed = yield* bundledResticIO(async () => {
+			const installed = yield* Effect.tryPromise(async () => {
 				assertPrivateUpdateDirectory(dirname(service.binary), service.directory);
-				return writeBundledRestic(bundle, service.directory);
+				return writeTool(name, bundle, service.directory);
 			}).pipe(
 				Effect.uninterruptible,
 				Effect.orElseSucceed(() => undefined),
@@ -50,21 +50,37 @@ const materializeBundledRestic = (bundle: Blob, service?: ManagedSystemd) =>
 		}
 
 		const directory = yield* Effect.acquireRelease(
-			bundledResticIO(() => mkdtemp(join(tmpdir(), "zerobyte-restic-bin-"))),
-			(path) => bundledResticIO(() => rm(path, { recursive: true, force: true })).pipe(Effect.ignore),
+			Effect.tryPromise(() => mkdtemp(join(tmpdir(), `zerobyte-${name}-bin-`))),
+			(path) => Effect.tryPromise(() => rm(path, { recursive: true, force: true })).pipe(Effect.ignore),
 		);
 
-		return yield* bundledResticIO(() => writeBundledRestic(bundle, directory)).pipe(Effect.uninterruptible);
+		return yield* Effect.tryPromise(() => writeTool(name, bundle, directory)).pipe(Effect.uninterruptible);
+	});
+
+export const prepareBubblewrap = (service?: ManagedSystemd) =>
+	Effect.gen(function* () {
+		if (process.platform !== "linux") return;
+		const bundle = embeddedTool("bwrap");
+		if (!bundle) return { command: "/usr/bin/bwrap", bundledDirectory: undefined };
+		// Extraction failure disables restores. Never substitute a different executable.
+		return yield* materializeTool("bwrap", bundle, service).pipe(Effect.orElseSucceed(() => undefined));
 	});
 
 export const prepareRestic = (service?: ManagedSystemd) =>
 	Effect.gen(function* () {
 		const host = yield* Host;
-		const bundle = Bun.embeddedFiles.find((file) => "name" in file && file.name === "zerobyte-bundled-restic.bin");
+		const bundle = embeddedTool("restic");
 
-		let selection: Omit<ResticRuntime, "version"> = { command: getResticCommand() };
+		let selection: ToolRuntime = { command: getResticCommand() };
 		if (bundle && process.env.RESTIC_COMMAND === undefined) {
-			selection = yield* materializeBundledRestic(bundle, service);
+			selection = yield* materializeTool("restic", bundle, service).pipe(
+				Effect.mapError(
+					(error) =>
+						new ResticUnavailable({
+							message: "Could not prepare bundled Restic: " + toMessage(error.cause),
+						}),
+				),
+			);
 		}
 
 		const { command } = selection;

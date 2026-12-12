@@ -48,6 +48,9 @@ export const safeExec = async ({ command, args = [], env = {}, input, ...rest }:
 };
 
 interface SafeSpawnParamsBase {
+	inheritEnv?: boolean;
+	/** Open descriptors mapped to child fds starting at 3. */
+	extraFds?: number[];
 	command: string;
 	args: string[];
 	env?: NodeJS.ProcessEnv;
@@ -117,10 +120,10 @@ export function safeSpawn(params: SafeSpawnParams): Promise<SpawnResult> {
 	return new Promise<SpawnResult>((resolve) => {
 		let spawnError: Error | null = null;
 		const child = spawn(spawnCommand.command, spawnCommand.args, {
-			env: { ...process.env, ...env },
+			env: params.inheritEnv === false ? env : { ...process.env, ...env },
 			shell: false,
 			signal: signal,
-			stdio: ["ignore", "pipe", "pipe"],
+			stdio: ["ignore", "pipe", "pipe", ...(params.extraFds ?? [])],
 		});
 
 		if (priority === "background") {
@@ -129,15 +132,18 @@ export function safeSpawn(params: SafeSpawnParams): Promise<SpawnResult> {
 
 		onSpawn?.(child);
 
-		child.stderr.setEncoding("utf8");
+		// Both streams are always piped, including when extra descriptors follow them.
+		const stderr = child.stderr!;
+		stderr.setEncoding("utf8");
 
-		const rlErr = createInterface({ input: child.stderr });
+		const rlErr = createInterface({ input: stderr });
 		let rl: ReturnType<typeof createInterface> | undefined;
 
 		if (stdoutMode === "lines") {
-			child.stdout.setEncoding("utf8");
+			const stdout = child.stdout!;
+			stdout.setEncoding("utf8");
 
-			rl = createInterface({ input: child.stdout });
+			rl = createInterface({ input: stdout });
 
 			rl.on("line", (line) => {
 				if (onStdout) onStdout(line);

@@ -30,13 +30,13 @@ export const unlock = (
 			}
 			addCommonArgs(args, env, config);
 
-			const res = await safeExec({
+			const spawn = deps.spawnRestore?.bind(null, "unlock") ?? safeExec;
+			const res = await spawn({
 				command: deps.resticCommand ?? "restic",
 				args,
 				env,
 				signal: options.signal,
-			});
-			await cleanupTemporaryKeys(env, deps);
+			}).finally(() => cleanupTemporaryKeys(env, deps));
 
 			if (options.signal?.aborted) {
 				logger.warn("Restic unlock was aborted by signal.");
@@ -45,7 +45,7 @@ export const unlock = (
 
 			if (res.exitCode !== 0) {
 				logger.error(`Restic unlock failed: ${res.stderr}`);
-				throw createResticError(res.exitCode, res.stderr);
+				throw createResticError(res.exitCode, res.stderr ?? "");
 			}
 
 			logger.info(`Restic unlock succeeded for repository: ${repoUrl}`);

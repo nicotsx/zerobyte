@@ -63,31 +63,29 @@ test.each([
 			const payload = decoded.data.payload;
 			const jobs = new Map<string, RunningJob>();
 			let result: BackupExecutionResult | undefined;
+			const setRunningJob = (jobId: string, job: RunningJob) =>
+				Effect.sync(() => {
+					jobs.set(jobId, job);
+				});
+
+			const deleteRunningJob = (jobId: string) =>
+				Effect.sync(() => {
+					jobs.delete(jobId);
+				});
+
 			const context: ControllerCommandContext = {
 				resticDeps,
-				allowRestore: true,
+				builtinLocal: true,
 				trustedRoots: createTrustedRootRegistry({ builtinLocal: true }),
 				getRunningJob: (jobId) => Effect.succeed(jobs.get(jobId)),
-				startBackupJob: (jobId, job, run) =>
-					context
-						.setRunningJob(jobId, job)
-						.pipe(
-							Effect.andThen(
-								Effect.forkChild(
-									run.pipe(Effect.ensuring(context.deleteRunningJob(jobId)), Effect.interruptible),
-								),
-							),
-							Effect.asVoid,
-							Effect.uninterruptible,
+				startJob: (jobId, job, run) =>
+					setRunningJob(jobId, job).pipe(
+						Effect.andThen(
+							Effect.forkChild(run.pipe(Effect.ensuring(deleteRunningJob(jobId)), Effect.interruptible)),
 						),
-				setRunningJob: (jobId, job) =>
-					Effect.sync(() => {
-						jobs.set(jobId, job);
-					}),
-				deleteRunningJob: (jobId) =>
-					Effect.sync(() => {
-						jobs.delete(jobId);
-					}),
+						Effect.asVoid,
+						Effect.uninterruptible,
+					),
 				offerOutbound: (outbound) =>
 					Effect.sync(() => {
 						const message = parseAgentMessage(createAgentMessage(outbound.type, outbound.payload));

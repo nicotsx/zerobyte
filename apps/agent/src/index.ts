@@ -7,10 +7,11 @@ import { runAgent } from "./agent";
 import { promptConnectionCode, readConnectionCodeFromStdin } from "./connection-code";
 import { readConfiguration, writeConfiguration } from "./config";
 import { enrollMachine, parseControllerUrl } from "./enrollment";
-import { addFolders, chooseFolders, listFolders } from "./folders";
+import { addFolders, allowRestoreFolders, chooseFolders, listFolders } from "./folders";
 import * as fs from "./fs";
-import { HostLive, type Host } from "./host";
-import { checkRestic, MIN_RESTIC_VERSION, prepareRestic } from "./restic/prerequisites";
+import { HostLive, Host } from "./host";
+import { getRestoreSandbox } from "./restic/restore-sandbox";
+import { checkRestic, MIN_RESTIC_VERSION, prepareBubblewrap, prepareRestic } from "./restic/prerequisites";
 import { loadStartupConfiguration } from "./startup";
 import { controlService, defaultServicePaths, installSystemService, SERVICE_CONFIG, showLogs } from "./system-service";
 
@@ -89,8 +90,13 @@ program
 				const restic = yield* prepareRestic(managedService);
 				const configuration = yield* loadStartupConfiguration(options.config, options.allowInsecure);
 
+				const bubblewrap =
+					!builtinLocal && configuration.roots.some((root) => root.allowRestore)
+						? yield* prepareBubblewrap(managedService)
+						: undefined;
 				yield* Effect.raceFirst(
 					runAgent({
+						bubblewrap,
 						configuration,
 						restic,
 						builtinLocal,
@@ -205,8 +211,39 @@ program
 
 program
 	.command("check")
-	.description("Verify the Restic prerequisite without enrolling or connecting")
-	.action(() => runCommand(Effect.flatMap(checkRestic, (version) => Console.log(`Restic ${version}: ready`))));
+	.description("Check Restic and remote restore support without enrolling or connecting")
+	.action(() =>
+		runCommand(
+			Effect.gen(function* () {
+				const version = yield* checkRestic;
+				yield* Console.log(`Restic ${version}: ready`);
+				const bubblewrap = yield* prepareBubblewrap();
+				if (bubblewrap?.bundledDirectory) {
+					const host = yield* Host;
+					const output = yield* host
+						.output(bubblewrap.command, ["--version"])
+						.pipe(Effect.orElseSucceed(() => ""));
+					yield* Console.log(
+						output
+							? `${output.replace(/^bubblewrap /, "Bubblewrap ")}: bundled`
+							: "Bundled Bubblewrap unavailable",
+					);
+				}
+				const sandbox = getRestoreSandbox(bubblewrap?.command);
+				if (!sandbox && process.platform === "linux" && (!bubblewrap || bubblewrap.bundledDirectory)) {
+					yield* Console.log(
+						"The temporary Bubblewrap probe failed. Check TMPDIR execution and Linux namespaces. Verify the running service on the restore page.",
+					);
+					return;
+				}
+				yield* Console.log(
+					sandbox
+						? `Remote restore isolation: ${sandbox.kind}`
+						: "Remote restore unavailable. Check Bubblewrap execution and Linux namespace permissions.",
+				);
+			}).pipe(Effect.scoped),
+		),
+	);
 
 for (const action of ["start", "stop", "restart", "status"] as const) {
 	program
@@ -249,7 +286,7 @@ folders
 			Effect.gen(function* () {
 				yield* readConfiguration(options.config);
 
-				const selected = yield* chooseFolders;
+				const selected = yield* chooseFolders("Choose folders to back up with Zerobyte");
 				if (!selected.length) return;
 
 				const added = yield* addFolders(options.config, selected);
@@ -264,6 +301,39 @@ folders
 	);
 
 folders
+	.command("allow-restore")
+	.description("Allow Zerobyte to restore to selected folders on this machine")
+	.argument("[paths...]", "Folders to restore to. Omit to open the folder picker.")
+	.option("--config <file>", "Agent configuration file", SERVICE_CONFIG)
+	.action((paths: string[], options: { config: string }) =>
+		runCommand(
+			Effect.gen(function* () {
+				if (process.env.ZEROBYTE_AGENT_ROOTS !== undefined) {
+					return yield* new UsageError({
+						message:
+							'This agent uses ZEROBYTE_AGENT_ROOTS. Set "allowRestore": true on a root in your deployment configuration, give it write access, and restart the agent.',
+					});
+				}
+
+				yield* readConfiguration(options.config);
+				const selected = paths.length
+					? paths.map((path) => resolve(path))
+					: yield* chooseFolders("Choose folders to allow restores into");
+				if (!selected.length) return;
+
+				const changed = yield* allowRestoreFolders(options.config, selected);
+				const message = changed.length
+					? `Allowed restores in ${changed.length} folder${changed.length === 1 ? "" : "s"}.`
+					: "Restores are already allowed in these folders.";
+				yield* Console.log(message);
+
+				if (resolve(options.config) === SERVICE_CONFIG) yield* controlService("restart");
+				else yield* Console.log("Restart your agent to apply the restore permissions.");
+			}),
+		),
+	);
+
+folders
 	.command("list")
 	.description("Show shared folders")
 	.option("--config <file>", "Agent configuration file", SERVICE_CONFIG)
@@ -272,7 +342,14 @@ folders
 			Effect.flatMap(listFolders(options.config), (roots) =>
 				Console.log(
 					roots.length
-						? roots.map((root) => `${root.label}  ${root.path}`).join("\n")
+						? roots
+								.map((root) => {
+									const permissions = [root.allowBackup && "backup", root.allowRestore && "restore"]
+										.filter(Boolean)
+										.join(", ");
+									return `${root.label}  ${root.path}  [${permissions || "blocked"}]`;
+								})
+								.join("\n")
 						: "No folders shared yet. Run sudo zerobyte-agent folders add.",
 				),
 			),

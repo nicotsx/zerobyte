@@ -1,3 +1,4 @@
+import type { SafeSpawnParamsLines, SpawnResult } from "../node/spawn";
 import type { Readable } from "node:stream";
 import type { ResticSnapshotSummaryDto } from "./restic-dto";
 
@@ -10,6 +11,8 @@ export interface ResticDeps {
 	rcloneConfigFile: string;
 	hostname?: string;
 	resticCommand?: string;
+	/** Applies to the restore and any stale-lock recovery it triggers. */
+	spawnRestore?: (operation: "restore" | "unlock", params: SafeSpawnParamsLines) => Promise<SpawnResult>;
 }
 
 export interface RetentionPolicy {

@@ -1,4 +1,6 @@
-import { Deferred, Effect, Exit, Queue, Ref, Scope } from "effect";
+import { tmpdir } from "node:os";
+import { dirname } from "node:path";
+import { Deferred, Effect, Exit, Queue, Scope } from "effect";
 import {
 	AGENT_PROTOCOL_VERSION,
 	createAgentMessage,
@@ -17,8 +19,9 @@ import { toMessage } from "@zerobyte/core/utils";
 import { handleControllerCommand } from "./commands";
 import type { ControllerCommandContext, RunningJob } from "./context";
 import { getTrustedRootDescriptors, type TrustedRootRegistry } from "./trusted-roots";
-import { resticDeps } from "./restic/deps";
-import { UpdateCommitting, type UpdateJobs } from "./update-jobs";
+import { getRestoreSandbox } from "./restic/restore-sandbox";
+import { getResticPaths, resticDeps } from "./restic/deps";
+import { JobAlreadyRunning, UpdateCommitting, type UpdateJobs } from "./update-jobs";
 
 export const CONTROLLER_SILENCE_TIMEOUT_MS = 90_000;
 
@@ -36,6 +39,7 @@ export const createControllerSession = (
 		excludedPaths?: string[];
 		resticVersion?: string;
 		resticCommand?: string;
+		bubblewrapCommand?: string;
 		updateJobs?: UpdateJobs;
 		updateTrial?: AgentCapabilities["updateTrial"];
 	},
@@ -53,14 +57,21 @@ export const createControllerSession = (
 	const closed = Effect.runSync(Deferred.make<void>());
 	const inboundQueue = Effect.runSync(Queue.bounded<ControllerWireMessage>(64));
 
-	const runningJobsRef = Effect.runSync(Ref.make<Map<string, RunningJob>>(new Map()));
+	const runningJobs = new Map<string, RunningJob>();
 
 	const { trustedRoots, builtinLocal = false, excludedPaths = [] } = options;
+	const trustedRootDescriptors = getTrustedRootDescriptors(trustedRoots);
+	const restoreSandbox =
+		!builtinLocal && trustedRootDescriptors.some((root) => root.canRestore)
+			? getRestoreSandbox(options.bubblewrapCommand)
+			: undefined;
 	const capabilities: AgentCapabilities = {
 		agentVersion: process.env.ZEROBYTE_AGENT_VERSION ?? "dev",
 		resticVersion: options.resticVersion,
-		restore: builtinLocal,
-		trustedRoots: getTrustedRootDescriptors(trustedRoots),
+		restore: builtinLocal || restoreSandbox !== undefined,
+		restoreSandbox: restoreSandbox?.kind,
+		checkRestore: restoreSandbox ? true : undefined,
+		trustedRoots: trustedRootDescriptors,
 		updateTrial: options.updateTrial,
 		selfUpdate: options.updateJobs && !builtinLocal ? "systemd" : undefined,
 	};
@@ -69,7 +80,7 @@ export const createControllerSession = (
 		inboundQueuedMessages: Queue.sizeUnsafe(inboundQueue),
 		outboundQueuedMessages: Queue.sizeUnsafe(outboundQueue),
 		transportBufferedBytes: ws.bufferedAmount ?? null,
-		activeJobs: Effect.runSync(Ref.get(runningJobsRef)).size,
+		activeJobs: runningJobs.size,
 	}));
 
 	const renewSilenceDeadline = () => {
@@ -119,40 +130,28 @@ export const createControllerSession = (
 		),
 	);
 
-	const getRunningJob = (jobId: string) => Ref.get(runningJobsRef).pipe(Effect.map((map) => map.get(jobId)));
-
-	const setRunningJob = (jobId: string, job: RunningJob) =>
+	const startJob: ControllerCommandContext["startJob"] = (jobId, job, run) =>
 		Effect.gen(function* () {
 			if (isClosed) return yield* new UpdateCommitting();
-			if (job.kind === "backup") {
-				const rejection = options.updateJobs?.admit(job.scheduleId);
-				if (rejection) return yield* rejection;
-			}
+			if (runningJobs.has(jobId)) return yield* new JobAlreadyRunning();
 
-			yield* Ref.update(runningJobsRef, (current) => new Map(current).set(jobId, job));
-		});
+			// The update coordinator also tracks jobs still finishing in previous sessions.
+			const rejection = options.updateJobs?.admit(jobId, job.kind === "backup" ? job.scheduleId : undefined);
+			if (rejection) return yield* rejection;
+			runningJobs.set(jobId, job);
 
-	const abortRunningJobs = Ref.get(runningJobsRef).pipe(
-		Effect.map((jobs) => {
-			for (const job of jobs.values()) job.abortController.abort();
-		}),
-	);
-
-	const deleteRunningJob = (jobId: string) =>
-		Ref.update(runningJobsRef, (current) => {
-			const next = new Map(current);
-
-			const job = next.get(jobId);
-			if (job?.kind === "backup") options.updateJobs?.finish(job.scheduleId);
-
-			next.delete(jobId);
-			return next;
-		});
+			const finish = Effect.sync(() => {
+				runningJobs.delete(jobId);
+				options.updateJobs?.finish(jobId);
+			});
+			const execution = run.pipe(Effect.ensuring(finish), Effect.interruptible);
+			yield* options.updateJobs ? options.updateJobs.fork(execution) : Effect.forkChild(execution);
+		}).pipe(Effect.uninterruptible);
 
 	const offerOutbound = (message: AgentMessage) => {
 		return Effect.gen(function* () {
 			const wire = yield* Effect.try(() => createAgentMessage(message.type, message.payload));
-			const terminalJobMessage = /^backup\.(completed|failed|cancelled)$/.test(message.type);
+			const terminalJobMessage = /^(backup|restore)\.(completed|failed|cancelled)$/.test(message.type);
 			if (!options.updateJobs || !terminalJobMessage) return yield* Queue.offer(outboundQueue, { message, wire });
 
 			const sent = yield* Deferred.make<void>();
@@ -166,25 +165,17 @@ export const createControllerSession = (
 		return Queue.offer(inboundQueue, message);
 	};
 
-	const sessionResticDeps = (password: string) => {
-		const deps = resticDeps(password, options.resticCommand);
-
-		return { ...deps, defaultExcludes: [...deps.defaultExcludes, ...excludedPaths] };
-	};
-
+	const paths = getResticPaths(excludedPaths);
 	const commandContext: ControllerCommandContext = {
-		allowRestore: builtinLocal,
-		startBackupJob: (jobId, job, run) => {
-			const backup = run.pipe(Effect.ensuring(deleteRunningJob(jobId)), Effect.interruptible);
-			const fork = options.updateJobs ? options.updateJobs.fork(backup) : Effect.forkChild(backup);
-
-			return setRunningJob(jobId, job).pipe(Effect.andThen(fork), Effect.asVoid, Effect.uninterruptible);
+		builtinLocal,
+		restore: restoreSandbox && {
+			sandbox: restoreSandbox,
+			protectedPaths: [tmpdir(), dirname(paths.resticPassFile), ...paths.defaultExcludes],
 		},
+		startJob,
 		trustedRoots,
-		resticDeps: sessionResticDeps,
-		getRunningJob,
-		setRunningJob,
-		deleteRunningJob,
+		resticDeps: (password) => resticDeps(password, options.resticCommand, paths),
+		getRunningJob: (jobId) => Effect.sync(() => runningJobs.get(jobId)),
 		offerOutbound,
 	};
 
@@ -198,7 +189,9 @@ export const createControllerSession = (
 		logger.info("Agent session closed", JSON.stringify(diagnostics.snapshot()));
 
 		void Effect.runPromise(
-			abortRunningJobs.pipe(
+			Effect.sync(() => {
+				for (const job of runningJobs.values()) job.abortController.abort();
+			}).pipe(
 				Effect.andThen(Effect.all([Queue.shutdown(outboundQueue), Queue.shutdown(inboundQueue)])),
 				Effect.ensuring(Scope.close(scope, Exit.void)),
 			),
