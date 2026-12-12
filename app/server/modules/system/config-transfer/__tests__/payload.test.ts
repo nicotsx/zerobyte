@@ -22,6 +22,7 @@ const repositoryConfigs = {
 		bucket: "bucket",
 		accessKeyId: "access-key",
 		secretAccessKey: "secret-key",
+		region: "eu-central-1",
 	},
 	r2: {
 		backend: "r2",
@@ -199,6 +200,9 @@ describe("config transfer payload graph", () => {
 				.find(({ config }) => config.backend === "sftp")?.config,
 		).toMatchObject({
 			allowUnsafeSymlinkTargets: true,
+		});
+		expect(encoded.repositories.find(({ config }) => config.backend === "s3")?.config).toMatchObject({
+			region: "eu-central-1",
 		});
 	});
 
