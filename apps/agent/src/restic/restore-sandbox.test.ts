@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir, userInfo } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { expect, test, vi } from "vitest";
 import { sandboxedRestore, getRestoreSandbox, type SftpOptions } from "./restore-sandbox";
 
@@ -40,6 +40,31 @@ test("container restores and unlocks use private workspaces without the agent en
 	} finally {
 		vi.unstubAllEnvs();
 		delete process.env.ZEROBYTE_TEST_AGENT_ONLY;
+		await rm(secrets, { recursive: true, force: true });
+	}
+});
+
+test("native commands keep Restic outside a destination covering /usr/bin", async () => {
+	const secrets = await mkdtemp(join(tmpdir(), "zerobyte-executable-"));
+	try {
+		// Inspect the arguments without ever mounting the host's /usr/bin.
+		const run = sandboxedRestore({ kind: "bubblewrap", command: "/bin/echo" }, [
+			{ existing: "/usr/bin", subfolders: [] },
+		]);
+		// Pinning the destination requires Linux O_PATH and procfs.
+		const operation = process.platform === "linux" ? "restore" : "unlock";
+		const result = await run(operation, {
+			command: "/bin/sh",
+			args: [],
+			env: { _RUNTIME_SECRETS_DIR: secrets },
+		});
+		expect(result.exitCode, result.stderr).toBe(0);
+		const [mounts, executable = ""] = result.summary.split(" -- ");
+		if (operation === "restore") expect(mounts).toContain("--bind-fd 3 /usr/bin");
+		const work = dirname(executable);
+		expect(dirname(work)).toBe(secrets);
+		expect(mounts).toContain(`--bind ${work} ${work} --ro-bind ${Bun.which("/bin/sh")} ${executable}`);
+	} finally {
 		await rm(secrets, { recursive: true, force: true });
 	}
 });

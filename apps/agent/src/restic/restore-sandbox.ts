@@ -118,17 +118,19 @@ export const sandboxedRestore =
 			return safeSpawn({ ...spawnOptions, command: executable, args });
 		}
 
+		// Destination grants cannot overlap the private workspace, even when restoring /usr/bin.
+		const sandboxExecutable = join(work, "restic");
 		const mounts = [
 			...baseArgs,
-			"--ro-bind",
-			executable,
-			"/usr/bin/restic",
 			"--ro-bind",
 			secrets,
 			secrets,
 			"--bind",
 			work,
 			work,
+			"--ro-bind",
+			executable,
+			sandboxExecutable,
 			...[
 				"/etc/hosts",
 				"/etc/resolv.conf",
@@ -160,7 +162,7 @@ export const sandboxedRestore =
 			const result = await safeSpawn({
 				...spawnOptions,
 				command: sandbox.command,
-				args: [...mounts, "--", "/usr/bin/restic", ...args],
+				args: [...mounts, "--", sandboxExecutable, ...args],
 				extraFds,
 			});
 			if (result.exitCode === -1 || result.stderr?.startsWith("bwrap:")) {
