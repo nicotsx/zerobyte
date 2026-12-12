@@ -9,7 +9,7 @@ export const sanitizeSensitiveData = (text: string): string => {
 
 	let sanitized = text.replace(/\b(pass|password)=((?:\\.|[^\s,])*)/gi, "$1=***");
 
-	sanitized = sanitized.replace(/\/\/([^:@\s]+):([^@\s]+)@/g, "//$1:***@");
+	sanitized = sanitized.replace(/\/\/([^:@\s/]+):([^\s/]+)@/g, "//$1:***@");
 
 	return sanitized;
 };
