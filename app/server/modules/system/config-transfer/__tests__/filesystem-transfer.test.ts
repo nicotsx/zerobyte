@@ -100,7 +100,7 @@ test("imports filesystem ownership and schedules with safe remote reconnection d
 	expect(result.warnings.join("\n")).toContain("Rotate its enrollment token and reconnect");
 });
 
-test("imports agent-owned repositories under their machine and holds dependent schedules for review", async () => {
+test("preserves agent repository ownership and network mirrors while holding imported schedules for review", async () => {
 	const session = await createTestSession();
 	const fixture = await loadV3Payload();
 	const result = await importConfig(
@@ -137,9 +137,17 @@ test("imports agent-owned repositories under their machine and holds dependent s
 		JSON.parse(await decryptConfigTransferPayload(exported, fixturePassphrase)),
 	);
 
-	expect(payload.repositories.find((repository) => repository.name === "Workstation Repository")?.machineRef).toBe(
-		payload.machines[0]?.ref,
-	);
+	const primary = payload.repositories.find((repo) => repo.name === "Workstation Repository");
+	const mirror = payload.repositories.find((repo) => repo.name === "Offsite Mirror");
+	const schedule = payload.backupSchedules.find((job) => job.name === "Workstation Repository Backup");
+	expect(primary?.machineRef).toBe(payload.machines[0]?.ref);
+	expect(mirror).toMatchObject({ machineRef: null, config: { backend: "rest", url: "https://mirror.example.test" } });
+	expect(schedule).toMatchObject({ repositoryRef: primary?.ref, enabled: false });
+	expect(payload.backupScheduleMirrors).toContainEqual({
+		scheduleRef: schedule?.ref,
+		repositoryRef: mirror?.ref,
+		enabled: true,
+	});
 	expect(
 		payload.repositories.find((repository) => repository.name === "Fixture Primary Repository")?.machineRef,
 	).toBeNull();

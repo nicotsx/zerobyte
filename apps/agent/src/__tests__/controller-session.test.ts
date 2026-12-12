@@ -888,3 +888,77 @@ test("defers an agent update during restore and rejects restores once the update
 		await fs.rm(directory, { recursive: true, force: true });
 	}
 });
+
+test.each(["failed", "cancelled"])(
+	"cleans up both repositories' credentials after a %s mirror copy",
+	async (outcome) => {
+		const password = "fixture-source-secret";
+		const customPassword = "fixture-mirror-secret";
+		const credentialsJson = JSON.stringify({ key: "fixture-cloud-secret" });
+		const logs = (["debug", "info", "warn", "error"] as const).map((level) =>
+			vi.spyOn(node.logger, level).mockImplementation(() => {}),
+		);
+		const messages: string[] = [];
+		const session = createControllerSession(fromPartial({ send: (wire: string) => messages.push(wire) }), {
+			trustedRoots: createTrustedRootRegistry({
+				roots: [{ id: "disk", label: "Disk", path: process.cwd(), allowBackup: false, allowRepository: true }],
+			}),
+		});
+		onTestFinished(() => session.close());
+		const finish = Promise.withResolvers<node.SpawnResult>();
+		const spawn = vi.spyOn(node, "safeSpawn").mockImplementation(({ signal }) => {
+			signal?.addEventListener("abort", () => finish.reject(new Error("cancelled")), { once: true });
+			return finish.promise;
+		});
+		const commandId = "copy";
+		session.onMessage(
+			createControllerMessage("restic.command", {
+				commandId,
+				organizationId: "org",
+				repositoryConfig: { backend: "local", trustedRootId: "disk", path: "repo" },
+				runtime: { password },
+				command: {
+					name: "restic.copy",
+					tag: "daily",
+					destinationConfig: {
+						backend: "gcs",
+						bucket: "mirror",
+						projectId: "project",
+						credentialsJson,
+						isExistingRepository: true,
+						customPassword,
+					},
+				},
+			}),
+		);
+
+		await vi.waitFor(() => expect(spawn).toHaveBeenCalledOnce());
+		const { args, env } = spawn.mock.calls[0]![0];
+		const source = env!.RESTIC_FROM_PASSWORD_FILE!;
+		const destination = env!.RESTIC_PASSWORD_FILE!;
+		const cloud = env!.GOOGLE_APPLICATION_CREDENTIALS!;
+		expect(await fs.readFile(source, "utf8")).toBe(password);
+		expect(await fs.readFile(destination, "utf8")).toBe(customPassword);
+		expect(await fs.readFile(cloud, "utf8")).toBe(credentialsJson);
+
+		if (outcome === "cancelled") {
+			session.onMessage(createControllerMessage("restic.cancel", { commandId }));
+		} else {
+			finish.resolve({ exitCode: 12, summary: "", error: password, stderr: credentialsJson });
+		}
+		await vi.waitFor(() => expect(messages).toHaveLength(1));
+		expect(JSON.parse(messages[0]!)).toMatchObject({
+			type: "restic.commandResult",
+			payload: {
+				commandId,
+				status: "error",
+				error: expect.stringContaining(outcome === "cancelled" ? "cancelled" : "Wrong repository password"),
+			},
+		});
+		for (const dir of new Set([source, destination, cloud].map((file) => path.dirname(file)))) {
+			await expect(fs.stat(dir)).rejects.toMatchObject({ code: "ENOENT" });
+		}
+		const output = JSON.stringify([args, messages, logs.map((log) => log.mock.calls)]);
+		for (const secret of [password, customPassword, "fixture-cloud-secret"]) expect(output).not.toContain(secret);
+	},
+);

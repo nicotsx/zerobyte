@@ -1,4 +1,4 @@
-import { isAgentRepository } from "@zerobyte/contracts/backup-context";
+import { isAgentRepository, isAgentMirrorBackend } from "@zerobyte/contracts/backup-context";
 import type { RepositoryConfig } from "@zerobyte/core/restic";
 import { cryptoUtils } from "./crypto";
 
@@ -123,7 +123,12 @@ export const getMirrorIncompatibility = async (
 	source: MirrorRepository,
 	mirror: MirrorRepository,
 ): Promise<string | null> => {
-	if (isAgentRepository(source) || isAgentRepository(mirror)) return "Mirrors require server repositories.";
+	if (isAgentRepository(mirror)) return "Repositories stored on an agent cannot receive mirrors.";
+	if (isAgentRepository(source)) {
+		if (source.config.backend !== "local" || !isAgentMirrorBackend(mirror.config.backend))
+			return "Choose a network repository that the source machine can reach. Server disks and rclone are unavailable.";
+		return null;
+	}
 	const group = getBackendConflictGroup(source.config.backend);
 	if (!group || group !== getBackendConflictGroup(mirror.config.backend)) return null;
 	if (await hasCompatibleCredentials(group, source.config, mirror.config)) return null;

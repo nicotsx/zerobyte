@@ -1047,6 +1047,50 @@ describe("Restic commands", () => {
 		payload: ResticCommandResponsePayload,
 	) => deliver(controller, socket, createAgentMessage("restic.commandResult", payload));
 
+	test.each([
+		["secure", undefined, false],
+		["insecure", true, false],
+		["secure", true, true],
+	] as const)(
+		"gates mirror credentials on %s transport and mirror capability %s",
+		async (connectionSecurity, repositoryMirror, allowed) => {
+			mockServe();
+			const { controller } = await startController();
+			const socket = createSocket(remoteData.id, remoteData.agentId);
+			await connect(controller, socket, { ...remoteData, connectionSecurity });
+			await markReady(controller, socket, {
+				...readyPayload,
+				capabilities: {
+					repositoryMirror,
+					trustedRoots: [{ id: "disk", label: "Disk", canBackup: false, canStoreRepository: true }],
+				},
+			});
+			const result = run(
+				controller.runResticCommand(remoteData.agentId, {
+					...resticRequest,
+					command: {
+						name: "restic.copy",
+						tag: "daily",
+						destinationConfig: { backend: "rest", url: "https://mirror.test", password: "mirror-password" },
+					},
+				}),
+			);
+			if (allowed) {
+				await vi.waitFor(() => expect(sentResticCommands(socket)).toHaveLength(1));
+				await deliverResticResult(controller, socket, {
+					commandId: sentResticCommands(socket)[0]!.commandId,
+					status: "success",
+					data: '{"success":true}',
+				});
+				await expect(result).resolves.toEqual({ success: true });
+			} else {
+				await expect(result).resolves.toBeNull();
+				expect(sentResticCommands(socket)).toEqual([]);
+			}
+			await run(controller.stop);
+		},
+	);
+
 	test("sends the command to the owning agent and resolves with the decoded result", async () => {
 		mockServe();
 

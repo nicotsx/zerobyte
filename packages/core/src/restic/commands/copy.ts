@@ -91,9 +91,9 @@ export const copy = (
 			);
 
 			if (res.exitCode !== 0) {
-				const errorOutput = res.stderr || res.error;
-				logger.error(`Restic copy failed: ${errorOutput}`);
-				return yield* Effect.fail(createResticError(res.exitCode, errorOutput));
+				const error = createResticError(res.exitCode, res.stderr || res.error);
+				logger.error(`Restic copy failed: ${error.summary}`);
+				return yield* Effect.fail(error);
 			}
 
 			logger.info(`Restic copy completed from ${sourceRepoUrl} to ${destRepoUrl}`);

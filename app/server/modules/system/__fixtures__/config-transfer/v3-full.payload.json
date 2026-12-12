@@ -58,6 +58,17 @@
 			},
 			"compressionMode": "auto",
 			"autoCheckEnabled": false
+		},
+		{
+			"ref": "repository:network",
+			"name": "Offsite Mirror",
+			"machineRef": null,
+			"config": {
+				"backend": "rest",
+				"url": "https://mirror.example.test"
+			},
+			"compressionMode": "auto",
+			"autoCheckEnabled": false
 		}
 	],
 	"volumes": [
@@ -213,6 +224,11 @@
 			"scheduleRef": "schedule:1",
 			"repositoryRef": "repository:2",
 			"enabled": false
+		},
+		{
+			"scheduleRef": "schedule:agent",
+			"repositoryRef": "repository:network",
+			"enabled": true
 		}
 	],
 	"backupScheduleNotifications": [

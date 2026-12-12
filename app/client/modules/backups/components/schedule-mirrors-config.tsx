@@ -1,3 +1,4 @@
+import { isAgentRepository } from "@zerobyte/contracts/backup-context";
 import { useMutation, useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { Copy, Plus } from "lucide-react";
 import { useMemo, useState } from "react";
@@ -125,6 +126,7 @@ export const ScheduleMirrorsConfig = ({ scheduleShortId, primaryRepositoryId, re
 		setAssignments(null);
 	};
 
+	const primary = repositories.find((repo) => repo.shortId === primaryRepositoryId);
 	const selectableRepositories = repositories.filter((repository) => {
 		if (repository.shortId === primaryRepositoryId) return false;
 		if (assignments.has(repository.shortId)) return false;
@@ -149,6 +151,12 @@ export const ScheduleMirrorsConfig = ({ scheduleShortId, primaryRepositoryId, re
 							Configure secondary repositories where snapshots will be automatically copied after each
 							backup
 						</CardDescription>
+						{primary && isAgentRepository(primary) && (
+							<CardDescription className="mt-1">
+								Copies run on {primary.agentName ?? "the source machine"}. That machine receives the
+								credentials for each mirror you add.
+							</CardDescription>
+						)}
 					</div>
 					{showAddMirrorButton && (
 						<Button variant="outline" size="sm" onClick={() => setIsAddingNew(true)}>

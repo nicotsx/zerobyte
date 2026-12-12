@@ -6,6 +6,7 @@ import waitForExpect from "wait-for-expect";
 import { fromPartial } from "@total-typescript/shoehorn";
 import {
 	createAgentMessage,
+	parseControllerMessage,
 	parseAgentMessage,
 	RESTIC_COMMAND_RESULT_CHUNK_SIZE,
 	type ResticCommandPayload,
@@ -313,4 +314,29 @@ test.each([
 			error: "Repository operation failed on the machine",
 		}),
 	]);
+});
+
+test.each([
+	{ backend: "local", path: "/disk" },
+	{ backend: "rclone", remote: "server", path: "repo" },
+])("rejects mirror destination $backend at the protocol boundary", (destinationConfig) => {
+	const payload = { ...createRunPayload(), command: { name: "restic.copy", destinationConfig, tag: "daily" } };
+	expect(parseControllerMessage(JSON.stringify({ type: "restic.command", payload }))?.success).toBe(false);
+});
+
+test("copies only from the resolved storage location with the requested snapshots", async () => {
+	const destinationConfig = { backend: "rest", url: "https://mirror.test" } as const;
+	const copy = vi.fn(() => Effect.succeed({ success: true }));
+	vi.spyOn(resticServer, "createRestic").mockReturnValue(fromPartial({ copy }));
+	const payload = createRunPayload({
+		command: { name: "restic.copy", destinationConfig, tag: "daily", snapshotIds: ["snapshot"] },
+	});
+	const { context, runningJobs, resultPayloads } = createContext();
+	await runCommand(payload, context, runningJobs);
+	expect(reassemble(resultPayloads())).toEqual({ success: true });
+	expect(copy).toHaveBeenCalledWith(
+		{ backend: "local", path: path.join(trustedRootPath, "repository") },
+		destinationConfig,
+		{ organizationId: "org-1", tag: "daily", snapshotIds: ["snapshot"], signal: expect.any(AbortSignal) },
+	);
 });

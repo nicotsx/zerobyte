@@ -71,6 +71,8 @@ export const createControllerSession = (
 		restore: builtinLocal || restoreSandbox !== undefined,
 		restoreSandbox: restoreSandbox?.kind,
 		checkRestore: restoreSandbox ? true : undefined,
+		...(!builtinLocal &&
+			trustedRootDescriptors.some((root) => root.canStoreRepository) && { repositoryMirror: true as const }),
 		trustedRoots: trustedRootDescriptors,
 		updateTrial: options.updateTrial,
 		selfUpdate: options.updateJobs && !builtinLocal ? "systemd" : undefined,
