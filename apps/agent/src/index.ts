@@ -230,6 +230,12 @@ program
 					);
 				}
 				const sandbox = getRestoreSandbox(bubblewrap?.command);
+				if (!sandbox && process.platform === "linux" && (!bubblewrap || bubblewrap.bundledDirectory)) {
+					yield* Console.log(
+						"The temporary Bubblewrap probe failed. Check TMPDIR execution and Linux namespaces. Verify the running service on the restore page.",
+					);
+					return;
+				}
 				yield* Console.log(
 					sandbox
 						? `Remote restore isolation: ${sandbox.kind}`

@@ -182,7 +182,7 @@ export const getTrustedRootDescriptors = (registry: TrustedRootRegistry) => {
 
 export const normalizeTrustedRelativePath = normalizeTrustedSourceRelativePath;
 
-export const isInsideRoot = (canonicalRoot: string, candidate: string) => {
+const isInsideRoot = (canonicalRoot: string, candidate: string) => {
 	const relative = path.relative(canonicalRoot, candidate);
 	return (
 		relative === "" || (!relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative))
@@ -273,9 +273,13 @@ const resolveRestoreEntry = (absolutePath: string) =>
 		throw new Error("Restore path cannot be resolved safely");
 	});
 
-export const resolveCanonicalPath = async (absolutePath: string) => (await resolveRestoreEntry(absolutePath)).canonical;
+export type RestoreGrant = { existing: string; subfolders: string[] };
 
-export const resolveRestorePath = async (registry: TrustedRootRegistry, target: string, rootId?: string) => {
+const resolveRestorePath = async (
+	registry: TrustedRootRegistry,
+	target: string,
+	rootId?: string,
+): Promise<RestoreGrant> => {
 	const root = rootId === undefined ? undefined : registry.get(rootId);
 	if (rootId !== undefined && !root?.descriptor.canRestore) {
 		throw new Error("The selected location does not allow restores");
@@ -293,5 +297,58 @@ export const resolveRestorePath = async (registry: TrustedRootRegistry, target: 
 
 	const entry = await resolveRestoreEntry(candidate);
 	if (!isAllowed(entry.canonical) || !isAllowed(entry.existing)) throw new Error(outsideLocation);
-	return entry;
+	if (!root && path.resolve(candidate) !== entry.canonical) {
+		throw new Error("The original path follows a symlink. Choose a custom restore location.");
+	}
+
+	const { existing, missingSegments } = entry;
+	const stats = await lstat(existing).catch(() => {
+		throw new Error("Restore path cannot be resolved safely");
+	});
+
+	// Restic must be able to replace a file, so mount its parent instead of the file itself.
+	if (!root && !missingSegments.length && stats.isFile()) {
+		const parent = path.dirname(existing);
+		if (!isAllowed(parent)) throw new Error(outsideLocation);
+		return { existing: parent, subfolders: [] };
+	}
+	if (!stats.isDirectory()) throw new Error("Choose a directory for the restore location");
+
+	// For missing originals, Restic creates the last component (which may be a file).
+	return { existing, subfolders: root ? missingSegments : missingSegments.slice(0, -1) };
+};
+
+// Planning and execution share these checks. Only execution may create directories.
+export const resolveRestoreDestination = async (
+	registry: TrustedRootRegistry,
+	protectedPaths: string[],
+	destination: string[] | FilesystemSource,
+) => {
+	const entries = Array.isArray(destination) ? destination : [destination];
+	if (!entries.length) throw new Error("Choose a restore location on this machine");
+
+	const blocked = (
+		await Promise.all(
+			protectedPaths.map(async (entry) => {
+				const absolute = path.resolve(entry);
+				return [absolute, (await resolveRestoreEntry(absolute)).canonical];
+			}),
+		)
+	).flat();
+
+	const grants = new Map<string, RestoreGrant>();
+	let target = "/";
+	for (const entry of entries) {
+		const grant =
+			typeof entry === "string"
+				? await resolveRestorePath(registry, entry)
+				: await resolveRestorePath(registry, entry.relativePath, entry.rootId);
+		const writable = path.join(grant.existing, ...grant.subfolders);
+		if (blocked.some((dir) => isInsideRoot(dir, writable) || isInsideRoot(writable, dir))) {
+			throw new Error("Restore target path overlaps a protected location");
+		}
+		if (typeof entry !== "string") target = writable;
+		grants.set(writable, grant);
+	}
+	return { target, grants: [...grants.values()] };
 };

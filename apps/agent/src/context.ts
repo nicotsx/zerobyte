@@ -13,7 +13,7 @@ type JobAdmissionError = UpdateCommitting | BackupScheduleBusy | JobAlreadyRunni
 
 export type ControllerCommandContext = {
 	builtinLocal: boolean;
-	restoreSandbox?: RestoreSandbox;
+	restore?: { sandbox: RestoreSandbox; protectedPaths: string[] };
 	trustedRoots: TrustedRootRegistry;
 	resticDeps: (password: string) => ResticDeps;
 	startJob: (

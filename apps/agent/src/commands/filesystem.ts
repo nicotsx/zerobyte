@@ -3,7 +3,7 @@ import type { FilesystemCommand, FilesystemCommandPayload } from "@zerobyte/cont
 import { toMessage } from "@zerobyte/core/utils";
 import { browseFilesystem, listFiles, getStatFs } from "@zerobyte/core/filesystem";
 import type { ControllerCommandContext } from "../context";
-import { normalizeTrustedRelativePath, resolveFilesystemSource } from "../trusted-roots";
+import { normalizeTrustedRelativePath, resolveFilesystemSource, resolveRestoreDestination } from "../trusted-roots";
 import { relativeFilesystemPath, reportSourceError } from "../filesystem-paths";
 
 class FilesystemCommandError extends Data.TaggedError("FilesystemCommandError")<{
@@ -12,6 +12,15 @@ class FilesystemCommandError extends Data.TaggedError("FilesystemCommandError")<
 
 const executeFilesystemCommand = (context: ControllerCommandContext, command: FilesystemCommand) =>
 	Effect.gen(function* () {
+		if (command.name === "filesystem.checkRestore") {
+			const { restore, trustedRoots } = context;
+			if (!restore) return { name: command.name, result: false };
+			const result = yield* Effect.tryPromise(() =>
+				resolveRestoreDestination(trustedRoots, restore.protectedPaths, command.paths),
+			).pipe(Effect.isSuccess);
+			return { name: command.name, result };
+		}
+
 		const resolved = yield* Effect.tryPromise({
 			try: () => resolveFilesystemSource(context.trustedRoots, command.source),
 			catch: (cause) => new FilesystemCommandError({ cause }),

@@ -393,7 +393,7 @@ test.each([
 				agentVersion: process.env.ZEROBYTE_AGENT_VERSION ?? "dev",
 				resticVersion: "0.18.1",
 				restore,
-				...(!builtinLocal && restore && { restoreSandbox: supported }),
+				...(!builtinLocal && restore && { restoreSandbox: supported, checkRestore: true }),
 				trustedRoots: [...trustedRoots.values()].map((root) => root.descriptor),
 			});
 			expect(ready.data.payload.capabilities.trustedRoots).toHaveLength(

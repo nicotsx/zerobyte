@@ -38,7 +38,8 @@ import { normalizeRequiredName } from "~/server/utils/names";
 import { bandwidthFields } from "./repository-bandwidth-fields";
 import {
 	assertServerOriginalRestoreAllowed,
-	assertSourceRestoreDestination,
+	assertSourceRestoreAccess,
+	sourceOriginalReason,
 	readRestoreDestination,
 	getSnapshotRestorePlan,
 } from "./helpers/restore-plan";
@@ -376,7 +377,14 @@ const restoreSnapshot = async (
 		assertAllowedControllerLocalRestoreTarget(destination.target);
 		if (destination.target === "/") await assertServerOriginalRestoreAllowed(repository, snapshot);
 	} else {
-		await assertSourceRestoreDestination(repository, snapshot, destination);
+		await assertSourceRestoreAccess(repository, snapshot, destination);
+		if (destination.kind === "source-original") {
+			const { include } = restoreExecutionOptions;
+			const paths = include?.length ? include : snapshot.paths;
+			const reason = await sourceOriginalReason(destination.agentId, organizationId, paths);
+			if (reason) throw new BadRequestError(reason);
+			restoreExecutionOptions.include = paths;
+		}
 	}
 
 	if (findActiveRestoreTask(organizationId, repository.shortId, snapshot.short_id)) {

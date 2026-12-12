@@ -1,6 +1,6 @@
 import type { Repository } from "~/server/db/schema";
 import {
-	assertSourceRestoreDestination,
+	assertSourceRestoreAccess,
 	getRestoreBrowsePath,
 	type RestoreDestination,
 	type RestoreSnapshot,
@@ -33,12 +33,10 @@ const runRestoreTask = async (
 	try {
 		// The source or its permissions can change while the task waits for the lock.
 		if (destination.kind !== "server") {
-			await assertSourceRestoreDestination(repository, snapshot, destination);
+			await assertSourceRestoreAccess(repository, snapshot, destination);
 		}
 
 		const { organizationId } = repository;
-		const include =
-			destination.kind === "source-original" && !options.include?.length ? snapshot.paths : options.include;
 		const started = await agentManager.startRestore(destination.agentId, {
 			payload: {
 				restoreId,
@@ -48,7 +46,7 @@ const runRestoreTask = async (
 				target: destination.target,
 				targetRootId: destination.targetRootId,
 				...(await prepareRepositoryExecution(repository)),
-				options: { ...options, organizationId, basePath: getRestoreBrowsePath(snapshot.paths), include },
+				options: { ...options, organizationId, basePath: getRestoreBrowsePath(snapshot.paths) },
 			},
 			signal,
 			onProgress: (progress) => taskStore.updateProgress(restoreId, { kind: "restore", progress }),

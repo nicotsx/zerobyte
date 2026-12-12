@@ -801,6 +801,50 @@ describe("Dispatch", () => {
 		}
 	});
 
+	test.each([true, undefined] as const)(
+		"checks original paths only with a compatible agent (checkRestore=%s)",
+		async (checkRestore) => {
+			mockServe();
+			const { controller } = await startController();
+			const socket = createSocket(remoteData.id, remoteData.agentId);
+			const command = { name: "filesystem.checkRestore", paths: ["/photos"] } satisfies FilesystemCommand;
+			try {
+				await connect(controller, socket, remoteData);
+				await markReady(controller, socket, {
+					...readyPayload,
+					capabilities: {
+						restore: true,
+						restoreSandbox: "container",
+						checkRestore,
+						trustedRoots: [{ id: "restore", label: "Recovery", canBackup: false, canRestore: true }],
+					},
+				});
+				await expect(
+					run(controller.runFilesystemCommand(remoteData.agentId, "other-org", command)),
+				).resolves.toBeNull();
+				const pending = run(controller.runFilesystemCommand(remoteData.agentId, "org-1", command));
+				if (!checkRestore) {
+					await expect(pending).resolves.toBeNull();
+					expect(sentFilesystemCommands(socket)).toEqual([]);
+					return;
+				}
+
+				await vi.waitFor(() => expect(sentFilesystemCommands(socket)).toHaveLength(1));
+				const request = sentFilesystemCommands(socket)[0]!;
+				expect(request.command).toEqual(command);
+				const response = {
+					commandId: request.commandId,
+					status: "success",
+					command: { name: command.name, result: false },
+				} satisfies FilesystemCommandResponsePayload;
+				await deliver(controller, socket, createAgentMessage("filesystem.commandResult", response));
+				await expect(pending).resolves.toEqual(response);
+			} finally {
+				await run(controller.stop);
+			}
+		},
+	);
+
 	test("dispatches filesystem commands for advertised remote roots", async () => {
 		mockServe();
 

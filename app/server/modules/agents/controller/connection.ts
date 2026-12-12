@@ -381,6 +381,16 @@ export const createAgentConnection = (
 		data.agentKind === "local" ||
 		(serverHasRuntimeFeature("remoteAgents") && data.organizationId === organizationId);
 
+	const canRestore = (organizationId: string, rootId?: string) =>
+		isReady() &&
+		ownedBy(organizationId) &&
+		capabilities?.restore === true &&
+		(data.agentKind === "local" ||
+			(capabilities.restoreSandbox !== undefined &&
+				capabilities.trustedRoots?.some(
+					(root) => root.canRestore && (rootId === undefined || root.id === rootId),
+				) === true));
+
 	return {
 		data,
 
@@ -416,20 +426,18 @@ export const createAgentConnection = (
 		canBackup: (organizationId: string) =>
 			isReady() && ownedBy(organizationId) && capabilities?.trustedRoots?.some((root) => root.canBackup) === true,
 
-		canRestore: (organizationId: string, rootId?: string) =>
-			isReady() &&
-			ownedBy(organizationId) &&
-			capabilities?.restore === true &&
-			(data.agentKind === "local" ||
-				(capabilities.restoreSandbox !== undefined &&
-					capabilities.trustedRoots?.some(
-						(root) => root.canRestore && (rootId === undefined || root.id === rootId),
-					) === true)),
+		canRestore,
 
-		canAccessRoot: (rootId: string, organizationId: string) =>
-			isReady() &&
-			ownedBy(organizationId) &&
-			capabilities?.trustedRoots?.some((root) => root.id === rootId && root.canBackup) === true,
+		canRunFilesystemCommand: (command: FilesystemCommand, organizationId: string) => {
+			if (command.name === "filesystem.checkRestore") {
+				return capabilities?.checkRestore === true && canRestore(organizationId);
+			}
+			return (
+				isReady() &&
+				ownedBy(organizationId) &&
+				capabilities?.trustedRoots?.some((root) => root.id === command.source.rootId && root.canBackup) === true
+			);
+		},
 
 		send,
 

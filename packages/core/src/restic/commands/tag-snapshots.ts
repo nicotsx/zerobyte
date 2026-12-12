@@ -7,7 +7,15 @@ import { buildRepoUrl } from "../helpers/build-repo-url";
 import { cleanupTemporaryKeys } from "../helpers/cleanup-temporary-keys";
 import type { RepositoryConfig } from "../schemas";
 import type { ResticDeps } from "../types";
-import { toMessage } from "../../utils";
+import { safeJsonParse, toMessage } from "../../utils";
+import { z } from "zod";
+
+const snapshotId = z.string().regex(/^[a-f0-9]{64}$/);
+const changedSnapshot = z.object({
+	message_type: z.literal("changed"),
+	old_snapshot_id: snapshotId,
+	new_snapshot_id: snapshotId,
+});
 
 class ResticTagSnapshotsCommandError extends Data.TaggedError("ResticTagSnapshotsCommandError")<{
 	cause: unknown;
@@ -61,7 +69,12 @@ export const tagSnapshots = (
 				throw createResticError(res.exitCode, res.stderr);
 			}
 
-			return { success: true };
+			const changes: Record<string, string> = {};
+			for (const line of res.stdout.split("\n")) {
+				const entry = changedSnapshot.safeParse(safeJsonParse<unknown>(line));
+				if (entry.success) changes[entry.data.old_snapshot_id] = entry.data.new_snapshot_id;
+			}
+			return { success: true, changes };
 		},
 
 		catch: (error) => {

@@ -239,7 +239,7 @@ export const createAgentController = (onEvent: (event: AgentManagerEvent) => voi
 			Effect.suspend(() => {
 				const connection = connections.get(agentId);
 
-				if (!connection?.canAccessRoot(command.source.rootId, organizationId)) return Effect.succeed(null);
+				if (!connection?.canRunFilesystemCommand(command, organizationId)) return Effect.succeed(null);
 
 				return connection.runFilesystemCommand(command);
 			}),

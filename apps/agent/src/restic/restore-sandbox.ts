@@ -1,9 +1,11 @@
 import { spawnSync } from "node:child_process";
 import { closeSync, constants, existsSync, openSync } from "node:fs";
 import { mkdir, mkdtemp, open, readlink, type FileHandle } from "node:fs/promises";
+import { userInfo } from "node:os";
 import { join } from "node:path";
 import { safeSpawn } from "@zerobyte/core/node";
 import type { ResticDeps } from "@zerobyte/core/restic";
+import type { RestoreGrant } from "../trusted-roots";
 
 // O_PATH is not exposed by node:fs on Linux x64 or arm64.
 const O_PATH = 0x200000;
@@ -11,7 +13,26 @@ export type RestoreSandbox = { kind: "container" } | { kind: "bubblewrap"; comma
 
 const readOnly = (path: string) => ["--ro-bind-try", path, path];
 
+const proxyKeys = ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"];
+
+export type SftpOptions = { knownHosts?: string; skipHostKeyCheck: boolean };
+
+const sshMounts = (sftp?: SftpOptions) => {
+	if (!sftp) return [];
+	const mounts = ["--ro-bind", "/usr/bin/ssh", "/usr/bin/ssh"];
+	if (sftp.knownHosts || sftp.skipHostKeyCheck) return mounts;
+
+	// OpenSSH looks up the account home via passwd, independently of the private HOME.
+	const userHosts = join(userInfo().homedir, ".ssh", "known_hosts");
+	for (const file of [userHosts, "/etc/ssh/ssh_known_hosts"]) {
+		mounts.push(...readOnly(file), ...readOnly(file + "2"));
+	}
+	return mounts;
+};
+
 const baseArgs = [
+	"--cap-drop",
+	"ALL",
 	"--die-with-parent",
 	"--new-session",
 	"--unshare-pid",
@@ -47,15 +68,13 @@ export const getRestoreSandbox = (command: string | undefined): RestoreSandbox |
 	}
 };
 
-export type RestoreGrant = { existing: string; subfolders: string[] };
-
 // Pass the verified inode to Bubblewrap, so it does not have to resolve the path again.
 const pin = async (path: string, handles: FileHandle[]) => {
 	const file = await open(path, O_PATH | constants.O_NOFOLLOW);
 	handles.push(file);
 	const fd = `/proc/self/fd/${file.fd}`;
 	const stat = await file.stat();
-	if ((!stat.isDirectory() && !stat.isFile()) || (await readlink(fd)) !== path) {
+	if (!stat.isDirectory() || (await readlink(fd)) !== path) {
 		throw new Error("Restore destination changed while preparing the sandbox");
 	}
 	return file;
@@ -78,7 +97,7 @@ const pinDestination = async ({ existing, subfolders }: RestoreGrant, handles: F
 };
 
 export const sandboxedRestore =
-	(sandbox: RestoreSandbox, grants: RestoreGrant[]): NonNullable<ResticDeps["spawnRestore"]> =>
+	(sandbox: RestoreSandbox, grants: RestoreGrant[], sftp?: SftpOptions): NonNullable<ResticDeps["spawnRestore"]> =>
 	async (operation, { command, args, env, ...options }) => {
 		const secrets = env?._RUNTIME_SECRETS_DIR;
 		if (!secrets || !grants.length) throw new Error("Missing restore sandbox workspace or destination");
@@ -87,10 +106,13 @@ export const sandboxedRestore =
 
 		// Both deployments use the per-command secrets scope for cleanup.
 		const work = await mkdtemp(join(secrets, "work-"));
+		const proxy = Object.fromEntries(
+			proxyKeys.filter((key) => process.env[key]).map((key) => [key, process.env[key]]),
+		);
 		const spawnOptions = {
 			...options,
 			inheritEnv: false,
-			env: { ...env, HOME: work, TMPDIR: work, RESTIC_CACHE_DIR: join(work, "cache") },
+			env: { ...proxy, ...env, HOME: work, TMPDIR: work, RESTIC_CACHE_DIR: join(work, "cache") },
 		};
 		if (sandbox.kind === "container") {
 			return safeSpawn({ ...spawnOptions, command: executable, args });
@@ -107,11 +129,23 @@ export const sandboxedRestore =
 			"--bind",
 			work,
 			work,
-			...["/etc/hosts", "/etc/resolv.conf", "/etc/nsswitch.conf", "/etc/passwd", "/etc/ssl/certs"].flatMap(
-				readOnly,
-			),
+			...[
+				"/etc/hosts",
+				"/etc/resolv.conf",
+				"/etc/nsswitch.conf",
+				"/etc/passwd",
+				"/etc/ssl/certs",
+				"/etc/pki/tls/certs",
+				"/etc/pki/ca-trust",
+			].flatMap(readOnly),
+			...sshMounts(sftp),
 		];
-		if (env._SFTP_SSH_ARGS) mounts.push("--ro-bind", "/usr/bin/ssh", "/usr/bin/ssh");
+		// Only a privileged restore needs to write files owned by other users and restore their metadata.
+		if (operation === "restore" && process.getuid?.() === 0) {
+			for (const capability of ["CAP_CHOWN", "CAP_DAC_OVERRIDE", "CAP_FOWNER", "CAP_FSETID"]) {
+				mounts.push("--cap-add", capability);
+			}
+		}
 
 		const handles: FileHandle[] = [];
 		const extraFds: number[] = [];

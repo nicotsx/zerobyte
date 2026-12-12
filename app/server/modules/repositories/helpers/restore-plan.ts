@@ -12,7 +12,7 @@ import { agentManager } from "../../agents/agents-manager";
 import { LOCAL_AGENT_ID } from "../../agents/constants";
 import { getVolumePath } from "../../volumes/helpers";
 import { taskStore } from "../../tasks/tasks.store";
-import { toMessage } from "~/server/utils/errors";
+import { runEffectPromise, toMessage } from "~/server/utils/errors";
 import type { Snapshot } from "@zerobyte/core/restic";
 import type { GetSnapshotDetailsDto, RestoreSnapshotBody } from "../repositories.dto";
 
@@ -124,8 +124,19 @@ const resolveSource = async (repository: RestoreRepository, snapshot: RestoreSna
 	return { status: "available" as const, id: agent.id, name: agent.name, roots };
 };
 
-const sourceOriginalReason = (paths: string[]) =>
-	paths.length && paths.every((path) => path.startsWith("/")) ? null : nonPosixRestoreReason;
+export const sourceOriginalReason = async (agentId: string, organizationId: string, paths: string[]) => {
+	if (!paths.length || paths.some((path) => !path.startsWith("/"))) return nonPosixRestoreReason;
+	try {
+		const check = await runEffectPromise(
+			agentManager.runFilesystemCommand(agentId, organizationId, { name: "filesystem.checkRestore", paths }),
+		);
+		return check.result
+			? null
+			: "The source machine does not allow restoring to these paths. Choose another folder.";
+	} catch {
+		return "Could not verify the original paths. Check that the agent is up to date or choose another folder.";
+	}
+};
 
 const serverLocations = (schedules: LinkedSchedules, paths: string[]) => {
 	const volumes = schedules.map((schedule) => schedule.volume);
@@ -148,10 +159,11 @@ const serverLocations = (schedules: LinkedSchedules, paths: string[]) => {
 	};
 };
 
-const presentSource = (
+const presentSource = async (
 	source: Awaited<ReturnType<typeof resolveSource>>,
+	organizationId: string,
 	paths: string[],
-): GetSnapshotDetailsDto["restore"]["sourceMachine"] => {
+): Promise<GetSnapshotDetailsDto["restore"]["sourceMachine"]> => {
 	if (source.status === "unavailable") return { ...source, name: null, needsSetup: false };
 	const name = getSafeMachinePresentationLabel(source.name);
 	if (source.status === "setup") {
@@ -175,7 +187,7 @@ const presentSource = (
 		id: source.id,
 		name,
 		roots: source.roots.map(({ id, label }) => ({ id, label: getSafeAllowedLocationLabel(label) })),
-		originalLocationUnavailableReason: sourceOriginalReason(paths),
+		originalLocationUnavailableReason: await sourceOriginalReason(source.id, organizationId, paths),
 	};
 };
 
@@ -185,7 +197,7 @@ export const getSnapshotRestorePlan = async (repository: RestoreRepository, snap
 	return {
 		queryBasePath: getRestoreBrowsePath(snapshot.paths),
 		...serverLocations(schedules, snapshot.paths),
-		sourceMachine: presentSource(source, snapshot.paths),
+		sourceMachine: await presentSource(source, repository.organizationId, snapshot.paths),
 	};
 };
 
@@ -195,7 +207,7 @@ export const assertServerOriginalRestoreAllowed = async (repository: RestoreRepo
 	if (serverOriginalLocationUnavailableReason) throw new BadRequestError(serverOriginalLocationUnavailableReason);
 };
 
-export const assertSourceRestoreDestination = async (
+export const assertSourceRestoreAccess = async (
 	repository: RestoreRepository,
 	snapshot: RestoreSnapshot,
 	destination: Exclude<RestoreDestination, { kind: "server" }>,
@@ -208,12 +220,7 @@ export const assertSourceRestoreDestination = async (
 	if (source.status === "offline") {
 		throw new ServiceUnavailableError("The source machine is offline. Reconnect it before restoring.");
 	}
-	if (destination.kind === "source-original") {
-		const reason = sourceOriginalReason(snapshot.paths);
-		if (reason) throw new BadRequestError(reason);
-		return;
-	}
-	if (!source.roots.some((root) => root.id === destination.targetRootId)) {
+	if (destination.kind === "source-folder" && !source.roots.some((root) => root.id === destination.targetRootId)) {
 		throw new BadRequestError("The selected location does not allow restores");
 	}
 };

@@ -1,3 +1,5 @@
+import { tmpdir } from "node:os";
+import { dirname } from "node:path";
 import { Deferred, Effect, Exit, Queue, Scope } from "effect";
 import {
 	AGENT_PROTOCOL_VERSION,
@@ -18,7 +20,7 @@ import { handleControllerCommand } from "./commands";
 import type { ControllerCommandContext, RunningJob } from "./context";
 import { getTrustedRootDescriptors, type TrustedRootRegistry } from "./trusted-roots";
 import { getRestoreSandbox } from "./restic/restore-sandbox";
-import { resticDeps } from "./restic/deps";
+import { getResticPaths, resticDeps } from "./restic/deps";
 import { JobAlreadyRunning, UpdateCommitting, type UpdateJobs } from "./update-jobs";
 
 export const CONTROLLER_SILENCE_TIMEOUT_MS = 90_000;
@@ -68,6 +70,7 @@ export const createControllerSession = (
 		resticVersion: options.resticVersion,
 		restore: builtinLocal || restoreSandbox !== undefined,
 		restoreSandbox: restoreSandbox?.kind,
+		checkRestore: restoreSandbox ? true : undefined,
 		trustedRoots: trustedRootDescriptors,
 		updateTrial: options.updateTrial,
 		selfUpdate: options.updateJobs && !builtinLocal ? "systemd" : undefined,
@@ -162,18 +165,16 @@ export const createControllerSession = (
 		return Queue.offer(inboundQueue, message);
 	};
 
-	const sessionResticDeps = (password: string) => {
-		const deps = resticDeps(password, options.resticCommand);
-
-		return { ...deps, defaultExcludes: [...deps.defaultExcludes, ...excludedPaths] };
-	};
-
+	const paths = getResticPaths(excludedPaths);
 	const commandContext: ControllerCommandContext = {
 		builtinLocal,
-		restoreSandbox,
+		restore: restoreSandbox && {
+			sandbox: restoreSandbox,
+			protectedPaths: [tmpdir(), dirname(paths.resticPassFile), ...paths.defaultExcludes],
+		},
 		startJob,
 		trustedRoots,
-		resticDeps: sessionResticDeps,
+		resticDeps: (password) => resticDeps(password, options.resticCommand, paths),
 		getRunningJob: (jobId) => Effect.sync(() => runningJobs.get(jobId)),
 		offerOutbound,
 	};

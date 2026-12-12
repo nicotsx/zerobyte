@@ -1,6 +1,6 @@
 import { and, desc, eq, inArray, lt, ne, sql, type SQL } from "drizzle-orm";
 import { db } from "~/server/db/db";
-import { tasksTable } from "~/server/db/schema";
+import { backupSchedulesTable, tasksTable, type Repository } from "~/server/db/schema";
 import type { TaskHistoryOutcome } from "~/schemas/task-history";
 import {
 	activeTaskStatuses,
@@ -211,6 +211,18 @@ const listActiveTasks = (params: ListActiveTasksParams = {}): ParsedTask[] => {
 
 	return rows.map(parseTask);
 };
+
+const completedBackup = (organizationId: string) =>
+	and(
+		eq(tasksTable.organizationId, organizationId),
+		eq(tasksTable.kind, "backup"),
+		eq(tasksTable.resourceType, "backup_schedule"),
+		eq(tasksTable.status, "succeeded"),
+	);
+
+// Restic also sets "original" on content rewrites. Only follow ID changes reported by
+// our tag command, keeping the original backup summary intact.
+const currentSnapshotId = sql`coalesce(json_extract(${tasksTable.result}, '$.currentSnapshotId'), json_extract(${tasksTable.result}, '$.result.snapshot_id'))`;
 
 export const taskStore = {
 	deleteFinishedBefore: (params: { kind: TaskKind; finishedBefore: number }) => {
@@ -472,6 +484,33 @@ export const taskStore = {
 		});
 	},
 
+	recordSnapshotTagChanges: (
+		repository: Pick<Repository, "id" | "organizationId">,
+		changes: Record<string, string>,
+	) => {
+		if (!Object.keys(changes).length) return;
+		const schedules = db
+			.select({ shortId: backupSchedulesTable.shortId })
+			.from(backupSchedulesTable)
+			.where(
+				and(
+					eq(backupSchedulesTable.organizationId, repository.organizationId),
+					eq(backupSchedulesTable.repositoryId, repository.id),
+				),
+			);
+		db.update(tasksTable)
+			.set({ result: sql`json_set(${tasksTable.result}, '$.currentSnapshotId', changes.value)` })
+			.from(sql`json_each(${JSON.stringify(changes)}) AS changes`)
+			.where(
+				and(
+					completedBackup(repository.organizationId),
+					inArray(tasksTable.resourceId, schedules),
+					sql`${currentSnapshotId} = changes.key`,
+				),
+			)
+			.run();
+	},
+
 	hasCompletedBackupSnapshot: (params: {
 		organizationId: string;
 		scheduleShortIds: string[];
@@ -485,13 +524,10 @@ export const taskStore = {
 				.from(tasksTable)
 				.where(
 					and(
-						eq(tasksTable.organizationId, organizationId),
-						eq(tasksTable.kind, "backup"),
-						eq(tasksTable.resourceType, "backup_schedule"),
+						completedBackup(organizationId),
 						inArray(tasksTable.resourceId, scheduleShortIds),
-						eq(tasksTable.status, "succeeded"),
 						eq(tasksTable.targetAgentId, agentId),
-						sql`json_extract(${tasksTable.result}, '$.result.snapshot_id') = ${snapshotId}`,
+						sql`${currentSnapshotId} = ${snapshotId}`,
 					),
 				)
 				.limit(1)

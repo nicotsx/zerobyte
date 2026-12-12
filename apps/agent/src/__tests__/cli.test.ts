@@ -174,7 +174,9 @@ test.skipIf(!binary || !process.env.AGENT_BUNDLED_BWRAP)(
 		expect(result.status, result.stderr).toBe(0);
 		expect(result.stdout).toMatch(/^Bubblewrap \d+\.\d+\.\d+: bundled/m);
 		// CI runners may restrict namespace creation even when the helper is executable.
-		expect(result.stdout).toMatch(/^Remote restore (isolation: bubblewrap|unavailable\.)/m);
+		expect(result.stdout).toMatch(
+			/^(Remote restore isolation: bubblewrap|The temporary Bubblewrap probe failed\.)/m,
+		);
 		expect(await readdir(directory)).toEqual([]);
 	},
 );

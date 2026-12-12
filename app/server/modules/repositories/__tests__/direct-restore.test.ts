@@ -18,7 +18,13 @@ import { repositoriesService } from "../repositories.service";
 
 afterEach(() => vi.restoreAllMocks());
 
-const setup = async ({ linked = true, useLocalRepository = false, recordBackup = true, allowRestore = true } = {}) => {
+const setup = async ({
+	linked = true,
+	useLocalRepository = false,
+	recordBackup = true,
+	allowRestore = true,
+	rewritten = false,
+} = {}) => {
 	const { organizationId, user } = await createTestSession();
 	vi.spyOn(config, "flags", "get").mockReturnValue({ ...config.flags, enableRemoteAgents: true });
 
@@ -100,7 +106,8 @@ const setup = async ({ linked = true, useLocalRepository = false, recordBackup =
 	vi.spyOn(restic, "snapshots").mockReturnValue(
 		Effect.succeed([
 			{
-				id: fullSnapshotId,
+				id: rewritten ? snapshotId.padEnd(64, "b") : fullSnapshotId,
+				...(rewritten && { original: fullSnapshotId }),
 				short_id: snapshotId,
 				hostname: "nas",
 				time: new Date().toISOString(),
@@ -110,6 +117,9 @@ const setup = async ({ linked = true, useLocalRepository = false, recordBackup =
 		]),
 	);
 	vi.spyOn(agentManager, "isAgentReady").mockReturnValue(true);
+	const checkRestore = vi
+		.spyOn(agentManager, "runFilesystemCommand")
+		.mockReturnValue(Effect.succeed({ name: "filesystem.checkRestore", result: true }));
 	const startRestore = vi.spyOn(agentManager, "startRestore").mockResolvedValue({
 		status: "started",
 		result: Promise.resolve({
@@ -124,8 +134,49 @@ const setup = async ({ linked = true, useLocalRepository = false, recordBackup =
 	const restore = (options?: Parameters<typeof repositoriesService.restoreSnapshot>[2]) =>
 		inOrganization(() => repositoriesService.restoreSnapshot(repository.shortId, snapshotId, options));
 
-	return { agentId, organizationId, repository, volume, details, restore, paths, startRestore, fullSnapshotId };
+	return {
+		agentId,
+		organizationId,
+		repository,
+		volume,
+		details,
+		restore,
+		paths,
+		startRestore,
+		fullSnapshotId,
+		checkRestore,
+		inOrganization,
+	};
 };
+
+test("follows repeated Restic tag changes only in the repository that recorded the backup", async () => {
+	const { repository, organizationId, fullSnapshotId, details, inOrganization, agentId } = await setup();
+	const { snapshot } = await details();
+	const other = await createTestRepository({ organizationId });
+	const secondId = "b".repeat(64);
+	const thirdId = "c".repeat(64);
+	taskStore.recordSnapshotTagChanges(other, { [fullSnapshotId]: secondId });
+	expect((await details()).restore.sourceMachine.status).toBe("available");
+
+	const tag = vi.spyOn(restic, "tagSnapshots");
+	for (const [oldId, newId] of [
+		[fullSnapshotId, secondId],
+		[secondId, thirdId],
+	] as const) {
+		tag.mockReturnValue(Effect.succeed({ success: true, changes: { [oldId]: newId } }));
+		const { taskId } = await inOrganization(() =>
+			repositoriesService.tagSnapshots(repository.shortId, [oldId], { add: ["keep"] }),
+		);
+		await vi.waitFor(() => expect(taskStore.findById({ organizationId, taskId })?.status).toBe("succeeded"));
+		vi.mocked(restic.snapshots).mockReturnValue(
+			Effect.succeed([{ ...snapshot, id: newId, short_id: newId.slice(0, 8) }]),
+		);
+		const plan = await inOrganization(() =>
+			repositoriesService.getSnapshotDetailsWithRestorePlan(repository.shortId, newId),
+		);
+		expect(plan.restore.sourceMachine).toMatchObject({ status: "available", id: agentId });
+	}
+});
 
 test("offers only the snapshot source and passes each original path to the agent", async () => {
 	const { agentId, details, restore, paths, startRestore, fullSnapshotId } = await setup();
@@ -157,6 +208,21 @@ test("offers only the snapshot source and passes each original path to the agent
 		),
 	);
 	expect(organizationPassword).not.toHaveBeenCalled();
+});
+
+test("a rejected original location still allows restores to an approved recovery folder", async () => {
+	const { agentId, organizationId, paths, details, restore, checkRestore, startRestore } = await setup();
+	checkRestore.mockReturnValue(Effect.succeed({ name: "filesystem.checkRestore", result: false }));
+	expect((await details()).restore.sourceMachine).toMatchObject({
+		status: "available",
+		originalLocationUnavailableReason: expect.stringContaining("another folder"),
+	});
+	expect(checkRestore).toHaveBeenCalledWith(agentId, organizationId, { name: "filesystem.checkRestore", paths });
+	await expect(restore({ targetAgentId: agentId })).rejects.toThrow("another folder");
+	expect(startRestore).not.toHaveBeenCalled();
+	await restore({ targetAgentId: agentId, targetFolder: { rootId: "recovery", relativePath: "" } });
+	await vi.waitFor(() => expect(startRestore).toHaveBeenCalledTimes(1));
+	expect(checkRestore).toHaveBeenCalledTimes(2);
 });
 
 test("dispatches a custom restore as a root and relative path", async () => {
@@ -195,7 +261,7 @@ test("rejects a different agent, a backup-only root, and an offline source", asy
 	expect(startRestore).not.toHaveBeenCalled();
 });
 
-test.each([{ linked: false }, { useLocalRepository: true }, { recordBackup: false }])(
+test.each([{ linked: false }, { useLocalRepository: true }, { recordBackup: false }, { rewritten: true }])(
 	"omits remote restore when the repository or snapshot provenance is ineligible (%j)",
 	async (options) => {
 		const { agentId, details, restore, startRestore } = await setup(options);
@@ -284,11 +350,16 @@ test("rechecks source permissions after waiting for the repository lock", async 
 	expect(startRestore).not.toHaveBeenCalled();
 });
 
-test("preserves selected paths for an original source restore", async () => {
-	const { agentId, restore, startRestore } = await setup();
+test("checks the selected paths once before dispatching an original source restore", async () => {
+	const { agentId, restore, startRestore, checkRestore, organizationId } = await setup();
 	const include = ["/data/photos/album"];
 	await restore({ targetAgentId: agentId, include });
+	expect(checkRestore).toHaveBeenCalledWith(agentId, organizationId, {
+		name: "filesystem.checkRestore",
+		paths: include,
+	});
 	await vi.waitFor(() => expect(startRestore.mock.calls[0]?.[1].payload.options.include).toEqual(include));
+	expect(checkRestore).toHaveBeenCalledTimes(1);
 });
 
 test("older agents with writable folders still need sandbox support for direct restore", async () => {

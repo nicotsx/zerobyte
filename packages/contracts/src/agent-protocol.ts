@@ -78,6 +78,7 @@ const backupCancelSchema = z.object({
 });
 
 const filesystemCommandSchema = z.discriminatedUnion("name", [
+	z.object({ name: z.literal("filesystem.checkRestore"), paths: z.array(z.string()).min(1) }),
 	z.object({ name: z.literal("filesystem.statfs"), source: filesystemSourceSchema }),
 	z.object({
 		name: z.literal("filesystem.listFiles"),
@@ -95,6 +96,7 @@ const filesystemCommandRequestSchema = z.object({
 });
 
 const filesystemCommandResultSchema = z.discriminatedUnion("name", [
+	z.object({ name: z.literal("filesystem.checkRestore"), result: z.boolean() }),
 	z.object({ name: z.literal("filesystem.statfs"), result: statfsSchema }),
 	z.object({ name: z.literal("filesystem.listFiles"), result: listVolumeFilesResponseSchema }),
 	z.object({ name: z.literal("filesystem.browse"), result: browseFilesystemResponseSchema }),
@@ -189,6 +191,7 @@ export const agentCapabilitiesSchema = z
 		agentVersion: z.string().optional(),
 		resticVersion: z.string().optional(),
 		restore: z.boolean().optional(),
+		checkRestore: z.literal(true).optional().catch(undefined),
 		restoreSandbox: z.enum(["bubblewrap", "container"]).optional().catch(undefined),
 		selfUpdate: agentSelfUpdateSchema.optional().catch(undefined),
 		updateTrial: z

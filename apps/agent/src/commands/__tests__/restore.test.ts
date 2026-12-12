@@ -10,8 +10,9 @@ import { handleRestoreCancelCommand } from "../restore-cancel";
 import { handleControllerCommand } from "../index";
 import { handleRestoreRunCommand } from "../restore";
 import type { ControllerCommandContext, RunningJob } from "../../context";
+import type { RestoreSandbox } from "../../restic/restore-sandbox";
 import { resticDeps } from "../../restic/deps";
-import { createTrustedRootRegistry, type TrustedRootRegistry } from "../../trusted-roots";
+import { createTrustedRootRegistry, resolveRestoreDestination, type TrustedRootRegistry } from "../../trusted-roots";
 
 afterEach(() => {
 	vi.restoreAllMocks();
@@ -33,14 +34,15 @@ const createRunPayload = (overrides: Partial<RestoreRunPayload> = {}) =>
 const createContext = (
 	builtinLocal = true,
 	trustedRoots: TrustedRootRegistry = new Map(),
-	restoreSandbox?: ControllerCommandContext["restoreSandbox"],
+	restoreSandbox?: RestoreSandbox,
+	protectedPaths: string[] = [],
 ) => {
 	const outboundMessages: string[] = [];
 	const runningJobs = new Map<string, RunningJob>();
 
 	const context: ControllerCommandContext = {
 		builtinLocal,
-		restoreSandbox,
+		restore: restoreSandbox && { sandbox: restoreSandbox, protectedPaths },
 		startJob: (jobId, job, run) =>
 			Effect.gen(function* () {
 				runningJobs.set(jobId, job);
@@ -173,6 +175,57 @@ test("refuses restore without isolation even with a writable root", async () => 
 	]);
 });
 
+test("checks original paths without creating them and grants the parent of a replaceable file", async () => {
+	const dir = await realpath(await mkdtemp(path.join(process.cwd(), "restore-check-")));
+	try {
+		const root = path.join(dir, "root");
+		const file = path.join(root, "photos", "file");
+		const missing = path.join(root, "missing", "child");
+		const alias = path.join(root, "alias");
+		await mkdir(root);
+		await mkdir(path.dirname(file));
+		await writeFile(file, "existing");
+		await symlink(path.dirname(file), alias);
+		const roots = createTrustedRootRegistry({
+			roots: [{ id: "root", label: "Root", path: root, allowBackup: false, allowRestore: true }],
+		});
+		const protectedPaths = [path.join(root, "agent", "config")];
+		const { context, messages } = createContext(
+			false,
+			roots,
+			{ kind: "bubblewrap", command: "/fixture/bwrap" },
+			protectedPaths,
+		);
+		const buildDeps = vi.spyOn(context, "resticDeps");
+		const check = async (paths: string[]) => {
+			await Effect.runPromise(
+				handleControllerCommand(context, {
+					type: "filesystem.command",
+					payload: { commandId: "check", command: { name: "filesystem.checkRestore", paths } },
+				}),
+			);
+			return messages().at(-1)?.data?.payload;
+		};
+		expect(await check([file, missing])).toMatchObject({ status: "success", command: { result: true } });
+		await expect(realpath(path.dirname(missing))).rejects.toMatchObject({ code: "ENOENT" });
+		const parent = path.dirname(file);
+		expect(await resolveRestoreDestination(roots, protectedPaths, [file, parent])).toEqual({
+			target: "/",
+			grants: [{ existing: parent, subfolders: [] }],
+		});
+		expect(await check([root])).toMatchObject({ status: "success", command: { result: false } });
+		expect(await check([file, dir])).toMatchObject({ status: "success", command: { result: false } });
+		expect(await check([path.join(alias, "file")])).toMatchObject({
+			status: "success",
+			command: { result: false },
+		});
+		expect(JSON.stringify(messages())).not.toContain(root);
+		expect(buildDeps).not.toHaveBeenCalled();
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
 test.each(["container", "bubblewrap"] as const)(
 	"validates original paths and resolves a new restore folder with %s isolation",
 	async (sandbox) => {
@@ -241,6 +294,17 @@ test.each(["container", "bubblewrap"] as const)(
 			).toMatchObject({
 				type: "restore.failed",
 				payload: { error: "Restore path is outside the locations that allow restores on this machine" },
+			});
+
+			await symlink(documents, path.join(photos, "alias"));
+			expect(
+				await send({
+					target: "/",
+					options: { organizationId: "org-1", include: [path.join(photos, "alias", "child")] },
+				}),
+			).toMatchObject({
+				type: "restore.failed",
+				payload: { error: expect.stringContaining("symlink") },
 			});
 
 			await writeFile(path.join(photos, "existing-file"), "fixture");

@@ -1,8 +1,8 @@
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
-import { expect, test } from "vitest";
-import { sandboxedRestore, getRestoreSandbox } from "./restore-sandbox";
+import { expect, test, vi } from "vitest";
+import { sandboxedRestore, getRestoreSandbox, type SftpOptions } from "./restore-sandbox";
 
 const bubblewrap = { kind: "bubblewrap", command: process.env.AGENT_BUNDLED_BWRAP ?? "/usr/bin/bwrap" } as const;
 
@@ -19,6 +19,8 @@ test("container restores and unlocks use private workspaces without the agent en
 	const secrets = await mkdtemp(join(tmpdir(), "zerobyte-container-"));
 	try {
 		process.env.ZEROBYTE_TEST_AGENT_ONLY = "private";
+		vi.stubEnv("HTTPS_PROXY", "http://proxy.test");
+		vi.stubEnv("no_proxy", "local.test");
 		const run = sandboxedRestore({ kind: "container" }, [{ existing: secrets, subfolders: [] }]);
 		const workspaces = new Set<string>();
 		for (const operation of ["restore", "unlock"] as const) {
@@ -26,7 +28,7 @@ test("container restores and unlocks use private workspaces without the agent en
 				command: "/bin/sh",
 				args: [
 					"-c",
-					'test -z "$ZEROBYTE_TEST_AGENT_ONLY" && test "$HOME" = "$TMPDIR" && test "$RESTIC_CACHE_DIR" = "$TMPDIR/cache" && echo "$TMPDIR"',
+					'test -z "$ZEROBYTE_TEST_AGENT_ONLY" && test "$HTTPS_PROXY" = "http://proxy.test" && test "$no_proxy" = "local.test" && test "$HOME" = "$TMPDIR" && test "$RESTIC_CACHE_DIR" = "$TMPDIR/cache" && echo "$TMPDIR"',
 				],
 				env: { _RUNTIME_SECRETS_DIR: secrets },
 			});
@@ -36,7 +38,45 @@ test("container restores and unlocks use private workspaces without the agent en
 		}
 		expect(workspaces.size).toBe(2);
 	} finally {
+		vi.unstubAllEnvs();
 		delete process.env.ZEROBYTE_TEST_AGENT_ONLY;
+		await rm(secrets, { recursive: true, force: true });
+	}
+});
+
+test("native unlock limits capabilities and exposes only the required trust files", async () => {
+	const secrets = await mkdtemp(join(tmpdir(), "zerobyte-mounts-"));
+	try {
+		// Echo the wrapper arguments without requiring Linux namespaces.
+		const argsFor = async (sftp?: SftpOptions) => {
+			const run = sandboxedRestore(
+				{ kind: "bubblewrap", command: "/bin/echo" },
+				[{ existing: secrets, subfolders: [] }],
+				sftp,
+			);
+			const result = await run("unlock", {
+				command: "/bin/sh",
+				args: [],
+				env: { _RUNTIME_SECRETS_DIR: secrets },
+			});
+			expect(result.exitCode, result.stderr).toBe(0);
+			return result.summary;
+		};
+		expect(await argsFor()).not.toContain("/usr/bin/ssh");
+		const defaults = await argsFor({ skipHostKeyCheck: false });
+		expect(defaults).toContain("--cap-drop ALL");
+		expect(defaults).not.toContain("--cap-add");
+		expect(defaults).toContain("--ro-bind-try /etc/pki/ca-trust /etc/pki/ca-trust");
+		expect(defaults).toContain("--ro-bind-try /etc/ssh/ssh_known_hosts ");
+		const ssh = join(userInfo().homedir, ".ssh");
+		expect(defaults).toContain("--ro-bind-try " + join(ssh, "known_hosts") + " ");
+		expect(defaults).not.toContain("--ro-bind-try " + ssh + " ");
+		for (const options of [{ knownHosts: "configured", skipHostKeyCheck: false }, { skipHostKeyCheck: true }]) {
+			const args = await argsFor(options);
+			expect(args).toContain("/usr/bin/ssh");
+			expect(args).not.toContain("known_hosts");
+		}
+	} finally {
 		await rm(secrets, { recursive: true, force: true });
 	}
 });
@@ -77,6 +117,14 @@ test.skipIf(getRestoreSandbox(bubblewrap.command)?.kind !== "bubblewrap")(
 			expect(scratch.exitCode, scratch.stderr).toBe(0);
 			await expect(readFile(join(output, "file"))).rejects.toMatchObject({ code: "ENOENT" });
 			expect((await runShell('read value < "$1"', config)).exitCode).not.toBe(0);
+			const unlocked = await run("unlock", {
+				command: "/bin/sh",
+				args: ["-c", 'echo unlocked > "$TMPDIR/sentinel" && echo "$TMPDIR/sentinel"'],
+				env,
+			});
+			expect(unlocked.exitCode, unlocked.stderr).toBe(0);
+			expect(unlocked.summary.startsWith(join(secrets, "work-"))).toBe(true);
+			expect(await readFile(unlocked.summary, "utf8")).toBe("unlocked\n");
 			const unlock = await run("unlock", {
 				command: "/bin/sh",
 				args: ["-c", 'echo changed > "$1/file"', "test", folder],

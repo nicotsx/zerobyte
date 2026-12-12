@@ -3,12 +3,11 @@ import path from "node:path";
 import { Effect } from "effect";
 import type { RestoreRunPayload } from "@zerobyte/contracts/agent-protocol";
 import { createRestic } from "@zerobyte/core/restic/server";
-import type { ResticDeps } from "@zerobyte/core/restic";
 import { isPathWithin, toMessage } from "@zerobyte/core/utils";
 import { logger } from "@zerobyte/core/node";
 import type { ControllerCommandContext } from "../context";
-import { sandboxedRestore, type RestoreGrant } from "../restic/restore-sandbox";
-import { isInsideRoot, resolveCanonicalPath, resolveRestorePath } from "../trusted-roots";
+import { sandboxedRestore } from "../restic/restore-sandbox";
+import { resolveRestoreDestination } from "../trusted-roots";
 
 const REPOSITORY_BASE = process.env.ZEROBYTE_REPOSITORIES_DIR || "/var/lib/zerobyte/repositories";
 const RESTIC_PASS_FILE = process.env.RESTIC_PASS_FILE || "/var/lib/zerobyte/data/restic.pass";
@@ -28,66 +27,24 @@ const assertAllowedRestoreTarget = (target: string) => {
 	}
 };
 
-const resolveRestoreTarget = async (
-	context: ControllerCommandContext,
-	payload: RestoreRunPayload,
-	deps: ResticDeps,
-) => {
-	const { target, targetRootId, options } = payload;
+const resolveRestoreTarget = async (context: ControllerCommandContext, payload: RestoreRunPayload) => {
+	const { target, targetRootId, options, repositoryConfig, runtime } = payload;
 	if (context.builtinLocal) {
 		assertAllowedRestoreTarget(target);
-		return { target, deps };
+		return { target, deps: context.resticDeps(runtime.password) };
 	}
 
-	if (!context.restoreSandbox) {
-		throw new Error("Restore is not allowed on this agent");
-	}
+	if (!context.restore) throw new Error("Restore is not allowed on this agent");
+	if (!targetRootId && target !== "/") throw new Error("Choose a restore location on this machine");
 
-	const protectedPaths = [os.tmpdir(), path.dirname(deps.resticPassFile), ...deps.defaultExcludes];
-	const blockedPaths = (
-		await Promise.all(
-			protectedPaths.map(async (entry) => {
-				const blocked = path.resolve(entry);
-				return [blocked, await resolveCanonicalPath(blocked)];
-			}),
-		)
-	).flat();
-	const assertAllowed = (candidate: string, canonical: string) => {
-		const overlaps = blockedPaths.some((blocked) =>
-			[candidate, canonical].some((entry) => isInsideRoot(blocked, entry) || isInsideRoot(entry, blocked)),
-		);
-		if (overlaps) throw new Error("Restore target path overlaps a protected location");
+	const { sandbox, protectedPaths } = context.restore;
+	const destination = targetRootId ? { rootId: targetRootId, relativePath: target } : (options.include ?? []);
+	const remote = await resolveRestoreDestination(context.trustedRoots, protectedPaths, destination);
+	const sftp = repositoryConfig.backend === "sftp" ? repositoryConfig : undefined;
+	return {
+		target: remote.target,
+		deps: { ...context.resticDeps(runtime.password), spawnRestore: sandboxedRestore(sandbox, remote.grants, sftp) },
 	};
-
-	if (targetRootId) {
-		const { canonical, existing, missingSegments } = await resolveRestorePath(
-			context.trustedRoots,
-			target,
-			targetRootId,
-		);
-		assertAllowed(canonical, canonical);
-		return {
-			target: canonical,
-			deps: {
-				...deps,
-				spawnRestore: sandboxedRestore(context.restoreSandbox, [{ existing, subfolders: missingSegments }]),
-			},
-		};
-	}
-
-	if (target !== "/" || !options.include?.length) {
-		throw new Error("Choose a restore location on this machine");
-	}
-
-	// For a missing entry, grant its immediate parent so Restic can create the file or directory.
-	const grants = new Map<string, RestoreGrant>();
-	for (const entry of options.include) {
-		const { canonical, existing, missingSegments } = await resolveRestorePath(context.trustedRoots, entry);
-		const writable = missingSegments.length ? path.dirname(canonical) : canonical;
-		assertAllowed(path.resolve(entry), writable);
-		grants.set(writable, { existing, subfolders: missingSegments.slice(0, -1) });
-	}
-	return { target, deps: { ...deps, spawnRestore: sandboxedRestore(context.restoreSandbox, [...grants.values()]) } };
 };
 
 export const handleRestoreRunCommand = (context: ControllerCommandContext, payload: RestoreRunPayload) => {
@@ -104,7 +61,7 @@ export const handleRestoreRunCommand = (context: ControllerCommandContext, paylo
 			logger.info(`Starting restore ${payload.restoreId} for snapshot ${payload.snapshotId}`);
 
 			const { target, deps } = yield* Effect.tryPromise({
-				try: () => resolveRestoreTarget(context, payload, context.resticDeps(payload.runtime.password)),
+				try: () => resolveRestoreTarget(context, payload),
 				catch: (error) => error,
 			});
 			yield* Effect.try(() => abortController.signal.throwIfAborted());
