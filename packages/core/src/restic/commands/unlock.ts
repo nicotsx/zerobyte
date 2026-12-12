@@ -44,11 +44,12 @@ export const unlock = (
 			}
 
 			if (res.exitCode !== 0) {
-				logger.error(`Restic unlock failed: ${res.stderr}`);
-				throw createResticError(res.exitCode, res.stderr ?? "");
+				const error = createResticError(res.exitCode, deps.spawnRestore ? "" : (res.stderr ?? ""));
+				logger.error(`Restic unlock failed: ${error.summary}`);
+				throw error;
 			}
 
-			logger.info(`Restic unlock succeeded for repository: ${repoUrl}`);
+			logger.info("Restic unlock succeeded.");
 			return { success: true, message: "Repository unlocked successfully" };
 		},
 		catch: (error) => {

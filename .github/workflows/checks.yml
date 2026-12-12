@@ -76,7 +76,18 @@ jobs:
       - name: Install dependencies
         uses: "./.github/actions/install-dependencies"
 
+      - name: Prepare native restore integration test
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y bubblewrap rclone
+          mkdir -p "$RUNNER_TEMP/restore-bin"
+          bash apps/agent/scripts/download-restic.sh x64 "$RUNNER_TEMP/restore-bin/restic"
+          chmod +x "$RUNNER_TEMP/restore-bin/restic"
+          echo "$RUNNER_TEMP/restore-bin" >> "$GITHUB_PATH"
+
       - name: Run server tests
+        env:
+          REQUIRE_NATIVE_RESTORE: "1"
         shell: bash
         run: bun run test:server
 

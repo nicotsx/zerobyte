@@ -102,7 +102,7 @@ export const restore = (
 			const onProgress = options.onProgress;
 			const resticProgressFps = process.env.RESTIC_PROGRESS_FPS ?? "1";
 
-			logger.debug(`Executing: restic ${args.join(" ")}`);
+			if (!deps.spawnRestore) logger.debug(`Executing: restic ${args.join(" ")}`);
 			const spawn = deps.spawnRestore?.bind(null, "restore") ?? safeSpawn;
 			const res = yield* Effect.tryPromise(() =>
 				spawn({
@@ -125,7 +125,7 @@ export const restore = (
 							if (progress.success) {
 								onProgress(progress.data);
 							} else {
-								logger.error(progress.error.message);
+								logger.warn("Invalid Restic restore progress report.");
 							}
 						} catch {
 							// Ignore JSON parse errors for non-JSON lines
@@ -135,8 +135,10 @@ export const restore = (
 			);
 
 			if (res.exitCode !== 0) {
-				logger.error(`Restic restore failed: ${res.error}`);
-				return yield* Effect.fail(createResticError(res.exitCode, res.stderr || res.error));
+				// Remote process output may contain repository credentials. Only report the exit-code summary.
+				const error = createResticError(res.exitCode, deps.spawnRestore ? "" : res.stderr || res.error);
+				logger.error(`Restic restore failed: ${error.summary}`);
+				return yield* Effect.fail(error);
 			}
 
 			const lastLine = res.summary.trim();
@@ -144,15 +146,14 @@ export const restore = (
 			try {
 				summaryLine = JSON.parse(lastLine);
 			} catch {
-				logger.warn("Failed to parse restic restore output JSON summary.", lastLine);
+				logger.warn("Failed to parse restic restore output JSON summary.");
 				summaryLine = {};
 			}
 
-			logger.debug(`Restic restore output last line: ${JSON.stringify(summaryLine)}`);
 			const result = resticRestoreOutputSchema.safeParse(summaryLine);
 
 			if (!result.success) {
-				logger.warn(`Restic restore output validation failed: ${result.error.message}`);
+				logger.warn("Restic restore output validation failed.");
 				logger.info(`Restic restore completed for snapshot ${snapshotId} to target ${target}`);
 				const fallback: ResticRestoreOutputDto = {
 					message_type: "summary" as const,

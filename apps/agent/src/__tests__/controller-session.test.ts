@@ -1,9 +1,9 @@
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Effect } from "effect";
-import { logger } from "@zerobyte/core/node";
+import * as node from "@zerobyte/core/node";
 import waitForExpect from "wait-for-expect";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { createControllerMessage, parseAgentMessage } from "@zerobyte/contracts/agent-protocol";
@@ -313,49 +313,121 @@ test("continues processing inbound messages after a filesystem command fails", a
 	}
 });
 
-test("continues processing after standalone restore policy rejection", async () => {
-	const registry = createTrustedRootRegistry({ builtinLocal: false });
-	const outboundMessages: string[] = [];
-	const session = createControllerSession(
-		fromPartial({
-			send: (message: string) => {
-				outboundMessages.push(message);
-			},
-		}),
-		{ trustedRoots: registry, builtinLocal: false },
-	);
+test.each([true, false])(
+	"handles a legacy protocol 2 restore and the next heartbeat (builtinLocal=%s)",
+	async (builtinLocal) => {
+		const restore = vi.fn(() =>
+			Effect.succeed({ message_type: "summary" as const, files_restored: 1, files_skipped: 0 }),
+		);
+		vi.spyOn(resticServer, "createRestic").mockReturnValue(fromPartial({ restore }));
+		const messages: string[] = [];
+		const session = createControllerSession(fromPartial({ send: (wire: string) => messages.push(wire) }), {
+			trustedRoots: createTrustedRootRegistry({ builtinLocal }),
+			builtinLocal,
+		});
+		onTestFinished(() => session.close());
 
-	try {
+		// A controller predating source restores sent an absolute local target without a root ID.
 		session.onMessage(
-			createControllerMessage("restore.run", {
-				restoreId: "restore-rejected",
-				organizationId: "org-1",
-				repositoryId: "repository-1",
-				snapshotId: "snapshot-1",
-				target: "/private/restore-target",
-				repositoryConfig: { backend: "local", path: "/private/repository" },
-				runtime: { password: "password" },
-				options: { organizationId: "org-1" },
+			JSON.stringify({
+				type: "restore.run",
+				payload: {
+					restoreId: "legacy",
+					organizationId: "org-1",
+					repositoryId: "repository-1",
+					snapshotId: "snapshot-1",
+					target: "/private/restore-target",
+					repositoryConfig: { backend: "local", path: "/private/repository" },
+					runtime: { password: "password" },
+					options: { organizationId: "org-1" },
+				},
 			}),
 		);
 		session.onMessage(createControllerMessage("heartbeat.ping", { sentAt: 456 }));
 
-		await waitForExpect(() => {
-			const parsedMessages = outboundMessages.map((message) => parseAgentMessage(message));
-			const restoreFailure = parsedMessages.find(
-				(message) => message?.success && message.data.type === "restore.failed",
-			);
-			const heartbeatPong = parsedMessages.find(
-				(message) => message?.success && message.data.type === "heartbeat.pong",
-			);
-			expect(restoreFailure?.success).toBe(true);
-			expect(JSON.stringify(restoreFailure)).not.toContain("/private");
-			expect(heartbeatPong?.success).toBe(true);
+		await vi.waitFor(() => {
+			const types = messages.map((wire) => parseAgentMessage(wire)?.data?.type);
+			expect(types).toContain(builtinLocal ? "restore.completed" : "restore.failed");
+			expect(types).toContain("heartbeat.pong");
 		});
-	} finally {
-		session.close();
-	}
-});
+		expect(restore).toHaveBeenCalledTimes(builtinLocal ? 1 : 0);
+		expect(messages.join("")).not.toContain("/private");
+	},
+);
+
+test.each(["completed", "failed", "cancelled", "retried"] as const)(
+	"keeps remote restore credentials private and removes each workspace when %s",
+	async (outcome) => {
+		const root = await fs.mkdtemp(path.join(process.cwd(), "restore-credentials-"));
+		onTestFinished(() => fs.rm(root, { recursive: true, force: true }));
+		vi.spyOn(sandbox, "getRestoreSandbox").mockReturnValue({ kind: "container" });
+		const messages: string[] = [];
+		const session = createControllerSession(fromPartial({ send: (wire: string) => messages.push(wire) }), {
+			resticCommand: process.execPath,
+			trustedRoots: createTrustedRootRegistry({
+				roots: [{ id: "data", label: "Data", path: root, allowBackup: false, allowRestore: true }],
+			}),
+		});
+		onTestFinished(() => session.close());
+		const password = "fixture-repository-password";
+		const credentialsJson = JSON.stringify({ key: "fixture-cloud-credential" });
+		const logs = (["debug", "info", "warn", "error"] as const).map((level) =>
+			vi.spyOn(node.logger, level).mockImplementation(() => {}),
+		);
+
+		// Only replace the child process. The agent prepares and removes real temporary files.
+		const finish = Promise.withResolvers<node.SpawnResult>();
+		const spawn = vi.spyOn(node, "safeSpawn").mockImplementation(({ signal }) => {
+			signal?.addEventListener("abort", () => finish.reject(new Error("Cancelled")), { once: true });
+			return finish.promise;
+		});
+		const failure = { exitCode: 12, error: password, stderr: credentialsJson, summary: "" };
+		if (outcome === "retried") {
+			spawn.mockResolvedValueOnce({ ...failure, exitCode: 11 }).mockResolvedValueOnce(failure);
+		}
+		session.onMessage(
+			createControllerMessage("restore.run", {
+				restoreId: "job",
+				organizationId: "org",
+				repositoryId: "repo",
+				snapshotId: "snapshot",
+				targetRootId: "data",
+				target: "recovery",
+				runtime: { password },
+				options: { organizationId: "org" },
+				repositoryConfig: { backend: "gcs", bucket: "test", projectId: "project", credentialsJson },
+			}),
+		);
+		await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(outcome === "retried" ? 3 : 1));
+		const calls = spawn.mock.calls.map(([params]) => params);
+		const env = calls.at(-1)!.env!;
+		expect((await fs.stat(env._RUNTIME_SECRETS_DIR!)).mode & 0o777).toBe(0o700);
+		expect(await fs.readFile(env.RESTIC_PASSWORD_FILE!, "utf8")).toBe(password);
+		expect(await fs.readFile(env.GOOGLE_APPLICATION_CREDENTIALS!, "utf8")).toBe(credentialsJson);
+		expect((await fs.stat(env.TMPDIR!)).isDirectory()).toBe(true);
+		if (outcome === "cancelled") {
+			session.onMessage(createControllerMessage("restore.cancel", { restoreId: "job" }));
+		} else if (outcome === "failed") {
+			finish.resolve(failure);
+		} else {
+			finish.resolve({
+				exitCode: 0,
+				error: "",
+				summary: JSON.stringify({ message_type: "summary", files_restored: 1, extra: password }),
+			});
+		}
+		const terminal = outcome === "retried" ? "completed" : outcome;
+		await vi.waitFor(() => expect(parseAgentMessage(messages.at(-1)!)?.data?.type).toBe(`restore.${terminal}`));
+		if (outcome === "failed") expect(messages.at(-1)).toContain("Wrong repository password");
+		if (outcome === "retried") expect(calls[1]?.args).toContain("unlock");
+		const workspaces = new Set(calls.map((call) => call.env!._RUNTIME_SECRETS_DIR!));
+		expect(workspaces.size).toBe(calls.length);
+		for (const dir of workspaces) await expect(fs.stat(dir)).rejects.toMatchObject({ code: "ENOENT" });
+		const output = JSON.stringify([calls.map((call) => call.args), messages, logs.map((log) => log.mock.calls)]);
+		expect(output).not.toContain(password);
+		expect(output).not.toContain("fixture-cloud-credential");
+	},
+);
 
 test.each([
 	[false, undefined, false, "bubblewrap", false],
@@ -415,8 +487,8 @@ test.each([
 		toFake: ["Date", "performance", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
 	});
 	const startedAt = Date.now();
-	const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
-	const info = vi.spyOn(logger, "info").mockImplementation(() => {});
+	const warn = vi.spyOn(node.logger, "warn").mockImplementation(() => {});
+	const info = vi.spyOn(node.logger, "info").mockImplementation(() => {});
 
 	if (cause === "timer stall") {
 		vi.spyOn(performance, "now").mockImplementation(() => Date.now() - startedAt);

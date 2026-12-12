@@ -1,0 +1,245 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import * as node from "@zerobyte/core/node";
+import { Effect } from "effect";
+import { afterEach, expect, onTestFinished, test, vi } from "vitest";
+import { createControllerSession } from "../../../../../apps/agent/src/controller-session";
+import * as sandbox from "../../../../../apps/agent/src/restic/restore-sandbox";
+import { createTrustedRootRegistry } from "../../../../../apps/agent/src/trusted-roots";
+import { createApp } from "~/server/app";
+import { config } from "~/server/core/config";
+import { resticDeps } from "~/server/core/restic";
+import { agentsService } from "~/server/modules/agents/agents.service";
+import { getAgentController } from "~/server/modules/agents/agents-manager";
+import { REMOTE_AGENT_CONNECT_PATH } from "~/server/modules/agents/helpers/auth";
+import { taskStore } from "~/server/modules/tasks/tasks.store";
+import { createTestSession } from "~/test/helpers/auth";
+import { createTestBackupSchedule } from "~/test/helpers/backup";
+import { createTestRepository } from "~/test/helpers/repository";
+import { createTestVolume } from "~/test/helpers/volume";
+
+afterEach(() => {
+	vi.restoreAllMocks();
+	vi.unstubAllEnvs();
+});
+
+const connectAgent = async (organizationId: string) => {
+	const { agent, token: enrollment } = await agentsService.createRemoteAgent(organizationId, "Recovery test");
+	const { token } = await agentsService.exchangeEnrollmentToken(enrollment);
+
+	// The development listener serves the remote WebSocket route on an ephemeral loopback port.
+	const environment = config.environment;
+	config.environment = "development";
+	vi.spyOn(config, "flags", "get").mockReturnValue({ ...config.flags, enableRemoteAgents: true });
+	const controller = getAgentController();
+	onTestFinished(async () => {
+		config.environment = environment;
+		await Effect.runPromise(controller.stop);
+	});
+	await Effect.runPromise(controller.start);
+	const Socket = globalThis.WebSocket as unknown as {
+		new (url: string, options: Bun.WebSocketOptions): Bun.WebSocket;
+	};
+	const socket = new Socket(controller.getControllerUrl() + REMOTE_AGENT_CONNECT_PATH, {
+		headers: { authorization: `Bearer ${token}` },
+	});
+	onTestFinished(() => socket.close());
+	await once(socket, "open");
+	return { agentId: agent.id, socket, controller };
+};
+
+test("a pre-restore protocol 2 agent can still answer filesystem requests without receiving restore commands", async () => {
+	const { organizationId } = await createTestSession();
+	const { agentId, socket, controller } = await connectAgent(organizationId);
+	// Keep the old wire format independent of today's schema defaults.
+	socket.send(
+		JSON.stringify({
+			type: "agent.ready",
+			payload: {
+				agentId: "",
+				protocolVersion: 2,
+				hostname: "legacy",
+				platform: "linux",
+				capabilities: { restore: false, trustedRoots: [{ id: "data", label: "Data", canBackup: true }] },
+			},
+		}),
+	);
+	expect(await Effect.runPromise(controller.waitForReady(agentId, "2 seconds"))).toBe(true);
+	const received: string[] = [];
+	socket.onmessage = ({ data }) => {
+		const { type, payload } = JSON.parse(String(data));
+		if (type === "heartbeat.ping") return;
+		received.push(payload.command?.name ?? type);
+		if (payload.command?.name === "filesystem.statfs") {
+			socket.send(
+				JSON.stringify({
+					type: "filesystem.commandResult",
+					payload: {
+						commandId: payload.commandId,
+						status: "success",
+						command: { name: "filesystem.statfs", result: { free: 42 } },
+					},
+				}),
+			);
+		}
+	};
+	expect(
+		await Effect.runPromise(
+			controller.runFilesystemCommand(agentId, organizationId, {
+				name: "filesystem.checkRestore",
+				paths: ["/data"],
+			}),
+		),
+	).toBeNull();
+	expect(
+		await Effect.runPromise(
+			controller.sendRestore(agentId, {
+				restoreId: "restore",
+				organizationId,
+				repositoryId: "repo",
+				snapshotId: "snapshot",
+				target: "/",
+				options: { organizationId },
+				repositoryConfig: { backend: "rest", url: "https://repository.example.test" },
+				runtime: { password: "fixture" },
+			}),
+		),
+	).toBe(false);
+	const response = await Effect.runPromise(
+		controller.runFilesystemCommand(agentId, organizationId, {
+			name: "filesystem.statfs",
+			source: { rootId: "data", relativePath: "" },
+		}),
+	);
+	expect(response).toMatchObject({ status: "success", command: { result: { free: 42 } } });
+	expect(received).toEqual(["filesystem.statfs"]);
+});
+
+const serveRepository = async (directory: string) => {
+	const server = spawn("rclone", ["serve", "restic", directory, "--addr", "127.0.0.1:0", "--config", "/dev/null"]);
+	onTestFinished(async () => {
+		if (server.exitCode !== null) return;
+		const exited = once(server, "exit");
+		server.kill();
+		await exited;
+	});
+	let log = "";
+	server.stderr.on("data", (chunk) => {
+		log += chunk;
+	});
+	return vi.waitUntil(() => log.match(/http:\/\/127\.0\.0\.1:\d+/)?.[0], { timeout: 5000 });
+};
+
+const waitForTask = async (organizationId: string, taskId: string) => {
+	const task = await vi.waitUntil(
+		() => {
+			const current = taskStore.findById({ organizationId, taskId });
+			return current?.status === "running" || current?.status === "queued" ? undefined : current;
+		},
+		{ timeout: 20000 },
+	);
+	expect(task).toMatchObject({ status: "succeeded" });
+	return task.result;
+};
+
+const bubblewrapCommand = process.env.AGENT_BUNDLED_BWRAP ?? "/usr/bin/bwrap";
+const linux = process.platform === "linux";
+const native = sandbox.getRestoreSandbox(bubblewrapCommand)?.kind === "bubblewrap";
+const requireNative = process.env.REQUIRE_NATIVE_RESTORE === "1";
+const available = Bun.which("restic") && Bun.which("rclone") && (native || process.platform === "darwin");
+
+test.skipIf(!available && !requireNative)(
+	`backs up and restores a snapshot through a remote WebSocket agent using ${linux ? "Bubblewrap" : "the container adapter"}`,
+	async () => {
+		if (requireNative) {
+			expect(native, "The Linux runner must support Bubblewrap with --bind-fd").toBe(true);
+			expect(Bun.which("restic")).toBeTruthy();
+			expect(Bun.which("rclone")).toBeTruthy();
+		}
+		// The agent normally selects this adapter only inside the official container image.
+		if (!linux) vi.spyOn(sandbox, "getRestoreSandbox").mockReturnValue({ kind: "container" });
+		const dir = await realpath(await mkdtemp(join(process.cwd(), "remote-restore-")));
+		onTestFinished(() => rm(dir, { recursive: true, force: true }));
+		const source = join(dir, "data");
+		const file = join(source, "document.txt");
+		await mkdir(source);
+		await writeFile(file, "snapshot contents");
+		const cache = join(dir, "cache");
+		vi.stubEnv("RESTIC_CACHE_DIR", cache);
+		const previousCache = resticDeps.resticCacheDir;
+		resticDeps.resticCacheDir = cache;
+		onTestFinished(() => {
+			resticDeps.resticCacheDir = previousCache;
+		});
+
+		const { headers, organizationId } = await createTestSession();
+		const { agentId, socket, controller } = await connectAgent(organizationId);
+		const session = createControllerSession(socket, {
+			bubblewrapCommand,
+			resticCommand: "restic",
+			trustedRoots: createTrustedRootRegistry({
+				roots: [{ id: "data", label: "Data", path: source, allowBackup: true, allowRestore: true }],
+			}),
+		});
+		onTestFinished(() => session.close());
+		socket.onmessage = (event) => session.onMessage(event.data);
+		session.onOpen();
+		expect(await Effect.runPromise(controller.waitForReady(agentId, "5 seconds"))).toBe(true);
+
+		const url = await serveRepository(join(dir, "repository"));
+		const password = crypto.randomUUID();
+		const init = Bun.spawn(["restic", "--repo", `rest:${url}`, "init"], {
+			env: { PATH: process.env.PATH, RESTIC_PASSWORD: password, RESTIC_CACHE_DIR: cache },
+			stderr: "pipe",
+		});
+		expect(await init.exited, await new Response(init.stderr).text()).toBe(0);
+		const repository = await createTestRepository({
+			organizationId,
+			type: "rest",
+			config: { backend: "rest", url, isExistingRepository: true, customPassword: password },
+		});
+		const volume = await createTestVolume({
+			organizationId,
+			agentId,
+			sourceKind: "filesystem",
+			config: null,
+			type: null,
+			trustedRootId: "data",
+			relativePath: "",
+		});
+		const schedule = await createTestBackupSchedule({
+			organizationId,
+			volumeId: volume.id,
+			repositoryId: repository.id,
+		});
+		const app = createApp();
+		const backup = await app.request(`/api/v1/backups/${schedule.shortId}/run`, { method: "POST", headers });
+		expect(backup.status).toBe(202);
+		const result = await waitForTask(organizationId, (await backup.json()).taskId);
+		if (result?.kind !== "backup" || !result.result?.snapshot_id) throw new Error("Expected a backup snapshot");
+
+		await rm(file);
+		const spawnRestore = vi.spyOn(node, "safeSpawn");
+		// Only Bubblewrap gives Restic disposable ancestors for an original-path restore.
+		const targetFolder = linux ? undefined : { rootId: "data", relativePath: "recovered" };
+		const response = await app.request(`/api/v1/repositories/${repository.shortId}/restore`, {
+			method: "POST",
+			headers: { ...headers, "Content-Type": "application/json" },
+			body: JSON.stringify({ snapshotId: result.result.snapshot_id, targetAgentId: agentId, targetFolder }),
+		});
+		expect(response.status).toBe(202);
+		const restored = await waitForTask(organizationId, (await response.json()).restoreId);
+		expect(restored?.kind === "restore" && restored.result.files_restored).toBeGreaterThan(0);
+		const recovered = targetFolder ? join(source, targetFolder.relativePath, "document.txt") : file;
+		expect(await readFile(recovered, "utf8")).toBe("snapshot contents");
+
+		const processOptions = spawnRestore.mock.calls.find(([options]) => options.args.includes("restore"))?.[0];
+		expect(processOptions?.command).toBe(linux ? bubblewrapCommand : Bun.which("restic"));
+		const secrets = processOptions?.env?._RUNTIME_SECRETS_DIR;
+		expect(secrets).toBeTruthy();
+		await expect(stat(secrets!)).rejects.toMatchObject({ code: "ENOENT" });
+	},
+	60000,
+);
