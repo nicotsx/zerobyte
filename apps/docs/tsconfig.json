@@ -6,8 +6,7 @@
 		"module": "ESNext",
 		"paths": {
 			"#/*": ["./src/*"],
-			"@/*": ["./src/*"],
-			"fumadocs-mdx:collections/*": ["./.source/*"]
+			"@/*": ["./src/*"]
 		},
 		"lib": ["ES2022", "DOM", "DOM.Iterable"],
 		"types": ["vite/client"],
