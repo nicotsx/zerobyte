@@ -51,27 +51,40 @@ export const restore = (
 			);
 
 			const includes = options.include?.length ? options.include : [options.basePath ?? "/"];
-			const commonAncestor =
-				options.selectedItemKind === "file" && includes.length === 1
-					? path.posix.dirname(includes[0] ?? "/")
-					: findCommonAncestor(includes);
-			const restoreArg = target === "/" ? snapshotId : `${snapshotId}:${commonAncestor}`;
-
-			const args = ["--repo", repoUrl, "restore", "--target", target];
+			const original = target === "/";
+			// Restic also applies metadata to ancestors. In a user namespace their owners (e.g. /home's
+			// root UID) may be unmapped. Start at the common parent so each selected entry keeps its
+			// metadata. Exclude patterns must retain their original snapshot-relative meaning.
+			let root = "/";
+			if (
+				original &&
+				deps.spawnRestore &&
+				options.include?.length &&
+				!options.exclude?.length &&
+				includes.every((entry) => path.posix.resolve(entry) === entry)
+			) {
+				root = findCommonAncestor(includes.map((entry) => path.posix.dirname(entry)));
+			} else if (!original) {
+				root =
+					options.selectedItemKind === "file" && includes.length === 1
+						? path.posix.dirname(includes[0] ?? "/")
+						: findCommonAncestor(includes);
+			}
+			const restoreArg = original && root === "/" ? snapshotId : `${snapshotId}:${root}`;
+			const args = ["--repo", repoUrl, "restore", "--target", original ? root : target];
 
 			if (options.overwrite) {
 				args.push("--overwrite", options.overwrite);
 			}
 
 			if (options.include?.length) {
-				if (target === "/") {
+				if (original) {
 					for (const pattern of options.include) {
-						args.push("--include", escapeResticIncludePattern(pattern));
+						const anchored = root === "/" ? pattern : pattern.slice(root.length);
+						args.push("--include", escapeResticIncludePattern(anchored));
 					}
 				} else {
-					const strippedIncludes = options.include.map((pattern) =>
-						path.posix.relative(commonAncestor, pattern),
-					);
+					const strippedIncludes = options.include.map((pattern) => path.posix.relative(root, pattern));
 					const includesCoverRestoreRoot = strippedIncludes.some(
 						(pattern) => pattern === "" || pattern === ".",
 					);
