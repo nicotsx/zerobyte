@@ -32,7 +32,7 @@ export type ControllerSession = {
 };
 
 export const createControllerSession = (
-	ws: WebSocket,
+	ws: Bun.WebSocket,
 	options: {
 		trustedRoots: TrustedRootRegistry;
 		builtinLocal?: boolean;

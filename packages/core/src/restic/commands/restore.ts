@@ -30,6 +30,7 @@ export const restore = (
 	target: string,
 	options: {
 		basePath?: string;
+		originalRoot?: string;
 		organizationId: string;
 		include?: string[];
 		selectedItemKind?: "file" | "dir";
@@ -55,18 +56,21 @@ export const restore = (
 				options.selectedItemKind === "file" && includes.length === 1
 					? path.posix.dirname(includes[0] ?? "/")
 					: findCommonAncestor(includes);
-			const restoreArg = target === "/" ? snapshotId : `${snapshotId}:${commonAncestor}`;
+			const original = target === "/";
+			const snapshotRoot = original ? options.originalRoot : commonAncestor;
+			const restoreArg = snapshotRoot ? `${snapshotId}:${snapshotRoot}` : snapshotId;
 
-			const args = ["--repo", repoUrl, "restore", "--target", target];
+			const args = ["--repo", repoUrl, "restore", "--target", original && snapshotRoot ? snapshotRoot : target];
 
 			if (options.overwrite) {
 				args.push("--overwrite", options.overwrite);
 			}
 
 			if (options.include?.length) {
-				if (target === "/") {
+				if (original) {
 					for (const pattern of options.include) {
-						args.push("--include", escapeResticIncludePattern(pattern));
+						const anchored = snapshotRoot ? pattern.slice(snapshotRoot.length) : pattern;
+						args.push("--include", escapeResticIncludePattern(anchored));
 					}
 				} else {
 					const strippedIncludes = options.include.map((pattern) =>
@@ -102,7 +106,7 @@ export const restore = (
 			const onProgress = options.onProgress;
 			const resticProgressFps = process.env.RESTIC_PROGRESS_FPS ?? "1";
 
-			logger.debug(`Executing: restic ${args.join(" ")}`);
+			if (!deps.spawnRestore) logger.debug(`Executing: restic ${args.join(" ")}`);
 			const spawn = deps.spawnRestore?.bind(null, "restore") ?? safeSpawn;
 			const res = yield* Effect.tryPromise(() =>
 				spawn({
@@ -125,7 +129,7 @@ export const restore = (
 							if (progress.success) {
 								onProgress(progress.data);
 							} else {
-								logger.error(progress.error.message);
+								logger.warn("Invalid Restic restore progress report.");
 							}
 						} catch {
 							// Ignore JSON parse errors for non-JSON lines
@@ -135,8 +139,9 @@ export const restore = (
 			);
 
 			if (res.exitCode !== 0) {
-				logger.error(`Restic restore failed: ${res.error}`);
-				return yield* Effect.fail(createResticError(res.exitCode, res.stderr || res.error));
+				const error = createResticError(res.exitCode, deps.spawnRestore ? "" : res.stderr || res.error);
+				logger.error(`Restic restore failed: ${error.summary}`);
+				return yield* Effect.fail(error);
 			}
 
 			const lastLine = res.summary.trim();
@@ -144,15 +149,14 @@ export const restore = (
 			try {
 				summaryLine = JSON.parse(lastLine);
 			} catch {
-				logger.warn("Failed to parse restic restore output JSON summary.", lastLine);
+				logger.warn("Failed to parse restic restore output JSON summary.");
 				summaryLine = {};
 			}
 
-			logger.debug(`Restic restore output last line: ${JSON.stringify(summaryLine)}`);
 			const result = resticRestoreOutputSchema.safeParse(summaryLine);
 
 			if (!result.success) {
-				logger.warn(`Restic restore output validation failed: ${result.error.message}`);
+				logger.warn("Restic restore output validation failed.");
 				logger.info(`Restic restore completed for snapshot ${snapshotId} to target ${target}`);
 				const fallback: ResticRestoreOutputDto = {
 					message_type: "summary" as const,

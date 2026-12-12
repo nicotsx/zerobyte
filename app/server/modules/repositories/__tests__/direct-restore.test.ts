@@ -1,6 +1,8 @@
 import { eq } from "drizzle-orm";
 import { Effect } from "effect";
 import { afterEach, expect, test, vi } from "vitest";
+import { createApp } from "~/server/app";
+import { auth } from "~/server/lib/auth";
 import { repoMutex } from "~/server/core/repository-mutex";
 import { config } from "~/server/core/config";
 import { withContext } from "~/server/core/request-context";
@@ -9,7 +11,11 @@ import { db } from "~/server/db/db";
 import { agentsTable, volumesTable } from "~/server/db/schema";
 import { taskStore } from "~/server/modules/tasks/tasks.store";
 import { agentManager } from "~/server/modules/agents/agents-manager";
-import { createTestSession } from "~/test/helpers/auth";
+import {
+	createTestSession,
+	createTestSessionWithOrgAdmin,
+	createTestSessionWithRegularMember,
+} from "~/test/helpers/auth";
 import { createTestBackupSchedule } from "~/test/helpers/backup";
 import { createTestRepository } from "~/test/helpers/repository";
 import { createTestVolume } from "~/test/helpers/volume";
@@ -18,14 +24,12 @@ import { repositoriesService } from "../repositories.service";
 
 afterEach(() => vi.restoreAllMocks());
 
-const setup = async ({
-	linked = true,
-	useLocalRepository = false,
-	recordBackup = true,
-	allowRestore = true,
-	rewritten = false,
-} = {}) => {
-	const { organizationId, user } = await createTestSession();
+const setup = async (
+	{ linked = true, useLocalRepository = false, recordBackup = true, allowRestore = true, rewritten = false } = {},
+	createSession: typeof createTestSessionWithRegularMember = createTestSession,
+) => {
+	const session = await createSession();
+	const { organizationId, user } = session;
 	vi.spyOn(config, "flags", "get").mockReturnValue({ ...config.flags, enableRemoteAgents: true });
 
 	const agentId = crypto.randomUUID();
@@ -135,6 +139,8 @@ const setup = async ({
 		inOrganization(() => repositoriesService.restoreSnapshot(repository.shortId, snapshotId, options));
 
 	return {
+		session,
+		snapshotId,
 		agentId,
 		organizationId,
 		repository,
@@ -148,6 +154,64 @@ const setup = async ({
 		inOrganization,
 	};
 };
+
+const app = createApp();
+
+const apiKeyHeaders = async ({
+	user,
+	organizationId,
+}: Awaited<ReturnType<typeof createTestSessionWithRegularMember>>) => {
+	const key = await auth.api.createApiKey({
+		body: { name: "Restore test", userId: user.id, metadata: { organizationId }, rateLimitEnabled: false },
+	});
+	return { "x-api-key": key.key };
+};
+
+const requestRestore = (
+	{ repository, snapshotId, agentId }: Awaited<ReturnType<typeof setup>>,
+	headers: Record<string, string>,
+) =>
+	app.request(`/api/v1/repositories/${repository.shortId}/restore`, {
+		method: "POST",
+		headers: { ...headers, "Content-Type": "application/json" },
+		body: JSON.stringify({ snapshotId, targetAgentId: agentId }),
+	});
+
+test.each([
+	["member", createTestSessionWithRegularMember],
+	["admin", createTestSessionWithOrgAdmin],
+	["owner", createTestSession],
+] as const)(
+	"accepts source restores from a repository organization %s by session and API key",
+	async (_, createSession) => {
+		const fixture = await setup({}, createSession);
+		const { session, startRestore, organizationId, agentId } = fixture;
+		for (const headers of [session.headers, await apiKeyHeaders(session)]) {
+			const response = await requestRestore(fixture, headers);
+			expect(response.status).toBe(202);
+			const { restoreId } = await response.json();
+			await vi.waitFor(() =>
+				expect(taskStore.findById({ organizationId, taskId: restoreId })).toMatchObject({
+					status: "succeeded",
+					targetAgentId: agentId,
+				}),
+			);
+		}
+		expect(startRestore).toHaveBeenCalledTimes(2);
+	},
+);
+
+test("rejects anonymous and other-organization restores before snapshot lookup or agent dispatch", async () => {
+	const fixture = await setup();
+	const other = await createTestSession();
+	expect((await requestRestore(fixture, {})).status).toBe(401);
+	for (const headers of [other.headers, await apiKeyHeaders(other)]) {
+		expect((await requestRestore(fixture, headers)).status).toBe(404);
+	}
+	expect(restic.snapshots).not.toHaveBeenCalled();
+	expect(fixture.checkRestore).not.toHaveBeenCalled();
+	expect(fixture.startRestore).not.toHaveBeenCalled();
+});
 
 test("follows repeated Restic tag changes only in the repository that recorded the backup", async () => {
 	const { repository, organizationId, fullSnapshotId, details, inOrganization, agentId } = await setup();

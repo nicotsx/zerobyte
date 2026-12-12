@@ -265,18 +265,24 @@ test.each(["container", "bubblewrap"] as const)(
 				return messages().at(-1)?.data;
 			};
 
-			const originalPaths = [photos, documents];
-			expect(
-				await send({ target: "/", options: { organizationId: "org-1", include: originalPaths } }),
-			).toMatchObject({
-				type: "restore.completed",
-			});
-			expect(restore).toHaveBeenLastCalledWith(
-				expect.anything(),
-				"snapshot-1",
-				"/",
-				expect.objectContaining({ include: originalPaths }),
-			);
+			for (const { include, exclude, parent } of [
+				{ include: [photos, documents], parent: base },
+				{ include: [path.join(photos, "image.jpg")], parent: photos },
+				{ include: [photos], exclude: [path.join(photos, "private*")], parent: undefined },
+				{ include: [photos + "/"], parent: undefined },
+			]) {
+				const options = { organizationId: "org-1", include, exclude };
+				expect(await send({ target: "/", options })).toMatchObject({ type: "restore.completed" });
+				expect(restore).toHaveBeenLastCalledWith(
+					expect.anything(),
+					"snapshot-1",
+					"/",
+					expect.objectContaining({
+						...options,
+						originalRoot: sandbox === "bubblewrap" ? parent : undefined,
+					}),
+				);
+			}
 			expect(await send({ target: "new/folder", targetRootId: "photos" })).toMatchObject({
 				type: "restore.completed",
 			});
@@ -287,6 +293,7 @@ test.each(["container", "bubblewrap"] as const)(
 				expect.anything(),
 			);
 
+			restore.mockClear();
 			const alias = path.join(base, "photos-alias");
 			await symlink(photos, alias);
 			expect(
@@ -315,7 +322,7 @@ test.each(["container", "bubblewrap"] as const)(
 					errorDetails: "Restore path cannot be resolved safely",
 				},
 			});
-			expect(restore).toHaveBeenCalledTimes(2);
+			expect(restore).not.toHaveBeenCalled();
 		} finally {
 			await rm(directory, { recursive: true, force: true });
 		}

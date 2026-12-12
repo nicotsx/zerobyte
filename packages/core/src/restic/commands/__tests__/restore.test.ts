@@ -103,6 +103,43 @@ const runRestoreError = (...args: Parameters<typeof restore>) => Effect.runPromi
 
 describe("restore command", () => {
 	describe("path selection", () => {
+		test("anchors literal selections under an explicit original restore root", async () => {
+			const { getRestoreArg, getOptionValues } = setup();
+			await runRestore(
+				config,
+				"snapshot",
+				"/",
+				{
+					organizationId: "org-1",
+					originalRoot: "/home/user/data",
+					include: ["/home/user/data/a[1].txt", "/home/user/data/b"],
+				},
+				mockDeps,
+			);
+			expect(getRestoreArg()).toBe("snapshot:/home/user/data");
+			expect(getOptionValues("--target")).toEqual(["/home/user/data"]);
+			expect(getOptionValues("--include")).toEqual(["/a\\[1\\].txt", "/b"]);
+		});
+
+		test("keeps original paths and exclusions anchored at the snapshot root by default", async () => {
+			const { getRestoreArg, getOptionValues } = setup();
+			await runRestore(
+				config,
+				"snapshot",
+				"/",
+				{
+					organizationId: "org-1",
+					include: ["/home/user/data"],
+					exclude: ["/home/user/data/private*"],
+				},
+				{ ...mockDeps, spawnRestore: (_, params) => spawnModule.safeSpawn(params) },
+			);
+			expect(getRestoreArg()).toBe("snapshot");
+			expect(getOptionValues("--target")).toEqual(["/"]);
+			expect(getOptionValues("--include")).toEqual(["/home/user/data"]);
+			expect(getOptionValues("--exclude")).toEqual(["/home/user/data/private*"]);
+		});
+
 		test("uses the common ancestor as restore root and strips includes for non-root targets", async () => {
 			const { getRestoreArg, getOptionValues } = setup();
 
