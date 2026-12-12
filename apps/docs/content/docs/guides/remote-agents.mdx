@@ -145,6 +145,12 @@ Use a dedicated disk or folder outside the agent's state and restore locations. 
 
 Create a local repository, select that machine and choose a folder within the approved location. The machine must be online to browse snapshots, run maintenance or restore files. Restore into a separately approved folder on that machine. Restoring to original paths also requires a matching backup run. Server restores, browser downloads and the command console are unavailable for these repositories.
 
+### Mirror an agent repository
+
+In the backup job, add a mirror on S3, R2, Google Cloud Storage, Azure, REST or SFTP. The agent copies snapshots directly to that repository. Both the agent and the server need network access to the destination. The server checks which snapshots are missing and applies the retention policy. Server-local, rclone and other agent disks cannot receive these copies.
+
+**Trust the source machine before adding a mirror.** It receives the destination credentials and repository password for the copy. Use credentials scoped to the mirror. Mirroring requires an updated agent connected to the controller over HTTPS. Remove existing mirrors before switching the primary repository to another machine, then explicitly add the mirrors again. Copies use the repository bandwidth settings. Custom backup flags stay with the backup.
+
 ### Restore on the source machine
 
 Update both the server and the source agent before using direct restore. Each destination needs explicit permission on the agent because restoring can overwrite files in that folder.

@@ -33,3 +33,6 @@ export const getBackupRepositoryCompatibility = (
 
 	return reason ? { compatible: false, reason } : { compatible: true, reason: null };
 };
+
+export const isAgentMirrorBackend = (backend: RepositoryBackend) =>
+	["s3", "r2", "rest", "azure", "gcs", "sftp"].includes(backend);

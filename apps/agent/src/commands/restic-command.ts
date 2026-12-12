@@ -47,6 +47,12 @@ const runResticCommand = (deps: ResticDeps, payload: ResticCommandPayload, signa
 			return restic.unlock(repositoryConfig, options);
 		case "restic.repairIndex":
 			return restic.repairIndex(repositoryConfig, options);
+		case "restic.copy":
+			return restic.copy(repositoryConfig, command.destinationConfig, {
+				...options,
+				tag: command.tag,
+				snapshotIds: command.snapshotIds,
+			});
 		case "restic.stats":
 			return restic.stats(repositoryConfig, options);
 	}

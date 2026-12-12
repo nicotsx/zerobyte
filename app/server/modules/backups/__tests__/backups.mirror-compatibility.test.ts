@@ -1,3 +1,7 @@
+import { Effect } from "effect";
+import { resticDeps } from "~/server/core/restic";
+import { agentManager } from "../../agents/agents-manager";
+import { repositoryRestic } from "../../repositories/repository-restic";
 import type { RepositoryConfig } from "@zerobyte/core/restic";
 import { expect, test, vi } from "vitest";
 import { backupsService } from "../backups.service";
@@ -137,3 +141,116 @@ test("lists and saves compatible SFTP mirrors and consistently explains rejected
 		expect(await backupsService.getMirrors(schedule.shortId)).toMatchObject([{ repositoryId: mirror.shortId }]);
 	});
 });
+
+const agentDisk = () =>
+	createTestRepository({ agentId: "nas", config: { backend: "local", trustedRootId: "disk", path: "snapshots" } });
+
+test("only offers network mirrors for an agent disk and requires explicit reassignment when switching machines", async () => {
+	const source = await agentDisk();
+	const volume = await createTestVolume({
+		agentId: "nas",
+		sourceKind: "filesystem",
+		type: null,
+		trustedRootId: "files",
+		relativePath: "",
+		config: null,
+	});
+	const schedule = await createTestBackupSchedule({ volumeId: volume.id, repositoryId: source.id });
+	const network = await createTestRepository({
+		type: "rest",
+		config: { backend: "rest", url: "https://mirror.test" },
+	});
+	const server = await createTestRepository();
+	const other = await agentDisk();
+	await withContext({ organizationId: TEST_ORG_ID }, async () => {
+		const choices = await backupsService.getMirrorCompatibility(schedule.shortId);
+		for (const repo of [other, server]) {
+			expect(choices).toContainEqual(expect.objectContaining({ repositoryId: repo.shortId, compatible: false }));
+			await expect(
+				backupsService.updateMirrors(schedule.shortId, {
+					mirrors: [{ repositoryId: repo.shortId, enabled: true }],
+				}),
+			).rejects.toThrow();
+		}
+		expect(choices).toContainEqual({ repositoryId: network.shortId, compatible: true, reason: null });
+		await backupsService.updateMirrors(schedule.shortId, {
+			mirrors: [{ repositoryId: network.shortId, enabled: true }],
+		});
+		await expect(
+			backupsService.updateSchedule(schedule.id, {
+				repositoryId: network.shortId,
+				cronExpression: schedule.cronExpression,
+				enabled: true,
+				retryDelay: 0,
+				maxRetries: 0,
+			}),
+		).rejects.toThrow("Remove the mirrors");
+	});
+});
+
+test.each([true, false])(
+	"prepares independent mirror credentials with custom destination password %s",
+	async (custom) => {
+		const source = await agentDisk();
+		source.config = {
+			...source.config,
+			isExistingRepository: true,
+			customPassword: await cryptoUtils.sealSecret("source"),
+		};
+		const destination = await createTestRepository({
+			type: "rest",
+			config: {
+				backend: "rest",
+				url: "https://mirror.test",
+				username: "user",
+				password: await cryptoUtils.sealSecret("auth"),
+				isExistingRepository: custom,
+				customPassword: custom ? await cryptoUtils.sealSecret("destination") : undefined,
+			},
+		});
+		const password = vi
+			.spyOn(resticDeps, "getOrganizationResticPassword")
+			.mockResolvedValue(await cryptoUtils.sealSecret("default"));
+		const dispatch = vi.spyOn(agentManager, "runResticCommand").mockReturnValue(Effect.succeed({ success: true }));
+		try {
+			await Effect.runPromise(
+				repositoryRestic(source).copy(destination, {
+					tag: "daily",
+					customResticParams: ["--no-lock"],
+					snapshotIds: ["snapshot"],
+				}),
+			);
+			expect(password).toHaveBeenCalledTimes(custom ? 0 : 1);
+			expect(dispatch).toHaveBeenCalledWith(
+				"nas",
+				expect.objectContaining({
+					organizationId: TEST_ORG_ID,
+					runtime: { password: "source" },
+					command: {
+						name: "restic.copy",
+						tag: "daily",
+						snapshotIds: ["snapshot"],
+						destinationConfig: expect.objectContaining({
+							backend: "rest",
+							password: "auth",
+							isExistingRepository: true,
+							customPassword: custom ? "destination" : "default",
+						}),
+					},
+				}),
+			);
+			await expect(
+				Effect.runPromise(
+					repositoryRestic(source).copy({ ...destination, organizationId: "other" }, { tag: "daily" }),
+				),
+			).rejects.toThrow("same organization");
+			await expect(
+				Effect.runPromise(repositoryRestic(source).copy(await agentDisk(), { tag: "daily" })),
+			).rejects.toThrow("cannot receive mirrors");
+			expect(dispatch).toHaveBeenCalledTimes(1);
+		} finally {
+			dispatch.mockRestore();
+			password.mockRestore();
+		}
+	},
+);

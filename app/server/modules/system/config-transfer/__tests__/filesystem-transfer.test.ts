@@ -100,7 +100,7 @@ test("imports filesystem ownership and schedules with safe remote reconnection d
 	expect(result.warnings.join("\n")).toContain("Rotate its enrollment token and reconnect");
 });
 
-test("round-trips agent ownership and S3 signing regions through config transfer", async () => {
+test("round-trips agent repository ownership, mirror assignments and S3 signing regions", async () => {
 	const session = await createTestSession();
 	const fixture = await loadV3Payload();
 	const result = await importConfig(
@@ -142,9 +142,17 @@ test("round-trips agent ownership and S3 signing regions through config transfer
 
 	expect(storedS3?.config).toMatchObject({ backend: "s3", region: "eu-central-1" });
 	expect(exportedS3?.config).toMatchObject({ backend: "s3", region: "eu-central-1" });
-	expect(payload.repositories.find((repository) => repository.name === "Workstation Repository")?.machineRef).toBe(
-		payload.machines[0]?.ref,
-	);
+
+	const primary = payload.repositories.find((repo) => repo.name === "Workstation Repository");
+	const schedule = payload.backupSchedules.find((job) => job.name === "Workstation Repository Backup");
+	expect(primary?.machineRef).toBe(payload.machines[0]?.ref);
+	expect(exportedS3?.machineRef).toBeNull();
+	expect(schedule).toMatchObject({ repositoryRef: primary?.ref, enabled: false });
+	expect(payload.backupScheduleMirrors).toContainEqual({
+		scheduleRef: schedule?.ref,
+		repositoryRef: exportedS3?.ref,
+		enabled: true,
+	});
 	expect(
 		payload.repositories.find((repository) => repository.name === "Fixture Primary Repository")?.machineRef,
 	).toBeNull();
