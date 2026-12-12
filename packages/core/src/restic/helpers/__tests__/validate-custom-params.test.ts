@@ -120,6 +120,18 @@ describe("validateCustomResticParams", () => {
 		expect(result).toBe('Flag "--read-concurrency" requires a value');
 	});
 
+	test("rejects zero for positive integer flags", () => {
+		for (const flag of positiveIntegerFlags) {
+			expect(validateCustomResticParams([`${flag} 0`])).toBe('Flag value "0" must be a positive integer');
+			expect(validateCustomResticParams([`${flag}=0`])).toBe('Flag value "0" must be a positive integer');
+		}
+	});
+
+	test("rejects inline equals syntax on boolean flags", () => {
+		expect(validateCustomResticParams(["--verbose="])).toBe('Flag "--verbose" does not accept a value');
+		expect(validateCustomResticParams(["--no-cache=true"])).toBe('Flag "--no-cache" does not accept a value');
+	});
+
 	test("accepts generated combinations of supported flags", () => {
 		fc.assert(
 			fc.property(fc.array(validCustomParamArb, { maxLength: 10 }), (params) => {
