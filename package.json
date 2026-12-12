@@ -97,7 +97,7 @@
 		"drizzle-orm": "1.0.0-rc.5-ab785fc",
 		"effect": "^4.2.1",
 		"es-toolkit": "^1.54.0",
-		"hono": "^4.13.24",
+		"hono": "^5.0.1",
 		"hono-openapi": "^1.6.0",
 		"hono-rate-limiter": "^0.5.4",
 		"http-errors-enhanced": "^5.0.1",
