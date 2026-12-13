@@ -228,6 +228,11 @@
 			"scheduleRef": "schedule:1",
 			"repositoryRef": "repository:2",
 			"enabled": false
+		},
+		{
+			"scheduleRef": "schedule:agent",
+			"repositoryRef": "repository:s3",
+			"enabled": true
 		}
 	],
 	"backupScheduleNotifications": [

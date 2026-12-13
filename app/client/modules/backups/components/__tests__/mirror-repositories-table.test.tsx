@@ -8,6 +8,7 @@ import type { TaskDto, TaskStatus } from "~/schemas/tasks";
 import { HttpResponse, http, server } from "~/test/msw/server";
 import { cleanup, render, screen, userEvent, waitFor } from "~/test/test-utils";
 import { mirrorStatusQueryKey } from "../../mirror-tasks";
+import { ScheduleMirrorsConfig } from "../schedule-mirrors-config";
 import { MirrorRepositoriesTable } from "../mirror-repositories-table";
 
 vi.mock("@tanstack/react-router", async (importOriginal) => {
@@ -162,6 +163,40 @@ afterEach(() => {
 	cleanup();
 	globalThis.EventSource = originalEventSource;
 	MockEventSource.reset();
+});
+
+test("discloses the machine receiving mirror credentials before the user saves a mirror", async () => {
+	const primary = fromPartial<Repository>({ shortId: "disk", type: "local", agentId: "nas", agentName: "Home NAS" });
+	const offsite = fromPartial<Repository>({ shortId: "cloud", type: "rest", agentId: "local", name: "Offsite" });
+	const updates: unknown[] = [];
+	const url = "/api/v1/backups/backup-1/mirrors";
+	server.use(
+		http.get(url, () => HttpResponse.json([])),
+		http.get(url + "/compatibility", () =>
+			HttpResponse.json([{ repositoryId: offsite.shortId, compatible: true, reason: null }]),
+		),
+		http.put(url, async ({ request }) => {
+			updates.push(await request.json());
+			return HttpResponse.json([]);
+		}),
+	);
+	render(
+		<ScheduleMirrorsConfig
+			scheduleShortId="backup-1"
+			primaryRepositoryId={primary.shortId}
+			repositories={[primary, offsite]}
+			initialData={[]}
+		/>,
+		{ withSuspense: true },
+	);
+
+	expect(await screen.findByText(/copies run on Home NAS.*receives the credentials for each mirror/i)).toBeTruthy();
+	await userEvent.click(screen.getByRole("button", { name: "Add mirror" }));
+	await userEvent.click(screen.getByRole("combobox"));
+	await userEvent.click(await screen.findByRole("option", { name: /Offsite/ }));
+	expect(updates).toHaveLength(0);
+	await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+	await waitFor(() => expect(updates).toEqual([{ mirrors: [{ repositoryId: offsite.shortId, enabled: true }] }]));
 });
 
 test("reuses the pending start request when the dialog reopens before it finishes", async () => {

@@ -526,8 +526,13 @@ export const createAgentConnection = (
 		canBackup: (organizationId: string) =>
 			isReady() && ownedBy(organizationId) && capabilities?.trustedRoots?.some((root) => root.canBackup) === true,
 
-		canRunRestic: ({ organizationId, repositoryConfig }: ResticCommandRequest) =>
-			data.agentKind === "remote" && isReady() && ownedBy(organizationId) && repositoryConfig.backend === "local",
+		canRunRestic: ({ organizationId, repositoryConfig, command }: ResticCommandRequest) =>
+			data.agentKind === "remote" &&
+			isReady() &&
+			ownedBy(organizationId) &&
+			(command.name !== "restic.copy" ||
+				(data.connectionSecurity === "secure" && capabilities?.repositoryMirror === true)) &&
+			repositoryConfig.backend === "local",
 		canUseRepository,
 		canRestore,
 

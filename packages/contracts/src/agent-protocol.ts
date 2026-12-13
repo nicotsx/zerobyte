@@ -1,3 +1,4 @@
+import { isAgentMirrorBackend } from "./backup-context";
 import { z } from "zod";
 import { backupWebhooksSchema } from "@zerobyte/core/backup-hooks";
 import { safeJsonParse } from "@zerobyte/core/utils";
@@ -147,6 +148,14 @@ const resticCommandSchema = z.discriminatedUnion("name", [
 	z.object({ name: z.literal("restic.unlock") }),
 	z.object({ name: z.literal("restic.repairIndex") }),
 	z.object({ name: z.literal("restic.stats") }),
+	z
+		.object({
+			name: z.literal("restic.copy"),
+			destinationConfig: repositoryConfigSchema.refine((config) => isAgentMirrorBackend(config.backend)),
+			tag: z.string().min(1),
+			snapshotIds: z.array(z.string().min(1)).min(1).optional(),
+		})
+		.strict(),
 ]);
 
 const resticCommandRequestSchema = z.object({
@@ -293,6 +302,7 @@ export const agentCapabilitiesSchema = z
 		agentVersion: z.string().optional(),
 		resticVersion: z.string().optional(),
 		restore: z.boolean().optional(),
+		repositoryMirror: z.literal(true).optional().catch(undefined),
 		checkRestore: z.literal(true).optional().catch(undefined),
 		restoreSandboxIssue: restoreSandboxIssueSchema.optional().catch(undefined),
 		restoreSandbox: z.enum(["bubblewrap", "container"]).optional().catch(undefined),
