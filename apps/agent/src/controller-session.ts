@@ -61,11 +61,14 @@ export const createControllerSession = (
 
 	const { trustedRoots, builtinLocal = false, excludedPaths = [] } = options;
 	const trustedRootDescriptors = getTrustedRootDescriptors(trustedRoots);
-	const restoreSandbox =
+	const probe =
 		!builtinLocal && trustedRootDescriptors.some((root) => root.canRestore)
 			? getRestoreSandbox(options.bubblewrapCommand)
 			: undefined;
+	const restoreSandbox = probe?.kind === "unavailable" ? undefined : probe;
+
 	const capabilities: AgentCapabilities = {
+		restoreSandboxIssue: probe?.kind === "unavailable" ? probe.issue : undefined,
 		agentVersion: process.env.ZEROBYTE_AGENT_VERSION ?? "dev",
 		resticVersion: options.resticVersion,
 		restore: builtinLocal || restoreSandbox !== undefined,
@@ -152,7 +155,11 @@ export const createControllerSession = (
 		return Effect.gen(function* () {
 			const wire = yield* Effect.try(() => createAgentMessage(message.type, message.payload));
 			const terminalJobMessage = /^(backup|restore)\.(completed|failed|cancelled)$/.test(message.type);
-			if (!options.updateJobs || !terminalJobMessage) return yield* Queue.offer(outboundQueue, { message, wire });
+			if (
+				!options.updateJobs ||
+				!(terminalJobMessage || (message.type === "restic.commandResult" && message.payload.status !== "chunk"))
+			)
+				return yield* Queue.offer(outboundQueue, { message, wire });
 
 			const sent = yield* Deferred.make<void>();
 			yield* Queue.offer(outboundQueue, { message, wire, sent });
@@ -170,7 +177,14 @@ export const createControllerSession = (
 		builtinLocal,
 		restore: restoreSandbox && {
 			sandbox: restoreSandbox,
-			protectedPaths: [tmpdir(), dirname(paths.resticPassFile), ...paths.defaultExcludes],
+			protectedPaths: [
+				tmpdir(),
+				dirname(paths.resticPassFile),
+				...paths.defaultExcludes,
+				...[...trustedRoots.values()]
+					.filter((root) => root.descriptor.canStoreRepository)
+					.map((root) => root.canonicalPath),
+			],
 		},
 		startJob,
 		trustedRoots,

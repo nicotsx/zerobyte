@@ -1,4 +1,5 @@
-import type { ResticDeps, RetentionPolicy, ResticForgetResponse } from "../types";
+import type { ResticDeps } from "../types";
+import { resticForgetResponseSchema, type RetentionPolicy } from "../restic-dto";
 import { safeJsonParse } from "../../utils/json";
 import { addCommonArgs } from "../helpers/add-common-args";
 import { buildEnv } from "../helpers/build-env";
@@ -74,7 +75,9 @@ export const forget = (
 			}
 
 			const lines = res.stdout.split("\n").filter((line) => line.trim());
-			const result = extra.dryRun ? safeJsonParse<ResticForgetResponse>(lines.at(-1) ?? "[]") : null;
+			const result = extra.dryRun
+				? yield* Effect.try(() => resticForgetResponseSchema.parse(safeJsonParse(lines.at(-1) ?? "[]")))
+				: null;
 			return { success: true, data: result };
 		}).pipe(
 			Effect.catch((error): Effect.Effect<never, AnyResticError | ResticForgetCommandError> => {

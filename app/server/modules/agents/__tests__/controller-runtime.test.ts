@@ -1,13 +1,14 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Effect } from "effect";
+import { Effect, Exit } from "effect";
 import { logger } from "@zerobyte/core/node";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { fromPartial } from "@total-typescript/shoehorn";
 import {
 	AGENT_PROTOCOL_VERSION,
 	MAX_AGENT_TRUSTED_ROOTS,
+	RESTIC_COMMAND_RESULT_CHUNK_SIZE,
 	SUPPORTED_AGENT_PROTOCOL_MAX_VERSION,
 	SUPPORTED_AGENT_PROTOCOL_MIN_VERSION,
 	createAgentMessage,
@@ -16,10 +17,11 @@ import {
 	type AgentMessage,
 	type FilesystemCommand,
 	type FilesystemCommandResponsePayload,
+	type ResticCommandResponsePayload,
 	type RestoreRunPayload,
 } from "@zerobyte/contracts/agent-protocol";
 import { createTrustedRootRegistry, getTrustedRootDescriptors } from "../../../../../apps/agent/src/trusted-roots";
-import type { AgentConnectionData } from "../controller/connection";
+import type { AgentConnectionData, ResticCommandRequest } from "../controller/connection";
 import type { AgentController } from "../controller/server";
 import type { AgentIdentity } from "../helpers/tokens";
 import { LOCAL_AGENT_ID, LOCAL_AGENT_KIND, LOCAL_AGENT_NAME } from "../constants";
@@ -83,7 +85,7 @@ const backupPayload = {
 	scheduleId: "schedule-1",
 	organizationId: "org-1",
 	source: { rootId: "root", relativePath: "tmp" },
-	repositoryConfig: { backend: "local" as const, path: "/tmp/repository" },
+	repositoryConfig: { backend: "rest" as const, url: "https://repo.test" },
 	options: {
 		oneFileSystem: false,
 		excludePatterns: null,
@@ -105,7 +107,7 @@ const restorePayload = fromPartial<RestoreRunPayload>({
 	repositoryId: "repo-1",
 	snapshotId: "snapshot-1",
 	target: "/tmp/restore",
-	repositoryConfig: { backend: "local", path: "/tmp/repository" },
+	repositoryConfig: { backend: "rest", url: "https://repo.test" },
 	runtime: { password: "password" },
 	options: { organizationId: "org-1" },
 });
@@ -1006,6 +1008,319 @@ describe("Dispatch", () => {
 
 		await deliver(controller, newSocket, createAgentMessage("filesystem.commandResult", response));
 		await expect(result).resolves.toEqual(response);
+
+		await run(controller.stop);
+	});
+});
+
+describe("Restic commands", () => {
+	const remoteData = {
+		id: "connection-restic",
+		agentId: "agent-restic",
+		organizationId: "org-1",
+		agentName: "Agent restic",
+		agentKind: "remote",
+		credentialVersion: 1,
+	} satisfies AgentConnectionData;
+
+	const resticRequest = {
+		organizationId: "org-1",
+		repositoryConfig: { backend: "local", trustedRootId: "disk", path: "repo" },
+		runtime: { password: "password" },
+		command: { name: "restic.snapshots" },
+	} satisfies ResticCommandRequest;
+
+	const sentResticCommands = (socket: TestSocket) =>
+		sentMessages(socket).flatMap((message) => (message.type === "restic.command" ? [message.payload] : []));
+
+	const startRemoteAgent = async (controller: AgentController, socket: TestSocket) => {
+		await connect(controller, socket, remoteData);
+		await markReady(controller, socket, {
+			...readyPayload,
+			capabilities: { trustedRoots: [{ id: "disk", label: "Disk", canBackup: false, canStoreRepository: true }] },
+		});
+	};
+
+	const deliverResticResult = (
+		controller: AgentController,
+		socket: TestSocket,
+		payload: ResticCommandResponsePayload,
+	) => deliver(controller, socket, createAgentMessage("restic.commandResult", payload));
+
+	test("sends the command to the owning agent and resolves with the decoded result", async () => {
+		mockServe();
+
+		const { controller } = await startController();
+		const socket = createSocket(remoteData.id, remoteData.agentId);
+
+		await startRemoteAgent(controller, socket);
+
+		const result = run(controller.runResticCommand(remoteData.agentId, resticRequest));
+		await vi.waitFor(() => expect(sentResticCommands(socket)).toHaveLength(1));
+
+		const sent = sentResticCommands(socket)[0]!;
+		expect(sent).toEqual({ ...resticRequest, commandId: sent.commandId });
+
+		await deliverResticResult(controller, socket, {
+			commandId: sent.commandId,
+			status: "success",
+			data: JSON.stringify([{ id: "snapshot-1" }]),
+		});
+		await expect(result).resolves.toEqual([{ id: "snapshot-1" }]);
+
+		await run(controller.stop);
+	});
+
+	test("acks each chunk and reassembles chunked results before decoding them", async () => {
+		mockServe();
+
+		const { controller } = await startController();
+		const socket = createSocket(remoteData.id, remoteData.agentId);
+
+		await startRemoteAgent(controller, socket);
+
+		const result = run(controller.runResticCommand(remoteData.agentId, resticRequest));
+		await vi.waitFor(() => expect(sentResticCommands(socket)).toHaveLength(1));
+
+		const { commandId } = sentResticCommands(socket)[0]!;
+		const json = JSON.stringify({ snapshots: ["alpha", "beta"] });
+
+		const resultAcks = () => sentMessages(socket).filter((message) => message.type === "restic.resultAck");
+
+		await deliverResticResult(controller, socket, { commandId, status: "chunk", data: json.slice(0, 7) });
+		await vi.waitFor(() => expect(resultAcks()).toEqual([{ type: "restic.resultAck", payload: { commandId } }]));
+		await deliverResticResult(controller, socket, { commandId, status: "chunk", data: json.slice(7, 15) });
+		await vi.waitFor(() => expect(resultAcks()).toHaveLength(2));
+		await deliverResticResult(controller, socket, { commandId, status: "success", data: json.slice(15) });
+
+		await expect(result).resolves.toEqual({ snapshots: ["alpha", "beta"] });
+
+		await run(controller.stop);
+	});
+
+	test("cancels the producer when accumulated chunks exceed the 64 Mi character limit", async () => {
+		mockServe();
+		const { controller } = await startController();
+		const socket = createSocket(remoteData.id, remoteData.agentId);
+		await startRemoteAgent(controller, socket);
+
+		const result = run(controller.runResticCommand(remoteData.agentId, resticRequest));
+		const limit = 64 * 1024 * 1024;
+		const rejected = expect(result).rejects.toThrow(`returned more than ${limit} characters`);
+		await vi.waitFor(() => expect(sentResticCommands(socket)).toHaveLength(1));
+		const { commandId } = sentResticCommands(socket)[0]!;
+		const chunk = createAgentMessage("restic.commandResult", {
+			commandId,
+			status: "chunk",
+			data: "x".repeat(RESTIC_COMMAND_RESULT_CHUNK_SIZE),
+		});
+		for (let size = 0; size < limit; size += RESTIC_COMMAND_RESULT_CHUNK_SIZE) {
+			const ack = deferred<string>();
+			socket.send.mockImplementationOnce((message) => {
+				ack.resolve(message);
+				return 1;
+			});
+			await deliver(controller, socket, chunk);
+			expect(JSON.parse(await ack.promise)).toEqual({ type: "restic.resultAck", payload: { commandId } });
+		}
+
+		await deliverResticResult(controller, socket, { commandId, status: "chunk", data: "x" });
+		await rejected;
+		await vi.waitFor(() =>
+			expect(sentMessages(socket).at(-1)).toEqual({ type: "restic.cancel", payload: { commandId } }),
+		);
+		await run(controller.stop);
+	});
+
+	test("rejects incomplete JSON and ignores late results while the next command runs", async () => {
+		mockServe();
+		const { controller } = await startController();
+		const socket = createSocket(remoteData.id, remoteData.agentId);
+		await startRemoteAgent(controller, socket);
+
+		const first = run(controller.runResticCommand(remoteData.agentId, resticRequest));
+		await vi.waitFor(() => expect(sentResticCommands(socket)).toHaveLength(1));
+		const { commandId } = sentResticCommands(socket)[0]!;
+		await deliverResticResult(controller, socket, { commandId, status: "success", data: "[" });
+		await expect(first).rejects.toThrow("returned an invalid result");
+
+		const next = run(controller.runResticCommand(remoteData.agentId, resticRequest));
+		await vi.waitFor(() => expect(sentResticCommands(socket)).toHaveLength(2));
+		const nextId = sentResticCommands(socket)[1]!.commandId;
+		await deliverResticResult(controller, socket, { commandId, status: "success", data: '["late"]' });
+		await deliverResticResult(controller, socket, { commandId: nextId, status: "success", data: '["current"]' });
+		await expect(next).resolves.toEqual(["current"]);
+		await run(controller.stop);
+	});
+
+	test.each([
+		{ resticExitCode: 11, expectedName: "ResticLockError" },
+		{ resticExitCode: 12, expectedName: "ResticError" },
+	])("recreates restic exit code $resticExitCode as a restic error", async ({ resticExitCode, expectedName }) => {
+		mockServe();
+
+		const { controller } = await startController();
+		const socket = createSocket(remoteData.id, remoteData.agentId);
+
+		await startRemoteAgent(controller, socket);
+
+		const result = run(controller.runResticCommand(remoteData.agentId, resticRequest));
+		await vi.waitFor(() => expect(sentResticCommands(socket)).toHaveLength(1));
+
+		const { commandId } = sentResticCommands(socket)[0]!;
+		await deliverResticResult(controller, socket, {
+			commandId,
+			status: "error",
+			error: "restic failed",
+			resticExitCode,
+		});
+
+		await expect(result).rejects.toMatchObject({ name: expectedName, code: resticExitCode });
+
+		await run(controller.stop);
+	});
+
+	test("reports agent failures without a restic exit code as plain errors", async () => {
+		mockServe();
+
+		const { controller } = await startController();
+		const socket = createSocket(remoteData.id, remoteData.agentId);
+
+		await startRemoteAgent(controller, socket);
+
+		const result = run(controller.runResticCommand(remoteData.agentId, resticRequest));
+		await vi.waitFor(() => expect(sentResticCommands(socket)).toHaveLength(1));
+
+		const { commandId } = sentResticCommands(socket)[0]!;
+		await deliverResticResult(controller, socket, { commandId, status: "error", error: "agent exploded" });
+
+		const failure = await result.catch((error: unknown) => error);
+		expect(failure).toBeInstanceOf(Error);
+		expect(failure).toHaveProperty("name", "Error");
+		expect(failure).toHaveProperty("message", "agent exploded");
+
+		await run(controller.stop);
+	});
+
+	test("does not dispatch when the agent is offline or belongs to another organization", async () => {
+		mockServe();
+
+		const { controller } = await startController();
+		const socket = createSocket(remoteData.id, remoteData.agentId);
+
+		await connect(controller, socket, remoteData);
+		await expect(run(controller.runResticCommand(remoteData.agentId, resticRequest))).resolves.toBeNull();
+
+		await markReady(controller, socket);
+		await expect(
+			run(controller.runResticCommand(remoteData.agentId, { ...resticRequest, organizationId: "org-2" })),
+		).resolves.toBeNull();
+		expect(sentResticCommands(socket)).toEqual([]);
+
+		await run(controller.stop);
+	});
+
+	test("distinguishes cancelled, disallowed and update-blocked commands from offline agents", async () => {
+		mockServe();
+		const { controller } = await startController();
+		const socket = createSocket(remoteData.id, remoteData.agentId);
+		await startRemoteAgent(controller, socket);
+
+		const dispatch = (request: ResticCommandRequest) =>
+			run(controller.runResticCommand(remoteData.agentId, request));
+		await expect(dispatch({ ...resticRequest, signal: AbortSignal.abort() })).rejects.toThrow("cancelled");
+		await expect(
+			dispatch({
+				...resticRequest,
+				repositoryConfig: { ...resticRequest.repositoryConfig, trustedRootId: "missing" },
+			}),
+		).rejects.toThrow("storage permissions");
+		agentsServiceMocks.isJobDispatchFenced.mockReturnValueOnce(true);
+		await expect(dispatch(resticRequest)).rejects.toThrow("updating");
+		expect(sentResticCommands(socket)).toEqual([]);
+		await run(controller.stop);
+	});
+
+	test.each([resticRequest.command, { name: "restic.ls", snapshotId: "snapshot-1" }] as const)(
+		"cancels a stalled $name while the agent stays connected",
+		async (command) => {
+			vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+			mockServe();
+			const { controller } = await startController();
+			const socket = createSocket(remoteData.id, remoteData.agentId);
+			await startRemoteAgent(controller, socket);
+			const result = run(controller.runResticCommand(remoteData.agentId, { ...resticRequest, command }));
+			const timeout = expect(result).rejects.toThrow("timed out");
+			await vi.advanceTimersByTimeAsync(0);
+			const { commandId } = sentResticCommands(socket)[0]!;
+			await vi.advanceTimersByTimeAsync(300_000);
+			await timeout;
+			expect(sentMessages(socket)).toContainEqual({ type: "restic.cancel", payload: { commandId } });
+			expect(socket.close).not.toHaveBeenCalled();
+			await run(controller.stop);
+		},
+	);
+
+	test("accepts a repository check that finishes after more than a day", async () => {
+		mockServe();
+		const { controller } = await startController();
+		const socket = createSocket(remoteData.id, remoteData.agentId);
+		await startRemoteAgent(controller, socket);
+		vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+
+		const result = Effect.runPromiseExit(
+			controller.runResticCommand(remoteData.agentId, { ...resticRequest, command: { name: "restic.check" } }),
+		);
+		await vi.advanceTimersByTimeAsync(0);
+		const { commandId } = sentResticCommands(socket)[0]!;
+		await vi.advanceTimersByTimeAsync(25 * 60 * 60 * 1000);
+		vi.useRealTimers();
+
+		const response = { success: true, hasErrors: false, output: "", error: null };
+		await deliverResticResult(controller, socket, { commandId, status: "success", data: JSON.stringify(response) });
+		expect(await result).toEqual(Exit.succeed(response));
+		await run(controller.stop);
+	});
+
+	test("aborting a running command sends restic.cancel and fails the command", async () => {
+		mockServe();
+
+		const { controller } = await startController();
+		const socket = createSocket(remoteData.id, remoteData.agentId);
+		const abort = new AbortController();
+
+		await startRemoteAgent(controller, socket);
+
+		const result = run(controller.runResticCommand(remoteData.agentId, { ...resticRequest, signal: abort.signal }));
+		await vi.waitFor(() => expect(sentResticCommands(socket)).toHaveLength(1));
+
+		const { commandId } = sentResticCommands(socket)[0]!;
+		abort.abort();
+
+		await expect(result).rejects.toThrow("Restic command restic.snapshots was cancelled");
+		await vi.waitFor(() =>
+			expect(sentMessages(socket)).toContainEqual({ type: "restic.cancel", payload: { commandId } }),
+		);
+
+		await run(controller.stop);
+	});
+
+	test("pending restic commands fail when the agent session closes", async () => {
+		mockServe();
+
+		const { controller } = await startController();
+		const socket = createSocket(remoteData.id, remoteData.agentId);
+
+		await startRemoteAgent(controller, socket);
+
+		const result = run(controller.runResticCommand(remoteData.agentId, resticRequest));
+		const rejection = expect(result).rejects.toThrow(
+			"Agent session closed before restic command restic.snapshots completed",
+		);
+		await vi.waitFor(() => expect(sentResticCommands(socket)).toHaveLength(1));
+
+		await expect(run(controller.disconnect(remoteData.agentId))).resolves.toBe(true);
+		await rejection;
 
 		await run(controller.stop);
 	});

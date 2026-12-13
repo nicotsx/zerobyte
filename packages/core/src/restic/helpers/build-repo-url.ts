@@ -4,6 +4,8 @@ import { buildRcloneRemotePath } from "./rclone-remote";
 export const buildRepoUrl = (config: RepositoryConfig): string => {
 	switch (config.backend) {
 		case "local":
+			if (config.trustedRootId !== undefined)
+				throw new Error("Repository must be resolved on its owning machine");
 			return config.path;
 		case "s3": {
 			const endpoint = config.endpoint.trim().replace(/\/$/, "");

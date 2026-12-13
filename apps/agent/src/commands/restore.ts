@@ -7,7 +7,7 @@ import { findCommonAncestor, isPathWithin, toMessage } from "@zerobyte/core/util
 import { logger } from "@zerobyte/core/node";
 import type { ControllerCommandContext } from "../context";
 import { sandboxedRestore } from "../restic/restore-sandbox";
-import { resolveRestoreDestination } from "../trusted-roots";
+import { resolveRepositoryConfig, resolveRestoreDestination } from "../trusted-roots";
 
 const REPOSITORY_BASE = process.env.ZEROBYTE_REPOSITORIES_DIR || "/var/lib/zerobyte/repositories";
 const RESTIC_PASS_FILE = process.env.RESTIC_PASS_FILE || "/var/lib/zerobyte/data/restic.pass";
@@ -37,10 +37,10 @@ const getOriginalRestoreRoot = ({ include, exclude }: RestoreRunPayload["options
 };
 
 const resolveRestoreTarget = async (context: ControllerCommandContext, payload: RestoreRunPayload) => {
-	const { target, targetRootId, options, repositoryConfig, runtime } = payload;
+	const { target, targetRootId, options, runtime } = payload;
 	if (context.builtinLocal) {
 		assertAllowedRestoreTarget(target);
-		return { target, deps: context.resticDeps(runtime.password) };
+		return { target, repositoryConfig: payload.repositoryConfig, deps: context.resticDeps(runtime.password) };
 	}
 
 	if (!context.restore) throw new Error("Restore is not allowed on this agent");
@@ -49,11 +49,17 @@ const resolveRestoreTarget = async (context: ControllerCommandContext, payload: 
 	const { sandbox, protectedPaths } = context.restore;
 	const destination = targetRootId ? { rootId: targetRootId, relativePath: target } : (options.include ?? []);
 	const remote = await resolveRestoreDestination(context.trustedRoots, protectedPaths, destination);
+	const repositoryConfig = await resolveRepositoryConfig(context.trustedRoots, payload.repositoryConfig);
+	const repositoryPath = repositoryConfig.backend === "local" ? repositoryConfig.path : undefined;
 	const sftp = repositoryConfig.backend === "sftp" ? repositoryConfig : undefined;
 	return {
 		target: remote.target,
 		originalRoot: sandbox.kind === "bubblewrap" && !targetRootId ? getOriginalRestoreRoot(options) : undefined,
-		deps: { ...context.resticDeps(runtime.password), spawnRestore: sandboxedRestore(sandbox, remote.grants, sftp) },
+		repositoryConfig,
+		deps: {
+			...context.resticDeps(runtime.password),
+			spawnRestore: sandboxedRestore(sandbox, remote.grants, sftp, repositoryPath),
+		},
 	};
 };
 
@@ -70,7 +76,7 @@ export const handleRestoreRunCommand = (context: ControllerCommandContext, paylo
 		const run = Effect.gen(function* () {
 			logger.info(`Starting restore ${payload.restoreId} for snapshot ${payload.snapshotId}`);
 
-			const { target, originalRoot, deps } = yield* Effect.tryPromise({
+			const { target, originalRoot, repositoryConfig, deps } = yield* Effect.tryPromise({
 				try: () => resolveRestoreTarget(context, payload),
 				catch: (error) => error,
 			});
@@ -81,7 +87,7 @@ export const handleRestoreRunCommand = (context: ControllerCommandContext, paylo
 
 			yield* context.offerOutbound({ type: "restore.started", payload: restoreContext });
 
-			const result = yield* restic.restore(payload.repositoryConfig, payload.snapshotId, target, {
+			const result = yield* restic.restore(repositoryConfig, payload.snapshotId, target, {
 				...payload.options,
 				originalRoot,
 				signal: abortController.signal,

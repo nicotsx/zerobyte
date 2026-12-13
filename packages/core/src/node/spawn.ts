@@ -12,17 +12,19 @@ type ExecProps = {
 } & ExecFileOptions;
 
 export const safeExec = async ({ command, args = [], env = {}, input, ...rest }: ExecProps) => {
-	const options = {
-		env: { ...process.env, ...env },
-	};
+	let closed: Promise<void> | undefined;
 
 	try {
 		const execution = promisify(execFile)(command, args, {
-			...options,
+			env: { ...process.env, ...env },
 			...rest,
 			shell: false,
 			encoding: "utf8",
 		});
+
+		if (rest.signal) {
+			closed = new Promise<void>((resolve) => execution.child.once("close", () => resolve()));
+		}
 
 		if (input !== undefined) {
 			execution.child.stdin?.on("error", () => {});
@@ -33,6 +35,7 @@ export const safeExec = async ({ command, args = [], env = {}, input, ...rest }:
 
 		return { exitCode: 0, stdout: stdout.toString(), stderr: stderr.toString(), timedOut: false };
 	} catch (error) {
+		if (rest.signal?.aborted) await closed;
 		const execError = error as ExecException & { killed?: boolean };
 		const timedOut = execError.killed === true && execError.code === null;
 

@@ -44,6 +44,15 @@ export const validateConfigTransferGraph = (payload: ConfigTransferModel) => {
 		payload.backupSchedules.map((schedule) => [schedule.ref, schedule.repositoryRef]),
 	);
 
+	for (const repository of payload.repositories) {
+		if (repository.machineRef !== null) {
+			assertReferenceExists(machineRefs, repository.machineRef, "machine");
+		}
+		if (repository.config.backend !== "local" && repository.machineRef !== null) {
+			throw new Error("Only local repositories can belong to a machine");
+		}
+	}
+
 	for (const volume of payload.volumes) {
 		if (volume.machineRef !== null) {
 			assertReferenceExists(machineRefs, volume.machineRef, "machine");
@@ -53,7 +62,12 @@ export const validateConfigTransferGraph = (payload: ConfigTransferModel) => {
 		}
 	}
 
+	const repositoryOwners = new Map(payload.repositories.map((repo) => [repo.ref, repo.machineRef]));
+	const sourceOwners = new Map(payload.volumes.map((volume) => [volume.ref, volume.machineRef]));
 	for (const schedule of payload.backupSchedules) {
+		const owner = repositoryOwners.get(schedule.repositoryRef);
+		if (owner && owner !== sourceOwners.get(schedule.volumeRef))
+			throw new Error("The source and its agent repository must belong to the same machine");
 		assertReferenceExists(volumeRefs, schedule.volumeRef, "volume");
 		assertReferenceExists(repositoryRefs, schedule.repositoryRef, "repository");
 	}

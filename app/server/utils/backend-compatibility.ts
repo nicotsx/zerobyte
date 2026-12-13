@@ -1,3 +1,4 @@
+import { isAgentRepository } from "@zerobyte/contracts/backup-context";
 import type { RepositoryConfig } from "@zerobyte/core/restic";
 import { cryptoUtils } from "./crypto";
 
@@ -27,15 +28,12 @@ const getBackendConflictGroup = (backend: string): BackendConflictGroup => {
 	}
 };
 
-const hasCompatibleCredentials = async (config1: RepositoryConfig, config2: RepositoryConfig): Promise<boolean> => {
-	const group1 = getBackendConflictGroup(config1.backend);
-	const group2 = getBackendConflictGroup(config2.backend);
-
-	if (!group1 || !group2 || group1 !== group2) {
-		return true;
-	}
-
-	switch (group1) {
+const hasCompatibleCredentials = async (
+	group: NonNullable<BackendConflictGroup>,
+	config1: RepositoryConfig,
+	config2: RepositoryConfig,
+) => {
+	switch (group) {
 		case "s3": {
 			if (
 				(config1.backend === "s3" || config1.backend === "r2") &&
@@ -118,66 +116,18 @@ const hasCompatibleCredentials = async (config1: RepositoryConfig, config2: Repo
 	}
 };
 
-interface CompatibilityResult {
-	repositoryId: string;
-	compatible: boolean;
-	reason: string | null;
-}
+type MirrorRepository = { agentId: string; config: RepositoryConfig };
 
-export const checkMirrorCompatibility = async (
-	primaryConfig: RepositoryConfig,
-	mirrorConfig: RepositoryConfig,
-	mirrorRepositoryId: string,
-): Promise<CompatibilityResult> => {
-	const primaryConflictGroup = getBackendConflictGroup(primaryConfig.backend);
-	const mirrorConflictGroup = getBackendConflictGroup(mirrorConfig.backend);
-
-	if (!primaryConflictGroup || !mirrorConflictGroup) {
-		return {
-			repositoryId: mirrorRepositoryId,
-			compatible: true,
-			reason: null,
-		};
-	}
-
-	if (primaryConflictGroup !== mirrorConflictGroup) {
-		return {
-			repositoryId: mirrorRepositoryId,
-			compatible: true,
-			reason: null,
-		};
-	}
-
-	const compatible = await hasCompatibleCredentials(primaryConfig, mirrorConfig);
-
-	if (compatible) {
-		return {
-			repositoryId: mirrorRepositoryId,
-			compatible: true,
-			reason: null,
-		};
-	}
-
-	let reason = `Both use ${primaryConflictGroup.toUpperCase()} backends with different credentials`;
-	if (primaryConflictGroup === "sftp") {
-		reason = sftpIncompatibilityReason;
-	}
-
-	return {
-		repositoryId: mirrorRepositoryId,
-		compatible: false,
-		reason,
-	};
-};
-
-export const getIncompatibleMirrorError = (mirrorRepoName: string, primaryBackend: string, mirrorBackend: string) => {
-	if (primaryBackend === "sftp" && mirrorBackend === "sftp") {
-		return `Cannot mirror to ${mirrorRepoName}: ${sftpIncompatibilityReason}. Both connections share the same SSH options during copy.`;
-	}
-
-	return (
-		`Cannot mirror to ${mirrorRepoName}: both repositories use the same backend type (${primaryBackend}/${mirrorBackend}) with different credentials. ` +
-		"Restic cannot use different credentials for the same backend in a copy operation. " +
-		"Consider creating a new backup scheduler with the desired destination instead."
-	);
+// The machine running Restic must be able to open both repositories with the same process environment.
+export const getMirrorIncompatibility = async (
+	source: MirrorRepository,
+	mirror: MirrorRepository,
+): Promise<string | null> => {
+	if (isAgentRepository(source) || isAgentRepository(mirror)) return "Mirrors require server repositories.";
+	const group = getBackendConflictGroup(source.config.backend);
+	if (!group || group !== getBackendConflictGroup(mirror.config.backend)) return null;
+	if (await hasCompatibleCredentials(group, source.config, mirror.config)) return null;
+	return group === "sftp"
+		? sftpIncompatibilityReason
+		: `Both use ${group.toUpperCase()} backends with different credentials`;
 };

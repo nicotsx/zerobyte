@@ -1,13 +1,14 @@
 import type { RestoreSandbox } from "./restic/restore-sandbox";
 import type { AgentMessage } from "@zerobyte/contracts/agent-protocol";
-import type { Cause, Effect } from "effect";
+import type { Cause, Effect, Queue } from "effect";
 import type { ResticDeps } from "@zerobyte/core/restic";
 import type { TrustedRootRegistry } from "./trusted-roots";
 import type { BackupScheduleBusy, JobAlreadyRunning, UpdateCommitting } from "./update-jobs";
 
 export type RunningJob =
 	| { kind: "backup"; scheduleId: string; abortController: AbortController }
-	| { kind: "restore"; abortController: AbortController };
+	| { kind: "restore"; abortController: AbortController }
+	| { kind: "restic"; abortController: AbortController; resultAcks: Queue.Queue<void> };
 
 type JobAdmissionError = UpdateCommitting | BackupScheduleBusy | JobAlreadyRunning;
 

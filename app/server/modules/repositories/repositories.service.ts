@@ -1,4 +1,7 @@
-import { repositoryRestic } from "~/server/modules/repositories/repository-restic";
+import { isAgentRepository } from "@zerobyte/contracts/backup-context";
+import { normalizeRelativePath, validateTrustedRoot } from "../volumes/source-discovery";
+import { LOCAL_AGENT_ID } from "../agents/constants";
+import { assertAgentOnline, repositoryRestic } from "~/server/modules/repositories/repository-restic";
 import * as os from "node:os";
 import nodePath from "node:path";
 import { and, eq } from "drizzle-orm";
@@ -30,7 +33,7 @@ import { prepareSnapshotDump } from "./helpers/dump";
 import { emptyRepositoryStats, refreshStoredRepositoryStats } from "./helpers/repository-stats";
 import type { ShortId } from "~/server/utils/branded";
 import { encryptRepositoryConfig, prepareRepositoryConfigUpdate } from "./repository-config-secrets";
-import { presentRepository } from "./repository-presentation";
+import { presentRepository, presentRepositories } from "./repository-presentation";
 import { commands } from "./commands";
 import { getScheduleByIdOrShortId } from "../backups/helpers/backup-schedule-lookups";
 import { taskStore } from "../tasks/tasks.store";
@@ -107,11 +110,39 @@ const findRepository = async (shortId: ShortId) => {
 	});
 };
 
+const requireRepository = async (shortId: ShortId) => {
+	const repository = await findRepository(shortId);
+	if (!repository) throw new NotFoundError("Repository not found");
+	return repository;
+};
+
 const listRepositories = async () => {
 	const organizationId = getOrganizationId();
 	const repositories = await db.query.repositoriesTable.findMany({ where: { organizationId } });
 
-	return repositories.map(presentRepository);
+	return presentRepositories(repositories);
+};
+
+const prepareRepositoryLocation = async (
+	organizationId: string,
+	agentId: string,
+	config: RepositoryConfig,
+	uniqueSubdirectory?: string,
+): Promise<RepositoryConfig> => {
+	if (agentId === LOCAL_AGENT_ID) {
+		if (config.backend !== "local") return config;
+		if (config.trustedRootId !== undefined) {
+			throw new BadRequestError("Repositories on this server use an absolute path, not a trusted root.");
+		}
+		return uniqueSubdirectory ? { ...config, path: `${config.path}/${uniqueSubdirectory}` } : config;
+	}
+
+	if (config.backend !== "local") {
+		throw new BadRequestError("Only local repositories can be stored on another machine.");
+	}
+	await validateTrustedRoot(agentId, config.trustedRootId, organizationId, "repository");
+	const path = [normalizeRelativePath(config.path), uniqueSubdirectory].filter(Boolean).join("/");
+	return { ...config, path: path || "." };
 };
 
 const createRepository = async (
@@ -119,6 +150,7 @@ const createRepository = async (
 	config: RepositoryConfig,
 	compressionMode?: CompressionMode,
 	autoCheckEnabled?: boolean,
+	agentId: string = LOCAL_AGENT_ID,
 ) => {
 	const organizationId = getOrganizationId();
 	const normalizedName = normalizeRequiredName(name);
@@ -132,11 +164,15 @@ const createRepository = async (
 	const resolvedCompressionMode = compressionMode ?? "auto";
 	const resolvedAutoCheckEnabled = autoCheckEnabled ?? true;
 	const bandwidth = bandwidthFields(config);
-	if (config.backend === "local" && !config.isExistingRepository) {
-		config.path = `${config.path}/${shortId}`;
-	}
+	const location = await prepareRepositoryLocation(
+		organizationId,
+		agentId,
+		config,
+		config.isExistingRepository ? undefined : shortId,
+	);
+	assertAgentOnline(agentId);
 
-	const encryptedConfig = await encryptRepositoryConfig(config);
+	const encryptedConfig = await encryptRepositoryConfig(location);
 
 	const [created] = await db
 		.insert(repositoriesTable)
@@ -145,6 +181,7 @@ const createRepository = async (
 			shortId,
 			name: normalizedName,
 			type: config.backend,
+			agentId,
 			config: encryptedConfig,
 			compressionMode: resolvedCompressionMode,
 			autoCheckEnabled: resolvedAutoCheckEnabled,
@@ -158,17 +195,19 @@ const createRepository = async (
 		throw new InternalServerError("Failed to create repository");
 	}
 
-	let error: string | null = null;
+	const resticOps = repositoryRestic(created);
+	let error: unknown = null;
 
-	if (config.isExistingRepository) {
-		const result = await runEffectPromise(repositoryRestic(created).snapshots())
-			.then(() => ({ error: null }))
-			.catch((error) => ({ error }));
-
-		error = result.error;
-	} else {
-		const initResult = await runEffectPromise(repositoryRestic(created).init());
-		error = initResult.error;
+	try {
+		if (location.isExistingRepository) {
+			await runEffectPromise(resticOps.snapshots());
+		} else {
+			const initResult = await runEffectPromise(resticOps.init());
+			error = initResult.error;
+		}
+	} catch (caught) {
+		// Rejections (e.g. the machine refusing the path or going offline) must not leave a half-created repository.
+		error = caught;
 	}
 
 	if (!error) {
@@ -178,7 +217,7 @@ const createRepository = async (
 			.where(and(eq(repositoriesTable.id, id), eq(repositoriesTable.organizationId, organizationId)));
 
 		return {
-			repository: presentRepository(created),
+			repository: await presentRepository(created),
 			status: 201,
 		};
 	}
@@ -192,41 +231,25 @@ const createRepository = async (
 };
 
 const getRepository = async (shortId: ShortId) => {
-	const repository = await findRepository(shortId);
+	const repository = await requireRepository(shortId);
 
-	if (!repository) {
-		throw new NotFoundError("Repository not found");
-	}
-
-	return { repository: presentRepository(repository) };
+	return { repository: await presentRepository(repository) };
 };
 
 const refreshRepositoryStats = async (shortId: ShortId) => {
-	const repository = await findRepository(shortId);
-
-	if (!repository) {
-		throw new NotFoundError("Repository not found");
-	}
+	const repository = await requireRepository(shortId);
 
 	return refreshStoredRepositoryStats(repository);
 };
 
 const getRepositoryStats = async (shortId: ShortId) => {
-	const repository = await findRepository(shortId);
-
-	if (!repository) {
-		throw new NotFoundError("Repository not found");
-	}
+	const repository = await requireRepository(shortId);
 
 	return repository.stats ?? { ...emptyRepositoryStats };
 };
 
 const deleteRepository = async (shortId: ShortId) => {
-	const repository = await findRepository(shortId);
-
-	if (!repository) {
-		throw new NotFoundError("Repository not found");
-	}
+	const repository = await requireRepository(shortId);
 
 	// TODO: Add cleanup logic for the actual restic repository files
 
@@ -251,11 +274,7 @@ const deleteRepository = async (shortId: ShortId) => {
  * @returns List of snapshots
  */
 const listSnapshots = async (shortId: ShortId, backupId?: ShortId) => {
-	const repository = await findRepository(shortId);
-
-	if (!repository) {
-		throw new NotFoundError("Repository not found");
-	}
+	const repository = await requireRepository(shortId);
 
 	const cacheKey = cacheKeys.repository.snapshots(repository.id, backupId);
 	const cached = cache.get<Effect.Success<ReturnType<typeof restic.snapshots>>>(cacheKey);
@@ -282,11 +301,7 @@ const listSnapshotFiles = async (
 	path?: string,
 	options?: { offset?: number; limit?: number },
 ) => {
-	const repository = await findRepository(shortId);
-
-	if (!repository) {
-		throw new NotFoundError("Repository not found");
-	}
+	const repository = await requireRepository(shortId);
 
 	const offset = options?.offset ?? 0;
 	const limit = options?.limit ?? 500;
@@ -349,14 +364,14 @@ const restoreSnapshot = async (
 	options?: Omit<RestoreSnapshotBody, "snapshotId">,
 ) => {
 	const organizationId = getOrganizationId();
-	const repository = await findRepository(shortId);
+	const repository = await requireRepository(shortId);
 
-	if (!repository) {
-		throw new NotFoundError("Repository not found");
-	}
-
+	assertAgentOnline(repository.agentId);
 	const { targetPath, targetAgentId, targetFolder, ...restoreExecutionOptions } = options ?? {};
 	const destination = readRestoreDestination({ targetPath, targetAgentId, targetFolder });
+	if (isAgentRepository(repository) && destination.agentId !== repository.agentId) {
+		throw new BadRequestError("Restore this repository on the machine that stores it.");
+	}
 	const snapshot = await getRepositorySnapshot(repository, snapshotId);
 
 	if (destination.kind === "server") {
@@ -382,10 +397,10 @@ const restoreSnapshot = async (
 
 const dumpSnapshot = async (shortId: ShortId, snapshotId: string, path?: string, kind?: DumpPathKind) => {
 	const organizationId = getOrganizationId();
-	const repository = await findRepository(shortId);
+	const repository = await requireRepository(shortId);
 
-	if (!repository) {
-		throw new NotFoundError("Repository not found");
+	if (isAgentRepository(repository)) {
+		throw new BadRequestError("Snapshot download is not available for repositories stored on another machine.");
 	}
 
 	const releaseLock = await repoMutex.acquireShared(repository.id, `dump:${snapshotId}`);
@@ -472,15 +487,13 @@ const getRepositorySnapshot = async (repository: Repository, snapshotId: string)
 };
 
 const getSnapshotDetails = async (shortId: ShortId, snapshotId: string) => {
-	const repository = await findRepository(shortId);
-	if (!repository) throw new NotFoundError("Repository not found");
+	const repository = await requireRepository(shortId);
 
 	return getRepositorySnapshot(repository, snapshotId);
 };
 
 const getSnapshotDetailsWithRestorePlan = async (shortId: ShortId, snapshotId: string) => {
-	const repository = await findRepository(shortId);
-	if (!repository) throw new NotFoundError("Repository not found");
+	const repository = await requireRepository(shortId);
 
 	const snapshot = await getRepositorySnapshot(repository, snapshotId);
 	const restore = await getSnapshotRestorePlan(repository, snapshot);
@@ -489,11 +502,7 @@ const getSnapshotDetailsWithRestorePlan = async (shortId: ShortId, snapshotId: s
 };
 
 const checkHealth = async (shortId: ShortId) => {
-	const repository = await findRepository(shortId);
-
-	if (!repository) {
-		throw new NotFoundError("Repository not found");
-	}
+	const repository = await requireRepository(shortId);
 
 	const releaseLock = await repoMutex.acquireExclusive(repository.id, "check");
 	try {
@@ -521,12 +530,9 @@ const checkHealth = async (shortId: ShortId) => {
 
 const startDoctor = async (shortId: ShortId) => {
 	const organizationId = getOrganizationId();
-	const repository = await findRepository(shortId);
+	const repository = await requireRepository(shortId);
 
-	if (!repository) {
-		throw new NotFoundError("Repository not found");
-	}
-
+	assertAgentOnline(repository.agentId);
 	const activeDoctorTask = findActiveDoctorTask(organizationId, repository.shortId);
 	if (activeDoctorTask) {
 		throw new ConflictError("Doctor operation already in progress");
@@ -541,12 +547,9 @@ const deleteSnapshot = async (shortId: ShortId, snapshotId: string) => {
 };
 
 const deleteSnapshots = async (shortId: ShortId, snapshotIds: string[]) => {
-	const repository = await findRepository(shortId);
+	const repository = await requireRepository(shortId);
 
-	if (!repository) {
-		throw new NotFoundError("Repository not found");
-	}
-
+	assertAgentOnline(repository.agentId);
 	const command = commands.createDeleteSnapshots({
 		repository,
 		snapshotIds,
@@ -560,12 +563,9 @@ const tagSnapshots = async (
 	snapshotIds: string[],
 	tags: { add?: string[]; remove?: string[]; set?: string[] },
 ) => {
-	const repository = await findRepository(shortId);
+	const repository = await requireRepository(shortId);
 
-	if (!repository) {
-		throw new NotFoundError("Repository not found");
-	}
-
+	assertAgentOnline(repository.agentId);
 	const command = commands.createTagSnapshots({
 		repository,
 		snapshotIds,
@@ -576,11 +576,7 @@ const tagSnapshots = async (
 };
 
 const refreshSnapshots = async (shortId: ShortId) => {
-	const repository = await findRepository(shortId);
-
-	if (!repository) {
-		throw new NotFoundError("Repository not found");
-	}
+	const repository = await requireRepository(shortId);
 
 	cache.delByPrefix(cacheKeys.repository.all(repository.id));
 
@@ -600,23 +596,28 @@ const refreshSnapshots = async (shortId: ShortId) => {
 };
 
 const updateRepository = async (shortId: ShortId, updates: UpdateRepositoryBody) => {
-	const existing = await findRepository(shortId);
-
-	if (!existing) {
-		throw new NotFoundError("Repository not found");
-	}
+	const existing = await requireRepository(shortId);
 
 	const configResult = repositoryConfigSchema.safeParse(updates.config ?? existing.config);
 	if (!configResult.success) {
 		if (updates.config) throw new BadRequestError("Invalid repository configuration");
 		throw new InternalServerError("Invalid repository configuration");
 	}
-	const parsedConfig = configResult.data;
+	let parsedConfig = configResult.data;
 	if (parsedConfig.backend !== existing.type) {
 		throw new BadRequestError("Repository backend cannot be changed");
 	}
 
 	const existingConfig = repositoryConfigSchema.safeParse(existing.config).data ?? existing.config;
+
+	if (updates.config && parsedConfig.backend === "local" && existingConfig.backend === "local") {
+		const locationChanged =
+			parsedConfig.path !== existingConfig.path || parsedConfig.trustedRootId !== existingConfig.trustedRootId;
+
+		if (locationChanged) {
+			parsedConfig = await prepareRepositoryLocation(existing.organizationId, existing.agentId, parsedConfig);
+		}
+	}
 
 	let newName = existing.name;
 	if (updates.name !== undefined) {
@@ -672,15 +673,11 @@ const updateRepository = async (shortId: ShortId, updates: UpdateRepositoryBody)
 		cache.delByPrefix(cacheKeys.repository.all(existing.id));
 	}
 
-	return { repository: presentRepository(updated) };
+	return { repository: await presentRepository(updated) };
 };
 
 const unlockRepository = async (shortId: ShortId) => {
-	const repository = await findRepository(shortId);
-
-	if (!repository) {
-		throw new NotFoundError("Repository not found");
-	}
+	const repository = await requireRepository(shortId);
 
 	const releaseLock = await repoMutex.acquireExclusive(repository.id, "unlock");
 	try {
@@ -700,10 +697,10 @@ const execResticCommand = async (
 	signal?: AbortSignal,
 ) => {
 	const organizationId = getOrganizationId();
-	const repository = await findRepository(shortId);
+	const repository = await requireRepository(shortId);
 
-	if (!repository) {
-		throw new NotFoundError("Repository not found");
+	if (isAgentRepository(repository)) {
+		throw new BadRequestError("Restic commands are not available for repositories stored on another machine.");
 	}
 
 	const repoUrl = buildRepoUrl(repository.config);

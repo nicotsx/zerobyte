@@ -1,4 +1,7 @@
-import { describe, expect, test } from "vitest";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, test, vi } from "vitest";
 import { safeExec, safeSpawn } from "../spawn";
 
 describe("safeExec", () => {
@@ -57,6 +60,39 @@ describe("safeExec", () => {
 			expect(result.timedOut).toBe(false);
 		});
 	});
+
+	test.skipIf(process.platform === "win32")(
+		"waits for child cleanup before returning an abort error",
+		async ({ onTestFinished }) => {
+			const cwd = mkdtempSync(join(tmpdir(), "zerobyte-exec-"));
+			onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
+			const controller = new AbortController();
+			const script = `
+				const { writeFileSync } = require("node:fs");
+				process.on("SIGTERM", () => setTimeout(() => {
+					writeFileSync("finished", "");
+					process.exit(0);
+				}, 100));
+				writeFileSync("ready", "");
+				setTimeout(() => process.exit(1), 3000);
+			`;
+			const execution = safeExec({
+				command: process.execPath,
+				args: ["-e", script],
+				cwd,
+				signal: controller.signal,
+			});
+
+			await vi.waitFor(() => expect(existsSync(join(cwd, "ready"))).toBe(true));
+			controller.abort();
+			await expect(execution).resolves.toMatchObject({
+				exitCode: 1,
+				timedOut: false,
+				stderr: "The operation was aborted",
+			});
+			expect(existsSync(join(cwd, "finished"))).toBe(true);
+		},
+	);
 
 	describe("timeout handling", () => {
 		test("detects timeout and sets timedOut flag", async () => {

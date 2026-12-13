@@ -88,7 +88,10 @@ export function RestoreForm({ repository, snapshot, returnPath }: RestoreFormPro
 
 	const { sourceMachine, queryBasePath, displayBasePath } = snapshot.restore;
 	const source = sourceMachine.status === "available" ? sourceMachine : null;
-	const destinationOptions = getRestoreDestinationOptions(snapshot.restore);
+	const hosted = repository.agentId && repository.agentId !== "local";
+	const destinationOptions = getRestoreDestinationOptions(snapshot.restore).filter(
+		(option) => !hosted || option.id !== "serverFolder",
+	);
 	const availableDestinations = destinationOptions.filter((option) => option.unavailableReason === null);
 
 	const [requestedDestination, setRequestedDestination] = useState<RestoreDestinationId | null>(null);
@@ -198,7 +201,7 @@ export function RestoreForm({ repository, snapshot, returnPath }: RestoreFormPro
 		setSelectedPathKind(null);
 	};
 
-	const canDownload = selectedPathCount <= 1;
+	const canDownload = !hosted && selectedPathCount <= 1;
 	const isRestoreRunning = isRestoring || isRestoreTaskRunning;
 	const restoreSucceeded = finishedRestoreTask?.status === "succeeded";
 	const restoreCancelled = finishedRestoreTask?.status === "cancelled";
@@ -447,8 +450,9 @@ export function RestoreForm({ repository, snapshot, returnPath }: RestoreFormPro
 							</TooltipTrigger>
 							<TooltipContent className={cn({ hidden: canDownload })}>
 								<p>
-									Download is available only for one selected item, or with no selection to download
-									everything.
+									{hosted
+										? "Downloads are unavailable for repositories stored on another machine."
+										: "Download is available only for one selected item, or with no selection to download everything."}
 								</p>
 							</TooltipContent>
 						</Tooltip>

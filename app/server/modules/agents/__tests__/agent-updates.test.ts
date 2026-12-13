@@ -7,6 +7,7 @@ import {
 	SUPPORTED_AGENT_PROTOCOL_MIN_VERSION,
 } from "@zerobyte/contracts/agent-protocol";
 import { AGENT_MAINTENANCE_PATH } from "@zerobyte/contracts/agent-maintenance";
+import { logger } from "@zerobyte/core/node";
 import {
 	AGENT_RELEASE_ATTESTATION_ASSET,
 	AGENT_RELEASE_ATTESTATION_MAX_BYTES,
@@ -674,6 +675,39 @@ test.each([
 	},
 );
 
+test("warns once when an incompatible agent reconnects with the same protocol", async () => {
+	const { identity } = await prepareAgent(AGENT_PROTOCOL_VERSION, "1.3.0", "systemd");
+	const warn = vi.spyOn(logger.effect, "warn");
+	const controller = createAgentController(() => {});
+	const oldProtocol = SUPPORTED_AGENT_PROTOCOL_MIN_VERSION - 1;
+	const newProtocol = SUPPORTED_AGENT_PROTOCOL_MAX_VERSION + 1;
+	await Effect.runPromise(controller.start);
+
+	try {
+		for (const [protocolVersion, reason, warningCount] of [
+			[oldProtocol, "agent_too_old", 1],
+			[oldProtocol, "agent_too_old", 1],
+			[newProtocol, "agent_too_new", 2],
+		] as const) {
+			const data = { ...identity, id: Bun.randomUUIDv7() };
+			const transport = { send: vi.fn(), close: vi.fn() };
+
+			await controller.socket.open(data, transport);
+			await controller.socket.message(
+				data,
+				transport,
+				JSON.stringify({ type: "agent.ready", payload: { protocolVersion } }),
+			);
+
+			await vi.waitFor(() => expect(transport.close).toHaveBeenCalledWith(1002, reason));
+			expect(warn).toHaveBeenCalledTimes(warningCount);
+			expect(warn).toHaveBeenLastCalledWith(expect.stringContaining(reason));
+		}
+	} finally {
+		await Effect.runPromise(controller.stop);
+	}
+});
+
 test("an incompatible startup with invalid metadata still supersedes a queued update", async () => {
 	config.appVersion = "v1.45.0";
 	serveRelease();
@@ -1107,7 +1141,7 @@ test.each(["unconfirmed", "confirmed", "restored snapshot"])(
 					scheduleId: "schedule",
 					organizationId: owner.organizationId,
 					source: { rootId: "root", relativePath: "" },
-					repositoryConfig: { backend: "local", path: "/tmp/repository" },
+					repositoryConfig: { backend: "rest", url: "https://repo.test" },
 					options: {
 						oneFileSystem: false,
 						excludePatterns: null,

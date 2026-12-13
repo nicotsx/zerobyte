@@ -46,16 +46,19 @@ import {
 import { useServerFn } from "@tanstack/react-start";
 import { getServerConstants } from "~/server/lib/functions/server-constants";
 import { useSuspenseQuery } from "@tanstack/react-query";
-
 const formBaseFields = {
 	name: z.string().min(2).max(32),
 	compressionMode: z.enum(COMPRESSION_MODES).optional(),
+	agentId: z.string().optional(),
 	autoCheckEnabled: z.boolean().default(true),
 };
 
 export const formSchema = z
 	.discriminatedUnion("backend", [
-		localRepositoryConfigSchema.extend(formBaseFields),
+		localRepositoryConfigSchema.extend({
+			...formBaseFields,
+			path: z.string().min(1, "Choose a repository directory"),
+		}),
 		s3RepositoryConfigSchema.extend(formBaseFields),
 		r2RepositoryConfigSchema.extend(formBaseFields),
 		gcsRepositoryConfigSchema.extend(formBaseFields),
@@ -83,6 +86,7 @@ type Props = {
 	formId?: string;
 	loading?: boolean;
 	className?: string;
+	agentName?: string | null;
 };
 
 const defaultValuesForType = (repoBase: string) => ({
@@ -109,6 +113,7 @@ export const CreateRepositoryForm = ({
 	formId,
 	loading,
 	className,
+	agentName,
 }: Props) => {
 	const formDefaultValues = initialValues ?? { autoCheckEnabled: true };
 	const getConstants = useServerFn(getServerConstants);
@@ -131,7 +136,6 @@ export const CreateRepositoryForm = ({
 	const backend = useWatch({ control: form.control, name: "backend" });
 	const isExisting = useWatch({ control: form.control, name: "isExistingRepository" });
 	const exactPath = mode === "update" || isExisting === true;
-
 	const [passwordMode, setPasswordMode] = useState<"default" | "custom">(
 		initialValues?.customPassword ? "custom" : "default",
 	);
@@ -184,7 +188,6 @@ export const CreateRepositoryForm = ({
 									const resetValues = {
 										name: currentValues.name,
 										isExistingRepository: currentValues.isExistingRepository,
-										customPassword: currentValues.customPassword,
 										autoCheckEnabled,
 										...backendDefaultValues,
 									};
@@ -221,7 +224,15 @@ export const CreateRepositoryForm = ({
 						</FormItem>
 					)}
 				/>
-
+				{backend === "local" && (
+					<LocalRepositoryForm
+						form={form}
+						exactPath={exactPath}
+						mode={mode}
+						agentName={agentName}
+						repositoryBase={constants.REPOSITORY_BASE}
+					/>
+				)}
 				<FormField
 					control={form.control}
 					name="compressionMode"
@@ -355,7 +366,6 @@ export const CreateRepositoryForm = ({
 					</>
 				)}
 
-				{backend === "local" && <LocalRepositoryForm form={form} exactPath={exactPath} />}
 				{backend === "s3" && <S3RepositoryForm form={form} />}
 				{backend === "r2" && <R2RepositoryForm form={form} />}
 				{backend === "gcs" && <GCSRepositoryForm form={form} />}

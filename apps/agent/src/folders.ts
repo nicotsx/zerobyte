@@ -12,11 +12,12 @@ class SelectionCanceled extends Data.TaggedError("SelectionCanceled") {}
 
 export const listFolders = (configPath: string) =>
 	Effect.map(readConfiguration(configPath), (configuration) =>
-		configuration.roots.map(({ label, path, allowBackup, allowRestore }) => ({
+		configuration.roots.map(({ label, path, allowBackup, allowRestore, allowRepository }) => ({
 			label,
 			path: resolveConfiguredRootPath(path),
 			allowBackup,
 			allowRestore: allowRestore === true,
+			...(allowRepository && { allowRepository: true }),
 		})),
 	);
 
@@ -55,7 +56,11 @@ const uniqueLabel = (name: string, taken: ReadonlySet<string>) => {
 	return label;
 };
 
-const shareFolders = (configPath: string, selectedPaths: ReadonlyArray<string>, access: "backup" | "restore") =>
+const shareFolders = (
+	configPath: string,
+	selectedPaths: ReadonlyArray<string>,
+	permission: "allowBackup" | "allowRestore" | "allowRepository",
+) =>
 	Effect.gen(function* () {
 		const configuration = yield* readConfiguration(configPath);
 		const roots = [...configuration.roots];
@@ -77,7 +82,7 @@ const shareFolders = (configPath: string, selectedPaths: ReadonlyArray<string>, 
 			const index = rootByPath.get(folder);
 			if (index !== undefined) {
 				const existing = roots[index]!;
-				const permission = access === "backup" ? "allowBackup" : "allowRestore";
+
 				if (existing[permission]) continue;
 				roots[index] = { ...existing, [permission]: true };
 			} else {
@@ -87,8 +92,8 @@ const shareFolders = (configPath: string, selectedPaths: ReadonlyArray<string>, 
 					id: randomUUID(),
 					label,
 					path: folder,
-					allowBackup: access === "backup",
-					...(access === "restore" && { allowRestore: true }),
+					allowBackup: false,
+					[permission]: true,
 				});
 				labels.add(label.toLocaleLowerCase());
 			}
@@ -101,7 +106,10 @@ const shareFolders = (configPath: string, selectedPaths: ReadonlyArray<string>, 
 	});
 
 export const addFolders = (configPath: string, selectedPaths: ReadonlyArray<string>) =>
-	shareFolders(configPath, selectedPaths, "backup");
+	shareFolders(configPath, selectedPaths, "allowBackup");
 
 export const allowRestoreFolders = (configPath: string, selectedPaths: ReadonlyArray<string>) =>
-	shareFolders(configPath, selectedPaths, "restore");
+	shareFolders(configPath, selectedPaths, "allowRestore");
+
+export const allowRepositoryFolders = (configPath: string, selectedPaths: ReadonlyArray<string>) =>
+	shareFolders(configPath, selectedPaths, "allowRepository");

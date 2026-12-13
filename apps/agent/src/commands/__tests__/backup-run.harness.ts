@@ -15,8 +15,8 @@ export const createRunPayload = (overrides: Partial<BackupRunPayload> = {}) =>
 		organizationId: "org-1",
 		source: { rootId: "local-filesystem", relativePath: "tmp" },
 		repositoryConfig: {
-			backend: "local",
-			path: "/tmp/repository",
+			backend: "rest",
+			url: "https://repository.example.test/backup",
 		},
 		options: {
 			oneFileSystem: false,

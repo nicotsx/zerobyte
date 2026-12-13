@@ -16,7 +16,7 @@ import { runEffectPromise, toMessage } from "~/server/utils/errors";
 import type { Snapshot } from "@zerobyte/core/restic";
 import type { GetSnapshotDetailsDto, RestoreSnapshotBody } from "../repositories.dto";
 
-type RestoreRepository = Pick<Repository, "id" | "organizationId" | "type">;
+type RestoreRepository = Pick<Repository, "id" | "organizationId" | "type" | "agentId">;
 export type RestoreSnapshot = Pick<Snapshot, "id" | "short_id" | "paths" | "tags">;
 
 export type RestoreDestination =
@@ -56,6 +56,9 @@ export const readRestoreDestination = ({
 const unknownRestoreSourceReason =
 	"This snapshot's source is not on this server. Restore the files to a folder on this server, or download them.";
 
+const unverifiedHostedSourceReason =
+	"Zerobyte could not verify the original source. Choose an approved folder on the machine that stores this repository.";
+
 const nonPosixRestoreReason =
 	"Original location restore is unavailable for this snapshot. Restore it to a custom location instead.";
 
@@ -76,29 +79,31 @@ type LinkedSchedules = Awaited<ReturnType<typeof getLinkedSchedules>>;
 const unavailable = (reason: string) => ({ status: "unavailable" as const, reason });
 
 const resolveSource = async (repository: RestoreRepository, snapshot: RestoreSnapshot, schedules: LinkedSchedules) => {
-	const agentId = schedules[0]?.volume.agentId;
+	const hosted = repository.agentId !== LOCAL_AGENT_ID;
+	const agentId = hosted ? repository.agentId : schedules[0]?.volume.agentId;
 	if (!agentId) return unavailable("Zerobyte could not link this snapshot to a backup job.");
-	if (schedules.some((schedule) => schedule.volume.agentId !== agentId)) {
+	if (!hosted && schedules.some((schedule) => schedule.volume.agentId !== agentId)) {
 		return unavailable("This snapshot is linked to jobs on different machines.");
 	}
 	if (agentId === LOCAL_AGENT_ID) return unavailable("This snapshot has no remote source machine.");
 	if (!serverHasRuntimeFeature("remoteAgents")) return unavailable("Remote agents are disabled.");
-	if (!getBackupRepositoryCompatibility({ agentId }, repository.type).compatible) {
+	if (!getBackupRepositoryCompatibility({ agentId }, repository).compatible) {
 		return unavailable("The source machine cannot access this type of repository.");
 	}
 
 	const scheduleShortIds = schedules
 		.filter((schedule) => schedule.repositoryId === repository.id)
 		.map((schedule) => schedule.shortId);
-	if (
-		!scheduleShortIds.length ||
-		!taskStore.hasCompletedBackupSnapshot({
+	const verified =
+		scheduleShortIds.length > 0 &&
+		schedules.every((schedule) => schedule.volume.agentId === agentId) &&
+		taskStore.hasCompletedBackupSnapshot({
 			organizationId: repository.organizationId,
 			scheduleShortIds,
 			agentId,
 			snapshotId: snapshot.id,
-		})
-	) {
+		});
+	if (!hosted && !verified) {
 		return unavailable("No matching backup run links this snapshot to the current source machine and repository.");
 	}
 
@@ -121,7 +126,7 @@ const resolveSource = async (repository: RestoreRepository, snapshot: RestoreSna
 		);
 	}
 	if (!agentManager.isAgentReady(agent.id)) return { status: "offline" as const, id: agent.id, name: agent.name };
-	return { status: "available" as const, id: agent.id, name: agent.name, roots };
+	return { status: "available" as const, id: agent.id, name: agent.name, roots, verified };
 };
 
 export const sourceOriginalReason = async (agentId: string, organizationId: string, paths: string[]) => {
@@ -187,7 +192,9 @@ const presentSource = async (
 		id: source.id,
 		name,
 		roots: source.roots.map(({ id, label }) => ({ id, label: getSafeAllowedLocationLabel(label) })),
-		originalLocationUnavailableReason: await sourceOriginalReason(source.id, organizationId, paths),
+		originalLocationUnavailableReason: !source.verified
+			? unverifiedHostedSourceReason
+			: await sourceOriginalReason(source.id, organizationId, paths),
 	};
 };
 
@@ -196,7 +203,12 @@ export const getSnapshotRestorePlan = async (repository: RestoreRepository, snap
 	const source = await resolveSource(repository, snapshot, schedules);
 	return {
 		queryBasePath: getRestoreBrowsePath(snapshot.paths),
-		...serverLocations(schedules, snapshot.paths),
+		...(repository.agentId === LOCAL_AGENT_ID
+			? serverLocations(schedules, snapshot.paths)
+			: {
+					displayBasePath: null,
+					serverOriginalLocationUnavailableReason: "Restore on the machine that stores this repository.",
+				}),
 		sourceMachine: await presentSource(source, repository.organizationId, snapshot.paths),
 	};
 };
@@ -220,6 +232,8 @@ export const assertSourceRestoreAccess = async (
 	if (source.status === "offline") {
 		throw new ServiceUnavailableError("The source machine is offline. Reconnect it before restoring.");
 	}
+	if (destination.kind === "source-original" && !source.verified)
+		throw new BadRequestError(unverifiedHostedSourceReason);
 	if (destination.kind === "source-folder" && !source.roots.some((root) => root.id === destination.targetRootId)) {
 		throw new BadRequestError("The selected location does not allow restores");
 	}

@@ -25,7 +25,7 @@ const createRunPayload = (overrides: Partial<RestoreRunPayload> = {}) =>
 		repositoryId: "repo-1",
 		snapshotId: "snapshot-1",
 		target: `${process.cwd()}/restore-target`,
-		repositoryConfig: { backend: "local", path: "/tmp/repository" },
+		repositoryConfig: { backend: "rest", url: "https://repository.example.test/backup" },
 		runtime: { password: "password" },
 		options: { organizationId: "org-1", basePath: "/" },
 		...overrides,

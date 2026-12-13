@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MAX_AGENT_TRUSTED_ROOTS } from "@zerobyte/contracts/agent-protocol";
 import { afterEach, expect, test } from "vitest";
-import { addFolders, allowRestoreFolders, listFolders } from "../folders";
+import { addFolders, allowRepositoryFolders, allowRestoreFolders, listFolders } from "../folders";
 import { runTest } from "./effect-test-support";
 
 const temporary: string[] = [];
@@ -123,4 +123,13 @@ test("enabling restore preserves a backup root's identity and adds new roots wit
 
 	expect(await add([second])).toEqual([second]);
 	expect((await list())[1]).toMatchObject({ allowBackup: true, allowRestore: true });
+});
+
+test("storage permission alone does not grant backups or restores", async () => {
+	const { config, first, list } = await setup();
+	expect(await runTest(allowRepositoryFolders(config, [first]))).toEqual([first]);
+	expect(await runTest(allowRepositoryFolders(config, [first]))).toEqual([]);
+	expect(await list()).toEqual([
+		{ label: "first", path: first, allowBackup: false, allowRestore: false, allowRepository: true },
+	]);
 });
