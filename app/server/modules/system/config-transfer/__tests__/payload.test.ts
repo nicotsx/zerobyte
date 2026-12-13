@@ -332,6 +332,23 @@ describe("config transfer payload graph", () => {
 		expect(encodeCurrentConfigTransferPayload(parseConfigTransferPayload(fixture))).toEqual(fixture);
 	});
 
+	test.each([
+		["  eu-central-1  ", "eu-central-1"],
+		["   ", undefined],
+		["", undefined],
+	])("normalizes the imported S3 signing region %j", async (region, expected) => {
+		const fixture = await loadV3Payload();
+		const repository = fixture.repositories.find(
+			({ config }: { config: RepositoryConfig }) => config.backend === "s3",
+		);
+		repository.config.region = region;
+
+		const payload = parseConfigTransferPayload(fixture);
+		const imported = payload.repositories.find(({ config }) => config.backend === "s3");
+
+		expect(imported?.config).toEqual({ ...repository.config, region: expected });
+	});
+
 	test("requires an explicit machine reference on every v3 repository", async () => {
 		const payload = await loadV3Payload();
 		delete payload.repositories[0].machineRef;
