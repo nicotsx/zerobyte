@@ -1639,6 +1639,7 @@ export type ListRepositoriesResponses = {
             bucket: string;
             accessKeyId: string;
             secretAccessKey: string;
+            region?: string;
             isExistingRepository?: boolean;
             customPassword?: string;
             cacert?: string;
@@ -1827,6 +1828,7 @@ export type CreateRepositoryData = {
             bucket: string;
             accessKeyId: string;
             secretAccessKey: string;
+            region?: string;
             isExistingRepository?: boolean;
             customPassword?: string;
             cacert?: string;
@@ -2082,6 +2084,7 @@ export type GetRepositoryResponses = {
             bucket: string;
             accessKeyId: string;
             secretAccessKey: string;
+            region?: string;
             isExistingRepository?: boolean;
             customPassword?: string;
             cacert?: string;
@@ -2269,6 +2272,7 @@ export type UpdateRepositoryData = {
             bucket: string;
             accessKeyId: string;
             secretAccessKey: string;
+            region?: string;
             isExistingRepository?: boolean;
             customPassword?: string;
             cacert?: string;
@@ -2464,6 +2468,7 @@ export type UpdateRepositoryResponses = {
             bucket: string;
             accessKeyId: string;
             secretAccessKey: string;
+            region?: string;
             isExistingRepository?: boolean;
             customPassword?: string;
             cacert?: string;
@@ -3322,6 +3327,7 @@ export type ListBackupSchedulesResponses = {
                 bucket: string;
                 accessKeyId: string;
                 secretAccessKey: string;
+                region?: string;
                 isExistingRepository?: boolean;
                 customPassword?: string;
                 cacert?: string;
@@ -3805,6 +3811,7 @@ export type GetBackupScheduleResponses = {
                 bucket: string;
                 accessKeyId: string;
                 secretAccessKey: string;
+                region?: string;
                 isExistingRepository?: boolean;
                 customPassword?: string;
                 cacert?: string;
@@ -4261,6 +4268,7 @@ export type GetBackupScheduleForVolumeResponses = {
                 bucket: string;
                 accessKeyId: string;
                 secretAccessKey: string;
+                region?: string;
                 isExistingRepository?: boolean;
                 customPassword?: string;
                 cacert?: string;
@@ -4780,6 +4788,7 @@ export type GetScheduleMirrorsResponses = {
                 bucket: string;
                 accessKeyId: string;
                 secretAccessKey: string;
+                region?: string;
                 isExistingRepository?: boolean;
                 customPassword?: string;
                 cacert?: string;
@@ -5013,6 +5022,7 @@ export type UpdateScheduleMirrorsResponses = {
                 bucket: string;
                 accessKeyId: string;
                 secretAccessKey: string;
+                region?: string;
                 isExistingRepository?: boolean;
                 customPassword?: string;
                 cacert?: string;

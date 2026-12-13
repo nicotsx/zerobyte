@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { addCommonArgs } from "../add-common-args";
 import { buildEnv } from "../build-env";
+import { s3RepositoryConfigSchema } from "../../schemas";
 import type { ResticDeps } from "../../types";
 
 const RESTIC_CACHE_DIR = "/tmp/restic-cache";
@@ -176,6 +177,18 @@ describe("buildEnv", () => {
 
 			expect(env.AWS_ACCESS_KEY_ID).toBe("my-access-key");
 			expect(env.AWS_SECRET_ACCESS_KEY).toBe("my-secret-key");
+		});
+
+		test.each([
+			[" eu-central-1 ", "eu-central-1"],
+			["provider:west", "provider:west"],
+			["  ", undefined],
+			[undefined, undefined],
+		])("uses the signing region %j when set", async (region, expected) => {
+			const config = s3RepositoryConfigSchema.parse({ ...base, region });
+			const env = await buildEnvForTest(config, "org-1");
+
+			expect(env.AWS_DEFAULT_REGION).toBe(expected);
 		});
 
 		test("sets AWS_S3_BUCKET_LOOKUP=dns for Huawei Cloud endpoints", async () => {

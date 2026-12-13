@@ -58,6 +58,21 @@
 			},
 			"compressionMode": "auto",
 			"autoCheckEnabled": false
+		},
+		{
+			"ref": "repository:s3",
+			"machineRef": null,
+			"name": "Fixture Regional S3 Repository",
+			"config": {
+				"backend": "s3",
+				"endpoint": "https://s3.example.test",
+				"bucket": "backups",
+				"accessKeyId": "fixture-access-key",
+				"secretAccessKey": "fixture-secret-key",
+				"region": "eu-central-1"
+			},
+			"compressionMode": "auto",
+			"autoCheckEnabled": false
 		}
 	],
 	"volumes": [

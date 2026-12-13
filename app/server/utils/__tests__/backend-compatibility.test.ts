@@ -67,3 +67,27 @@ test("preserves unrelated backend compatibility and credential rejection", async
 	expect(await getMirrorIncompatibility(server(sftp), server(s3))).toBeNull();
 	expect(await getMirrorIncompatibility(server(sftp), server({ backend: "local", path: "/mirror" }))).toBeNull();
 });
+
+test("requires matching region overrides when a mirror copy opens two S3 endpoints", async () => {
+	const source = {
+		backend: "s3" as const,
+		endpoint: "https://s3.example.com",
+		bucket: "backup",
+		accessKeyId: "access",
+		secretAccessKey: "secret",
+		region: "eu-central-1",
+	};
+	const mirror = { ...source, bucket: "mirror" };
+
+	expect(await getMirrorIncompatibility(server(source), server(mirror))).toBeNull();
+	expect(await getMirrorIncompatibility(server(source), server({ ...mirror, region: "us-east-1" }))).toMatch(
+		/matching signing region overrides/,
+	);
+	expect(await getMirrorIncompatibility(server({ ...mirror, region: undefined }), server(source))).toMatch(
+		/matching signing region overrides/,
+	);
+	expect(await getMirrorIncompatibility(server(source), server({ ...mirror, backend: "r2" }))).toMatch(
+		/matching signing region overrides/,
+	);
+	expect(await getMirrorIncompatibility(server({ backend: "local", path: "/backup" }), server(mirror))).toBeNull();
+});

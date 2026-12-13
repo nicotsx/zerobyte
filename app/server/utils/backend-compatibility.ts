@@ -126,6 +126,13 @@ export const getMirrorIncompatibility = async (
 	if (isAgentRepository(source) || isAgentRepository(mirror)) return "Mirrors require server repositories.";
 	const group = getBackendConflictGroup(source.config.backend);
 	if (!group || group !== getBackendConflictGroup(mirror.config.backend)) return null;
+
+	if (group === "s3") {
+		const sourceRegion = source.config.backend === "s3" ? source.config.region : undefined;
+		const mirrorRegion = mirror.config.backend === "s3" ? mirror.config.region : undefined;
+		if (sourceRegion !== mirrorRegion) return "S3 and R2 mirror copies require matching signing region overrides";
+	}
+
 	if (await hasCompatibleCredentials(group, source.config, mirror.config)) return null;
 	return group === "sftp"
 		? sftpIncompatibilityReason

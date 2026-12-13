@@ -100,7 +100,7 @@ test("imports filesystem ownership and schedules with safe remote reconnection d
 	expect(result.warnings.join("\n")).toContain("Rotate its enrollment token and reconnect");
 });
 
-test("imports agent-owned repositories under their machine and holds dependent schedules for review", async () => {
+test("round-trips agent ownership and S3 signing regions through config transfer", async () => {
 	const session = await createTestSession();
 	const fixture = await loadV3Payload();
 	const result = await importConfig(
@@ -137,6 +137,11 @@ test("imports agent-owned repositories under their machine and holds dependent s
 		JSON.parse(await decryptConfigTransferPayload(exported, fixturePassphrase)),
 	);
 
+	const storedS3 = repositories.find((repository) => repository.name === "Fixture Regional S3 Repository");
+	const exportedS3 = payload.repositories.find((repository) => repository.name === "Fixture Regional S3 Repository");
+
+	expect(storedS3?.config).toMatchObject({ backend: "s3", region: "eu-central-1" });
+	expect(exportedS3?.config).toMatchObject({ backend: "s3", region: "eu-central-1" });
 	expect(payload.repositories.find((repository) => repository.name === "Workstation Repository")?.machineRef).toBe(
 		payload.machines[0]?.ref,
 	);
