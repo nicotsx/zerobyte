@@ -109,7 +109,12 @@ export const repositoryRestic = (repository: Repository) => {
 					customPassword: runtime.password,
 				};
 				return yield* remote(
-					{ name: "restic.copy", destinationConfig, tag, snapshotIds },
+					{
+						name: "restic.copy",
+						destinationConfig,
+						tag,
+						snapshotIds: snapshotIds?.length ? snapshotIds : undefined,
+					},
 					z.object({ success: z.literal(true) }),
 					signal,
 				);

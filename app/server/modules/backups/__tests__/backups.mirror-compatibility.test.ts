@@ -188,9 +188,13 @@ test("only offers network mirrors for an agent disk and requires explicit reassi
 	});
 });
 
-test.each([true, false])(
-	"prepares independent mirror credentials with custom destination password %s",
-	async (custom) => {
+test.each([
+	{ custom: true, snapshotIds: ["snapshot"], expected: ["snapshot"] },
+	{ custom: false, snapshotIds: ["snapshot"], expected: ["snapshot"] },
+	{ custom: false, snapshotIds: [], expected: undefined },
+])(
+	"prepares mirror credentials and selectors with custom password $custom and snapshots $snapshotIds",
+	async ({ custom, snapshotIds, expected }) => {
 		const source = await agentDisk();
 		source.config = {
 			...source.config,
@@ -217,7 +221,7 @@ test.each([true, false])(
 				repositoryRestic(source).copy(destination, {
 					tag: "daily",
 					customResticParams: ["--no-lock"],
-					snapshotIds: ["snapshot"],
+					snapshotIds,
 				}),
 			);
 			expect(password).toHaveBeenCalledTimes(custom ? 0 : 1);
@@ -229,7 +233,7 @@ test.each([true, false])(
 					command: {
 						name: "restic.copy",
 						tag: "daily",
-						snapshotIds: ["snapshot"],
+						snapshotIds: expected,
 						destinationConfig: expect.objectContaining({
 							backend: "rest",
 							password: "auth",
