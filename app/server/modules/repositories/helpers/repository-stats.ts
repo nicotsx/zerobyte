@@ -16,8 +16,7 @@ export const emptyRepositoryStats: ResticStatsDto = {
 };
 
 export const refreshStoredRepositoryStats = async (repository: Repository): Promise<ResticStatsDto> => {
-	const releaseLock = await repoMutex.acquireShared(repository.id, "stats");
-	try {
+	return repoMutex.withShared(repository, "stats", async () => {
 		const stats = await runEffectPromise(repositoryRestic(repository).stats());
 
 		await db
@@ -31,7 +30,5 @@ export const refreshStoredRepositoryStats = async (repository: Repository): Prom
 			);
 
 		return stats;
-	} finally {
-		releaseLock();
-	}
+	});
 };

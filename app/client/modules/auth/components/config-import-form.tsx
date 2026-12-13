@@ -86,6 +86,7 @@ export function ConfigImportForm({ onSuccess }: ConfigImportFormProps) {
 			<div className="space-y-2">
 				<Label htmlFor="export-passphrase">Export passphrase</Label>
 				<SecretInput
+					recognizeReferences={false}
 					id="export-passphrase"
 					value={exportPassphrase}
 					onChange={setExportPassphrase}

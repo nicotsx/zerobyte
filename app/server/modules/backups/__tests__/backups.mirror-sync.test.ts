@@ -737,6 +737,9 @@ describe("syncMirror", () => {
 		]);
 
 		await forgetStarted;
+		expect(repoMutex.isLocked(repository.id)).toBe(false);
+		expect(repoMutex.isLocked(mirrorRepository.id)).toBe(true);
+
 		await waitForExpect(() => {
 			const task = taskStore.findById({ organizationId: TEST_ORG_ID, taskId: result.taskId });
 			expect(task?.progress).toEqual({

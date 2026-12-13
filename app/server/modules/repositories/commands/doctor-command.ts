@@ -140,25 +140,26 @@ const executeDoctor = async (repository: Repository, signal: AbortSignal): Promi
 	const steps: DoctorStep[] = [];
 
 	try {
-		const releaseLock = await repoMutex.acquireExclusive(repository.id, "doctor", signal);
-
-		try {
-			const unlockStep = await runUnlockStep(repository, signal);
-			steps.push(unlockStep);
-			checkAbortSignal(signal);
-
-			const checkStep = await runCheckStep(repository, signal);
-			steps.push(checkStep);
-			checkAbortSignal(signal);
-
-			if (parseCheckOutput(checkStep.output)?.suggest_repair_index) {
-				const repairStep = await runRepairIndexStep(repository, signal);
-				steps.push(repairStep);
+		await repoMutex.withExclusive(
+			repository,
+			"doctor",
+			async () => {
+				const unlockStep = await runUnlockStep(repository, signal);
+				steps.push(unlockStep);
 				checkAbortSignal(signal);
-			}
-		} finally {
-			releaseLock();
-		}
+
+				const checkStep = await runCheckStep(repository, signal);
+				steps.push(checkStep);
+				checkAbortSignal(signal);
+
+				if (parseCheckOutput(checkStep.output)?.suggest_repair_index) {
+					const repairStep = await runRepairIndexStep(repository, signal);
+					steps.push(repairStep);
+					checkAbortSignal(signal);
+				}
+			},
+			signal,
+		);
 
 		const completedAt = Date.now();
 		const doctorResult = createDoctorResult(steps, completedAt);

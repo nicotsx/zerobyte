@@ -26,6 +26,11 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
 	useSearch: () => ({}),
 }));
 
+vi.mock("@tanstack/react-start", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@tanstack/react-start")>()),
+	useServerFn: (fn: unknown) => fn,
+}));
+
 vi.mock("~/server/lib/functions/current-permissions", () => ({
 	currentPermissionsQueryKey: mockCurrentPermissionsQueryKey,
 	getCurrentPermissions: vi.fn(),
@@ -52,7 +57,7 @@ function renderAsOwner(runtime: Runtime, page: React.ReactNode) {
 	});
 	const featureEntries = RUNTIME_FEATURE_KEYS.map((feature) => [feature, hasRuntimeFeature(runtime, feature)]);
 	const currentPermissions: CurrentPermissions = {
-		activeOrganizationId: null,
+		activeOrganizationId: "org-1",
 		permissions: Object.fromEntries(permissionEntries) as CurrentPermissions["permissions"],
 		features: Object.fromEntries(featureEntries) as CurrentPermissions["features"],
 	};
@@ -60,6 +65,9 @@ function renderAsOwner(runtime: Runtime, page: React.ReactNode) {
 	const queryClient = createTestQueryClient();
 	queryClient.setQueryDefaults([], { staleTime: Infinity });
 	queryClient.setQueryData(currentPermissionsQueryKey, currentPermissions);
+	queryClient.setQueryData(["organization-context"], {
+		activeOrganization: { id: currentPermissions.activeOrganizationId, name: "Primary organization" },
+	});
 	queryClient.setQueryData(getSystemInfoQueryKey(), { runtime });
 	queryClient.setQueryData(["passkeys"], []);
 
@@ -110,7 +118,7 @@ test("security hides the password form for accounts without a local password", (
 	expect(screen.getByRole("heading", { level: 2, name: "Passkeys" })).toBeTruthy();
 });
 
-test.each(["server", "desktop"] as const)("recovery offers the key and the config export on %s", (runtime) => {
+test.each(["server", "desktop"] as const)("recovery offers the key, config export and import on %s", (runtime) => {
 	const appContext: AppContext = {
 		user,
 		passwordAuthSupported: runtime === "server",
@@ -119,6 +127,7 @@ test.each(["server", "desktop"] as const)("recovery offers the key and the confi
 	};
 	renderAsOwner(runtime, <OrganizationRecoverySettingsPage appContext={appContext} />);
 
+	expect(screen.getByRole("button", { name: "Import encrypted config" })).toBeTruthy();
 	expect(screen.getByRole("button", { name: "Download recovery key" })).toBeTruthy();
 	expect(screen.getByRole("button", { name: "Export encrypted config" })).toBeTruthy();
 });

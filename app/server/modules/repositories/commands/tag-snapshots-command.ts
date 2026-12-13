@@ -17,17 +17,16 @@ type TagSnapshotsCommandParams = {
 
 const tagSnapshots = async (params: TagSnapshotsCommandParams): Promise<TagSnapshotsTaskResult> => {
 	const repositoryCachePrefix = cacheKeys.repository.all(params.repository.id);
-	const releaseLock = await repoMutex.acquireExclusive(params.repository.id, "tag:snapshots");
-
-	try {
-		const { changes } = await runEffectPromise(
-			repositoryRestic(params.repository).tagSnapshots(params.snapshotIds, params.tags),
-		);
-		taskStore.recordSnapshotTagChanges(params.repository, changes);
-	} finally {
-		cache.delByPrefix(repositoryCachePrefix);
-		releaseLock();
-	}
+	await repoMutex.withExclusive(params.repository, "tag:snapshots", async () => {
+		try {
+			const { changes } = await runEffectPromise(
+				repositoryRestic(params.repository).tagSnapshots(params.snapshotIds, params.tags),
+			);
+			taskStore.recordSnapshotTagChanges(params.repository, changes);
+		} finally {
+			cache.delByPrefix(repositoryCachePrefix);
+		}
+	});
 
 	return { kind: "tagSnapshots", taggedSnapshotIds: params.snapshotIds };
 };

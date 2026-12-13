@@ -1,13 +1,31 @@
 import { and, eq, lte } from "drizzle-orm";
 import { logger } from "@zerobyte/core/node";
+import { NotFoundError } from "http-errors-enhanced";
+import { runEffectPromise } from "../utils/errors";
 import { db } from "../db/db";
 import {
 	repositoryLocksTable,
 	repositoryLockWaitersTable,
+	type Repository,
 	type RepositoryLock,
 	type RepositoryLockWaiter,
 } from "../db/schema";
 import { Effect, Exit, Fiber, Schedule, Scope } from "effect";
+
+type RepositoryIdentity = Pick<Repository, "id" | "shortId" | "organizationId">;
+
+type LockedOperation<A> = () => Promise<A> | Effect.Effect<A, unknown>;
+
+export const assertRepositoryExists = ({ id, shortId, organizationId }: RepositoryIdentity) => {
+	const existing = db.query.repositoriesTable
+		.findFirst({
+			where: { id, shortId, organizationId },
+			columns: { id: true },
+		})
+		.sync();
+
+	if (!existing) throw new NotFoundError("Repository not found");
+};
 
 type LockType = "shared" | "exclusive";
 
@@ -540,6 +558,71 @@ class RepositoryMutex {
 				},
 			);
 		});
+	}
+
+	private withLocks<A>(
+		acquire: () => Promise<() => void>,
+		repositories: RepositoryIdentity[],
+		run: LockedOperation<A>,
+		signal?: AbortSignal,
+	) {
+		return runEffectPromise(
+			Effect.acquireUseRelease(
+				Effect.tryPromise({ try: acquire, catch: (error) => error }),
+				() =>
+					Effect.suspend(() => {
+						signal?.throwIfAborted();
+						for (const repository of repositories) assertRepositoryExists(repository);
+
+						const result = run();
+						if (Effect.isEffect(result)) return result;
+						return Effect.tryPromise({ try: () => result, catch: (error) => error });
+					}),
+				(release) => Effect.sync(release),
+			),
+		);
+	}
+
+	withShared<A>(repository: RepositoryIdentity, operation: string, run: LockedOperation<A>, signal?: AbortSignal) {
+		return this.withLocks(() => this.acquireShared(repository.id, operation, signal), [repository], run, signal);
+	}
+
+	withExclusive<A>(repository: RepositoryIdentity, operation: string, run: LockedOperation<A>, signal?: AbortSignal) {
+		return this.withLocks(() => this.acquireExclusive(repository.id, operation, signal), [repository], run, signal);
+	}
+
+	withMany<A>(
+		requests: { repository: RepositoryIdentity; type: LockType; operation: string }[],
+		run: LockedOperation<A>,
+		signal?: AbortSignal,
+	) {
+		const locks = requests.map(({ repository, type, operation }) => ({
+			repositoryId: repository.id,
+			type,
+			operation,
+		}));
+		return this.withLocks(
+			() => this.acquireMany(locks, signal),
+			requests.map(({ repository }) => repository),
+			run,
+			signal,
+		);
+	}
+
+	withSharedStream<A extends { completion: Promise<void> }>(
+		repository: RepositoryIdentity,
+		operation: string,
+		open: () => Promise<A>,
+	) {
+		const ready = Promise.withResolvers<A>();
+		const completion = this.withShared(repository, operation, async () => {
+			const stream = await open();
+			ready.resolve({ ...stream, completion });
+			await stream.completion;
+		});
+		void completion.catch(ready.reject);
+
+		return ready.promise;
 	}
 
 	async acquireShared(repositoryId: string, operation: string, signal?: AbortSignal) {

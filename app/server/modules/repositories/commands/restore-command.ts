@@ -29,44 +29,46 @@ const runRestoreTask = async (
 	restoreId: string,
 	signal: AbortSignal,
 ): Promise<RestoreTaskResult> => {
-	const releaseLock = await repoMutex.acquireShared(repository.id, `restore:${restoreId}`, signal);
-	try {
-		// The source or its permissions can change while the task waits for the lock.
-		if (destination.kind !== "server") {
-			await assertSourceRestoreAccess(repository, snapshot, destination);
-		}
+	return repoMutex.withShared(
+		repository,
+		`restore:${restoreId}`,
+		async () => {
+			// The source or its permissions can change while the task waits for the lock.
+			if (destination.kind !== "server") {
+				await assertSourceRestoreAccess(repository, snapshot, destination);
+			}
 
-		const { organizationId } = repository;
-		const started = await agentManager.startRestore(destination.agentId, {
-			payload: {
-				restoreId,
-				organizationId,
-				repositoryId: repository.shortId,
-				snapshotId: snapshot.id,
-				target: destination.target,
-				targetRootId: destination.targetRootId,
-				...(await prepareRepositoryExecution(repository)),
-				options: { ...options, organizationId, basePath: getRestoreBrowsePath(snapshot.paths) },
-			},
-			signal,
-			onProgress: (progress) => taskStore.updateProgress(restoreId, { kind: "restore", progress }),
-		});
-		if (started.status === "unavailable") throw started.error;
+			const { organizationId } = repository;
+			const started = await agentManager.startRestore(destination.agentId, {
+				payload: {
+					restoreId,
+					organizationId,
+					repositoryId: repository.shortId,
+					snapshotId: snapshot.id,
+					target: destination.target,
+					targetRootId: destination.targetRootId,
+					...(await prepareRepositoryExecution(repository)),
+					options: { ...options, organizationId, basePath: getRestoreBrowsePath(snapshot.paths) },
+				},
+				signal,
+				onProgress: (progress) => taskStore.updateProgress(restoreId, { kind: "restore", progress }),
+			});
+			if (started.status === "unavailable") throw started.error;
 
-		const result = await started.result;
-		switch (result.status) {
-			case "completed":
-				return { kind: "restore", result: result.result };
-			case "cancelled":
-				throw new TaskCancelledError(result.message ?? "Restore was cancelled");
-			case "failed":
-				throw new Error(result.error);
-			case "unavailable":
-				throw result.error;
-		}
-	} finally {
-		releaseLock();
-	}
+			const result = await started.result;
+			switch (result.status) {
+				case "completed":
+					return { kind: "restore", result: result.result };
+				case "cancelled":
+					throw new TaskCancelledError(result.message ?? "Restore was cancelled");
+				case "failed":
+					throw new Error(result.error);
+				case "unavailable":
+					throw result.error;
+			}
+		},
+		signal,
+	);
 };
 
 export const createRestoreCommand = (params: RestoreCommandParams) => ({
