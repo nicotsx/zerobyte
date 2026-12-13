@@ -1,4 +1,5 @@
 import { and, eq } from "drizzle-orm";
+import { asShortId } from "~/server/utils/branded";
 import { db } from "../../db/db";
 import { backupSchedulesTable } from "../../db/schema";
 import { readVolume } from "../../db/volume";
@@ -68,6 +69,11 @@ export const mirrorQueries = {
 };
 
 export const repositoryQueries = {
+	findByIdOrShortId: (id: string, organizationId: string) =>
+		db.query.repositoriesTable.findFirst({
+			where: { AND: [{ organizationId }, { OR: [{ id }, { shortId: { eq: asShortId(id) } }] }] },
+		}),
+
 	findById: async (repositoryId: string, organizationId: string) => {
 		return db.query.repositoriesTable.findFirst({
 			where: { AND: [{ id: repositoryId }, { organizationId }] },

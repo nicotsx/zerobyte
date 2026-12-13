@@ -2,6 +2,7 @@ import type { RepositoryConfig } from "@zerobyte/core/restic";
 import { expect, test, vi } from "vitest";
 import { backupsService } from "../backups.service";
 import { withContext } from "~/server/core/request-context";
+import * as backendCompatibility from "~/server/utils/backend-compatibility";
 import { cryptoUtils } from "~/server/utils/crypto";
 import { createTestBackupSchedule } from "~/test/helpers/backup";
 import { TEST_ORG_ID } from "~/test/helpers/organization";
@@ -10,7 +11,7 @@ import { createTestVolume } from "~/test/helpers/volume";
 
 vi.unmock("~/server/utils/crypto");
 
-test("requires removing existing mirrors before switching to an agent repository", async () => {
+const setupMachineChange = async () => {
 	const volume = await createTestVolume({
 		agentId: "nas",
 		sourceKind: "filesystem",
@@ -29,21 +30,59 @@ test("requires removing existing mirrors before switching to an agent repository
 		config: { backend: "local", trustedRootId: "disk", path: "snapshots" },
 	});
 	const schedule = await createTestBackupSchedule({ volumeId: volume.id, repositoryId: primary.id });
-	await withContext({ organizationId: TEST_ORG_ID }, async () => {
-		await backupsService.updateMirrors(schedule.shortId, {
+	const changePrimary = () =>
+		backupsService.updateSchedule(schedule.id, {
+			repositoryId: disk.shortId,
+			cronExpression: schedule.cronExpression,
+			enabled: true,
+			retryDelay: 0,
+			maxRetries: 0,
+		});
+	const addMirror = () =>
+		backupsService.updateMirrors(schedule.shortId, {
 			mirrors: [{ repositoryId: mirror.shortId, enabled: true }],
 		});
-		const move = () =>
-			backupsService.updateSchedule(schedule.id, {
-				repositoryId: disk.shortId,
-				cronExpression: schedule.cronExpression,
-				enabled: true,
-				retryDelay: 0,
-				maxRetries: 0,
-			});
-		await expect(move()).rejects.toThrow("Remove the mirrors");
+	return { schedule, changePrimary, addMirror };
+};
+
+test("requires removing existing mirrors before switching to an agent repository", async () => {
+	const { schedule, changePrimary, addMirror } = await setupMachineChange();
+	await withContext({ organizationId: TEST_ORG_ID }, async () => {
+		await addMirror();
+		await expect(changePrimary()).rejects.toThrow("Remove the mirrors");
 		await backupsService.updateMirrors(schedule.shortId, { mirrors: [] });
-		await move();
+		await changePrimary();
+	});
+});
+
+test("rejects a mirror if the primary changed during validation", async ({ onTestFinished }) => {
+	const { schedule, changePrimary, addMirror } = await setupMachineChange();
+	const check = vi.spyOn(backendCompatibility, "getMirrorIncompatibility").mockImplementationOnce(async () => {
+		await changePrimary();
+		return null;
+	});
+	onTestFinished(() => check.mockRestore());
+
+	await withContext({ organizationId: TEST_ORG_ID }, async () => {
+		await expect(addMirror()).rejects.toThrow("primary repository changed");
+		expect(await backupsService.getMirrors(schedule.id)).toEqual([]);
+	});
+});
+
+test("keeps the original mirrors if saving the replacement list fails", async () => {
+	const { schedule, addMirror } = await setupMachineChange();
+	const next = await createTestRepository();
+	await withContext({ organizationId: TEST_ORG_ID }, async () => {
+		const original = await addMirror();
+		await expect(
+			backupsService.updateMirrors(schedule.id, {
+				mirrors: [
+					{ repositoryId: next.id, enabled: true },
+					{ repositoryId: next.shortId, enabled: true },
+				],
+			}),
+		).rejects.toThrow();
+		expect(await backupsService.getMirrors(schedule.id)).toEqual(original);
 	});
 });
 
