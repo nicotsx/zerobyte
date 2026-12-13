@@ -8,7 +8,6 @@ import type { Volume } from "~/client/lib/types";
 import type { UseFormReturn } from "react-hook-form";
 import type { InternalFormValues } from "./types";
 import { getBackupRepositoryCompatibility } from "@zerobyte/contracts/backup-context";
-import { cn } from "~/client/lib/utils";
 
 type BasicInfoSectionProps = {
 	form: UseFormReturn<InternalFormValues>;
@@ -48,25 +47,27 @@ export const BasicInfoSection = ({ form, volume }: BasicInfoSectionProps) => {
 								<SelectTrigger>
 									<SelectValue placeholder="Select a repository" />
 								</SelectTrigger>
-								<SelectContent>
+								<SelectContent className="max-w-[min(28rem,calc(100vw-2rem))]">
 									{repositoriesData?.map((repo) => {
 										const compatibility = getBackupRepositoryCompatibility(volume, repo);
 										const disabled = !compatibility.compatible;
 
 										return (
-											<SelectItem key={repo.shortId} value={repo.shortId} disabled={disabled}>
+											<SelectItem
+												key={repo.shortId}
+												value={repo.shortId}
+												disabled={disabled}
+												className="[&>span]:min-w-0"
+											>
 												<span className="flex min-w-0 items-start gap-2 py-0.5">
 													<RepositoryIcon backend={repo.type} />
 													<span className="min-w-0">
 														<span className="block truncate">{repo.name}</span>
-														<span
-															className={cn(
-																"block text-xs text-muted-foreground text-pretty",
-																{ hidden: !compatibility.reason },
-															)}
-														>
-															{compatibility.reason}
-														</span>
+														{compatibility.reason && (
+															<span className="block text-xs text-muted-foreground whitespace-normal wrap-anywhere">
+																{compatibility.reason}
+															</span>
+														)}
 													</span>
 												</span>
 											</SelectItem>
