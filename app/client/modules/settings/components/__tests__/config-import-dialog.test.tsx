@@ -93,13 +93,13 @@ async function openDialog() {
 async function fillImport(file = new File(["encrypted-export"], "config.zbex"), passphrase = "export-passphrase") {
 	// Ignore the picker filter so invalid files can exercise validation too.
 	const uploader = userEvent.setup({ applyAccept: false });
-	await uploader.upload(screen.getByLabelText("Encrypted export file"), file);
+	await uploader.upload(screen.getByLabelText("Encrypted export file (.zbex)"), file);
 	// Browser input boundary also exercises programmatic values exceeding maxLength.
 	fireEvent.change(screen.getByLabelText("Export passphrase"), { target: { value: passphrase } });
 	await userEvent.type(screen.getByLabelText(/Type ERASE AND IMPORT/), "ERASE AND IMPORT");
 }
 
-const importButton = () => screen.getByRole("button", { name: "Erase current configuration and import" });
+const importButton = () => screen.getByRole("button", { name: "Erase and import" });
 
 test.each(["owner", "admin"])("allows organization %s to import without instance-admin privileges", (role) => {
 	renderDialog(role);
@@ -116,10 +116,12 @@ test("requires deliberate confirmation and Enter in an input cannot import", asy
 	server.use(http.post("/api/v1/system/config-import", requests));
 	await openDialog();
 
-	expect(screen.getByText("Configuration for Primary organization will be permanently erased")).toBeTruthy();
-	expect(screen.getByText(/Export your current configuration and download its recovery key/)).toBeTruthy();
-	expect(screen.getByText(/Physical backup data and source files are retained/)).toBeTruthy();
-	expect(screen.getByText(/Stop active tasks and successfully unmount network volumes/)).toBeTruthy();
+	expect(
+		screen.getByText("This permanently erases the current configuration, task history, and recovery key."),
+	).toBeTruthy();
+	expect(screen.getByText(/Export your configuration and download your recovery key/)).toBeTruthy();
+	expect(screen.getByText(/Backups and source files stay in place/)).toBeTruthy();
+	expect(screen.getByText(/Stop active tasks and unmount network volumes/)).toBeTruthy();
 	expect(importButton().hasAttribute("disabled")).toBe(true);
 	await fillImport();
 	await userEvent.keyboard("{Enter}");
@@ -151,7 +153,7 @@ test("imports with explicit replacement and keeps returned warnings visible afte
 	expect(screen.queryByRole("dialog")).toBeNull();
 	await userEvent.click(screen.getByRole("button", { name: "Import encrypted config" }));
 	expect((screen.getByLabelText("Export passphrase") as HTMLInputElement).value).toBe("");
-	expect((screen.getByLabelText("Encrypted export file") as HTMLInputElement).files?.length).toBe(0);
+	expect((screen.getByLabelText("Encrypted export file (.zbex)") as HTMLInputElement).files?.length).toBe(0);
 	await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
 	expect(screen.getByText("Schedule Daily was disabled.")).toBeTruthy();
 });
@@ -172,7 +174,7 @@ test.each(["Cancel", "Escape"])("%s closes without importing and clears secrets 
 	expect(requests).not.toHaveBeenCalled();
 	await userEvent.click(screen.getByRole("button", { name: "Import encrypted config" }));
 	expect((screen.getByLabelText("Export passphrase") as HTMLInputElement).value).toBe("");
-	expect((screen.getByLabelText("Encrypted export file") as HTMLInputElement).files?.length).toBe(0);
+	expect((screen.getByLabelText("Encrypted export file (.zbex)") as HTMLInputElement).files?.length).toBe(0);
 	expect(importButton().hasAttribute("disabled")).toBe(true);
 });
 
@@ -218,7 +220,7 @@ test("locks cancellation and duplicate actions throughout file reading and the r
 
 	expect(importButton().hasAttribute("disabled")).toBe(true);
 	expect(screen.getByRole("button", { name: "Cancel" }).hasAttribute("disabled")).toBe(true);
-	expect((screen.getByLabelText("Encrypted export file") as HTMLInputElement).disabled).toBe(true);
+	expect((screen.getByLabelText("Encrypted export file (.zbex)") as HTMLInputElement).disabled).toBe(true);
 	expect((screen.getByLabelText("Export passphrase") as HTMLInputElement).disabled).toBe(true);
 	await userEvent.keyboard("{Escape}");
 	await userEvent.click(importButton());
@@ -257,7 +259,9 @@ test("shows server rejection and allows a deliberately confirmed retry", async (
 
 	expect(await screen.findByText("Stop active tasks before importing.")).toBeTruthy();
 	expect(importButton().hasAttribute("disabled")).toBe(true);
-	expect(screen.getByText("Configuration for Primary organization will be permanently erased")).toBeTruthy();
+	expect(
+		screen.getByText("This permanently erases the current configuration, task history, and recovery key."),
+	).toBeTruthy();
 	server.use(http.post("/api/v1/system/config-import", () => successResponse()));
 	await userEvent.type(screen.getByLabelText(/Type ERASE AND IMPORT/), "ERASE AND IMPORT");
 	await waitFor(() => expect(importButton().hasAttribute("disabled")).toBe(false));
@@ -306,12 +310,8 @@ test("keeps the opening target through file reading and surfaces a cross-tab org
 
 	// A name refresh must not change the identity or named consent captured when opening.
 	setOrganization("org-1", "Renamed organization");
-	expect(
-		screen.getByRole("heading", { name: "Erase and replace configuration for Primary organization" }),
-	).toBeTruthy();
-	expect(
-		screen.getByLabelText("Type ERASE AND IMPORT to confirm permanent erasure of Primary organization"),
-	).toBeTruthy();
+	expect(screen.getByRole("heading", { name: "Replace configuration for Primary organization?" })).toBeTruthy();
+	expect(screen.getByLabelText("Type ERASE AND IMPORT to confirm")).toBeTruthy();
 	read.resolve("encrypted-export");
 
 	expect(
@@ -323,7 +323,7 @@ test("keeps the opening target through file reading and surfaces a cross-tab org
 		replaceExisting: true,
 		expectedOrganizationId: "org-1",
 	});
-	expect((screen.getByLabelText("Encrypted export file") as HTMLInputElement).files?.[0]).toBe(file);
+	expect((screen.getByLabelText("Encrypted export file (.zbex)") as HTMLInputElement).files?.[0]).toBe(file);
 	expect(screen.getByLabelText("Export passphrase")).toHaveProperty("value", "export-passphrase");
 	expect(screen.getByLabelText(/Type ERASE AND IMPORT/)).toHaveProperty("value", "");
 	expect(importButton().hasAttribute("disabled")).toBe(true);
@@ -339,9 +339,9 @@ test("switching organizations discards the old draft and consent", async () => {
 	setOrganization("org-2", "Secondary organization");
 	await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 	await userEvent.click(screen.getByRole("button", { name: "Import encrypted config" }));
-	expect(screen.getByText("Configuration for Secondary organization will be permanently erased")).toBeTruthy();
+	expect(screen.getByText("Replace configuration for Secondary organization?")).toBeTruthy();
 	expect(screen.getByLabelText("Export passphrase")).toHaveProperty("value", "");
-	expect((screen.getByLabelText("Encrypted export file") as HTMLInputElement).files?.length).toBe(0);
+	expect((screen.getByLabelText("Encrypted export file (.zbex)") as HTMLInputElement).files?.length).toBe(0);
 	expect(screen.getByLabelText(/Type ERASE AND IMPORT/)).toHaveProperty("value", "");
 	expect(importButton().hasAttribute("disabled")).toBe(true);
 	expect(requests).not.toHaveBeenCalled();

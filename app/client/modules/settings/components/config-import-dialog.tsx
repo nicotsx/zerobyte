@@ -43,7 +43,6 @@ export function ConfigImportDialog() {
 function OrganizationConfigImportDialog({ organization }: { organization: ImportTarget }) {
 	const permissions = usePermissions();
 
-	const [open, setOpen] = useState(false);
 	const [target, setTarget] = useState<ImportTarget | null>(null);
 	const [importFile, setImportFile] = useState<File | null>(null);
 	const [exportPassphrase, setExportPassphrase] = useState("");
@@ -70,7 +69,6 @@ function OrganizationConfigImportDialog({ organization }: { organization: Import
 
 		clearInputs();
 		setTarget(nextOpen ? { id: organization.id, name: organization.name } : null);
-		setOpen(nextOpen);
 	};
 
 	const handleImport = async () => {
@@ -108,7 +106,7 @@ function OrganizationConfigImportDialog({ organization }: { organization: Import
 
 			setImportResult({ target, warnings: result.warnings });
 			clearInputs();
-			setOpen(false);
+			setTarget(null);
 		} catch (cause) {
 			setError(parseError(cause)?.message || "Failed to import configuration. Please try again.");
 			setConfirmation("");
@@ -122,47 +120,35 @@ function OrganizationConfigImportDialog({ organization }: { organization: Import
 
 	return (
 		<div className="space-y-4">
-			<Dialog open={open} onOpenChange={handleOpenChange}>
+			<Dialog open={target !== null} onOpenChange={handleOpenChange}>
 				<DialogTrigger asChild>
 					<Button variant="outline">
-						<Upload className="size-4" />
+						<Upload className="mr-2 size-4" />
 						Import encrypted config
 					</Button>
 				</DialogTrigger>
 				<DialogContent className="sm:max-w-2xl max-h-[90vh] overflow-y-auto" showCloseButton={!pending}>
 					<DialogHeader>
-						<DialogTitle>Erase and replace configuration for {target?.name}</DialogTitle>
-						<DialogDescription>Import a passphrase-protected Zerobyte export (.zbex).</DialogDescription>
+						<DialogTitle>Replace configuration for {target?.name}?</DialogTitle>
+						<DialogDescription>
+							Stop active tasks and unmount network volumes before importing.
+						</DialogDescription>
 					</DialogHeader>
 
 					<Alert variant="destructive">
-						<AlertTriangle className="size-5" />
-						<AlertTitle>Configuration for {target?.name} will be permanently erased</AlertTitle>
-						<AlertDescription className="space-y-2">
-							<p>
-								This overwrites {target?.name}&apos;s repositories, volume sources, backup schedules,
-								notification destinations, task history, and recovery key with the imported
-								configuration. This cannot be undone.
-							</p>
-							<p>Export your current configuration and download its recovery key before continuing.</p>
-							<p>
-								Physical backup data and source files are retained. Accounts, sign-in settings, and
-								other organizations are kept. Keep the old recovery key to access backups encrypted with
-								it.
-							</p>
+						<AlertTriangle />
+						<AlertTitle>
+							This permanently erases the current configuration, task history, and recovery key.
+						</AlertTitle>
+						<AlertDescription>
+							Export your configuration and download your recovery key first. Backups and source files
+							stay in place, but you may need the old key to access existing backups.
 						</AlertDescription>
 					</Alert>
 
-					<p className="text-sm text-muted-foreground">
-						Stop active tasks and successfully unmount network volumes before importing. Retry unmounting
-						any volumes in an error state. Idle directory and trusted filesystem sources can remain.
-						Imported local paths require review; dependent schedules stay disabled until validated on this
-						server.
-					</p>
-
 					<form onSubmit={(event) => event.preventDefault()} className="space-y-4">
 						<div className="space-y-2">
-							<Label htmlFor="settings-config-file">Encrypted export file</Label>
+							<Label htmlFor="settings-config-file">Encrypted export file (.zbex)</Label>
 							<Input
 								id="settings-config-file"
 								type="file"
@@ -183,15 +169,10 @@ function OrganizationConfigImportDialog({ organization }: { organization: Import
 								maxLength={CONFIG_TRANSFER_PASSPHRASE_MAX_LENGTH}
 								disabled={pending}
 							/>
-							<p className="text-xs text-muted-foreground">
-								Use the export passphrase, not your account password or APP_SECRET.
-							</p>
 						</div>
 
 						<div className="space-y-2">
-							<Label htmlFor="settings-import-confirmation">
-								Type {CONFIRMATION} to confirm permanent erasure of {target?.name}
-							</Label>
+							<Label htmlFor="settings-import-confirmation">Type {CONFIRMATION} to confirm</Label>
 							<Input
 								id="settings-import-confirmation"
 								value={confirmation}
@@ -224,7 +205,7 @@ function OrganizationConfigImportDialog({ organization }: { organization: Import
 								disabled={confirmation !== CONFIRMATION}
 								loading={pending}
 							>
-								Erase current configuration and import
+								Erase and import
 							</Button>
 						</DialogFooter>
 					</form>
@@ -235,7 +216,7 @@ function OrganizationConfigImportDialog({ organization }: { organization: Import
 				<Alert variant={importResult.warnings.length ? "warning" : "default"}>
 					<AlertTitle>Configuration imported for {importResult.target.name}</AlertTitle>
 					<AlertDescription className="space-y-2">
-						<p>Review imported sources and schedules, then download the imported recovery key.</p>
+						<p>Review sources and schedules, then download the new recovery key.</p>
 						{importResult.warnings.length > 0 && (
 							<ul className="list-disc pl-5">
 								{importResult.warnings.map((warning, index) => (

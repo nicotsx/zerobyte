@@ -32,13 +32,13 @@ export function ConfigExportSection({ passwordAuthSupported, hasPassword }: Prop
 		>
 			<SettingRow
 				label="Encrypted export"
-				description="Save your configuration and export passphrase separately so you can recover this organization."
+				description="Keep the export and its passphrase in separate, secure places."
 			>
 				<ConfigExportDialog hasPassword={hasPassword} passwordAuthSupported={passwordAuthSupported} />
 			</SettingRow>
 			<SettingRow
 				label="Encrypted import"
-				description="Permanently erase this organization’s current configuration, task history, and recovery key and replace them with an encrypted export."
+				description="Replace this organization’s configuration and recovery key. This permanently deletes task history."
 			>
 				<ConfigImportDialog />
 			</SettingRow>
