@@ -142,7 +142,7 @@ describe("runTaskLifecycle", () => {
 			taskId: task.id,
 			label: "test task",
 			cancellable: true,
-			prepare: (signal) =>
+			withResources: (signal) =>
 				new Promise<never>((_, reject) => {
 					signal.addEventListener("abort", () => reject(signal.reason), { once: true });
 				}),

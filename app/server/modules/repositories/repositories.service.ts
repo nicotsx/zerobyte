@@ -6,12 +6,7 @@ import * as os from "node:os";
 import nodePath from "node:path";
 import { and, eq } from "drizzle-orm";
 import { BadRequestError, ConflictError, InternalServerError, NotFoundError } from "http-errors-enhanced";
-import {
-	type CompressionMode,
-	type RepositoryConfig,
-	type ResticDumpStream,
-	repositoryConfigSchema,
-} from "@zerobyte/core/restic";
+import { type CompressionMode, type RepositoryConfig, repositoryConfigSchema } from "@zerobyte/core/restic";
 import { isPathWithin } from "@zerobyte/core/utils";
 import { config as appConfig } from "~/server/core/config";
 import { DATABASE_URL, RESTORE_BLOCKED_ROOTS, RESTIC_PASS_FILE } from "~/server/core/constants";
@@ -19,7 +14,7 @@ import { serverEvents } from "~/server/core/events";
 import { getOrganizationId } from "~/server/core/request-context";
 import { logger } from "@zerobyte/core/node";
 import { parseRetentionCategories, type RetentionCategory } from "~/server/utils/retention-categories";
-import { repoMutex } from "../../core/repository-mutex";
+import { assertRepositoryExists, repoMutex } from "../../core/repository-mutex";
 import { db } from "../../db/db";
 import { repositoriesTable, type Repository, type RepositoryInsert } from "../../db/schema";
 import { cache, cacheKeys } from "../../utils/cache";
@@ -116,24 +111,6 @@ const requireRepository = async (shortId: ShortId) => {
 	return repository;
 };
 
-const assertRepositoryExists = (repository: Pick<Repository, "id" | "shortId" | "organizationId">) => {
-	const existing = db
-		.select({ id: repositoriesTable.id })
-		.from(repositoriesTable)
-		.where(
-			and(
-				eq(repositoriesTable.id, repository.id),
-				eq(repositoriesTable.shortId, repository.shortId),
-				eq(repositoriesTable.organizationId, repository.organizationId),
-			),
-		)
-		.get();
-
-	if (!existing) {
-		throw new NotFoundError("Repository not found");
-	}
-};
-
 const listRepositories = async () => {
 	const organizationId = getOrganizationId();
 	const repositories = await db.query.repositoriesTable.findMany({ where: { organizationId } });
@@ -213,15 +190,7 @@ const createRepository = async (
 		throw new InternalServerError("Failed to create repository");
 	}
 
-	const releaseLock = await repoMutex.acquireExclusive(id, "createRepository");
-
-	try {
-		const existing = await db.query.repositoriesTable.findFirst({ where: { id, organizationId } });
-
-		if (!existing) {
-			throw new NotFoundError("Repository was removed before initialization. Retry creating the repository.");
-		}
-
+	return repoMutex.withExclusive(created, "createRepository", async () => {
 		const resticOps = repositoryRestic(created);
 		let error: unknown = null;
 
@@ -255,9 +224,7 @@ const createRepository = async (
 			.where(and(eq(repositoriesTable.id, id), eq(repositoriesTable.organizationId, organizationId)));
 
 		throw new InternalServerError(`Failed to initialize repository: ${errorMessage}`);
-	} finally {
-		releaseLock();
-	}
+	});
 };
 
 const getRepository = async (shortId: ShortId) => {
@@ -281,18 +248,7 @@ const getRepositoryStats = async (shortId: ShortId) => {
 const deleteRepository = async (shortId: ShortId) => {
 	const repository = await requireRepository(shortId);
 
-	const releaseLock = await repoMutex.acquireExclusive(repository.id, "deleteRepository");
-
-	try {
-		const existing = await db.query.repositoriesTable.findFirst({
-			where: { id: repository.id, organizationId: repository.organizationId },
-		});
-
-		if (!existing) {
-			throw new NotFoundError("Repository not found");
-		}
-
-		// TODO: Add cleanup logic for the actual restic repository files
+	return repoMutex.withExclusive(repository, "deleteRepository", async () => {
 		await db
 			.delete(repositoriesTable)
 			.where(
@@ -303,10 +259,19 @@ const deleteRepository = async (shortId: ShortId) => {
 			);
 
 		cache.delByPrefix(cacheKeys.repository.all(repository.id));
-	} finally {
-		releaseLock();
-	}
+	});
 };
+
+const loadSnapshots = (repository: Repository, operation: string, backupId?: ShortId) =>
+	repoMutex.withShared(repository, operation, () =>
+		repositoryRestic(repository)
+			.snapshots(backupId ? { tags: [backupId] } : {})
+			.pipe(
+				Effect.tap((snapshots) =>
+					Effect.sync(() => cache.set(cacheKeys.repository.snapshots(repository.id, backupId), snapshots)),
+				),
+			),
+	);
 
 /**
  * List snapshots for a given repository
@@ -325,17 +290,7 @@ const listSnapshots = async (shortId: ShortId, backupId?: ShortId) => {
 		return cached;
 	}
 
-	const releaseLock = await repoMutex.acquireShared(repository.id, "snapshots");
-	try {
-		const snapshots = await runEffectPromise(
-			repositoryRestic(repository).snapshots(backupId ? { tags: [backupId] } : {}),
-		);
-		cache.set(cacheKey, snapshots);
-
-		return snapshots;
-	} finally {
-		releaseLock();
-	}
+	return loadSnapshots(repository, "snapshots", backupId);
 };
 
 const listSnapshotFiles = async (
@@ -367,8 +322,7 @@ const listSnapshotFiles = async (
 	await runEffectPromise(limiter.take(1));
 
 	try {
-		const releaseLock = await repoMutex.acquireShared(repository.id, `ls:${snapshotId}`);
-		try {
+		return await repoMutex.withShared(repository, `ls:${snapshotId}`, async () => {
 			const result = await runEffectPromise(repositoryRestic(repository).ls(snapshotId, path, offset, limit));
 
 			if (!result.snapshot) {
@@ -393,9 +347,7 @@ const listSnapshotFiles = async (
 			cache.set(cacheKey, result);
 
 			return response;
-		} finally {
-			releaseLock();
-		}
+		});
 	} finally {
 		await runEffectPromise(limiter.release(1));
 	}
@@ -447,11 +399,9 @@ const dumpSnapshot = async (shortId: ShortId, snapshotId: string, path?: string,
 		throw new BadRequestError("Snapshot download is not available for repositories stored on another machine.");
 	}
 
-	const releaseLock = await repoMutex.acquireShared(repository.id, `dump:${snapshotId}`);
-	let dumpStream: ResticDumpStream | null = null;
+	const snapshot = await getRepositorySnapshot(repository, snapshotId);
 
-	try {
-		const snapshot = await getSnapshotDetails(repository.shortId, snapshotId);
+	return repoMutex.withSharedStream(repository, `dump:${snapshotId}`, async () => {
 		const preparedDump = prepareSnapshotDump({
 			snapshotId,
 			snapshotPaths: snapshot.paths,
@@ -480,27 +430,25 @@ const dumpSnapshot = async (shortId: ShortId, snapshotId: string, path?: string,
 			}
 		}
 
-		dumpStream = await runEffectPromise(restic.dump(repository.config, preparedDump.snapshotRef, dumpOptions));
+		const dumpStream = await runEffectPromise(
+			restic.dump(repository.config, preparedDump.snapshotRef, dumpOptions),
+		);
 
-		serverEvents.emit("dump:started", {
-			organizationId,
-			repositoryId: repository.shortId,
-			snapshotId,
-			path: preparedDump.path,
-			filename,
-		});
+		try {
+			serverEvents.emit("dump:started", {
+				organizationId,
+				repositoryId: repository.shortId,
+				snapshotId,
+				path: preparedDump.path,
+				filename,
+			});
 
-		const completion = dumpStream.completion.finally(releaseLock);
-		void completion.catch(() => {});
-
-		return { ...dumpStream, completion, filename, contentType };
-	} catch (error) {
-		if (dumpStream) {
+			return { ...dumpStream, filename, contentType };
+		} catch (error) {
 			dumpStream.abort();
+			throw error;
 		}
-		releaseLock();
-		throw error;
-	}
+	});
 };
 
 const getRepositorySnapshot = async (repository: Repository, snapshotId: string) => {
@@ -510,13 +458,7 @@ const getRepositorySnapshot = async (repository: Repository, snapshotId: string)
 	let snapshots = cache.get<Effect.Success<ReturnType<typeof restic.snapshots>>>(cacheKey);
 
 	if (!snapshots) {
-		const releaseLock = await repoMutex.acquireShared(repository.id, `snapshot_details:${snapshotId}`);
-		try {
-			snapshots = await runEffectPromise(repositoryRestic(repository).snapshots());
-			cache.set(cacheKey, snapshots);
-		} finally {
-			releaseLock();
-		}
+		snapshots = await loadSnapshots(repository, `snapshot_details:${snapshotId}`);
 	}
 
 	const snapshot = snapshots.find((snap) => snap.id === snapshotId || snap.short_id === snapshotId);
@@ -548,8 +490,7 @@ const getSnapshotDetailsWithRestorePlan = async (shortId: ShortId, snapshotId: s
 const checkHealth = async (shortId: ShortId) => {
 	const repository = await requireRepository(shortId);
 
-	const releaseLock = await repoMutex.acquireExclusive(repository.id, "check");
-	try {
+	return repoMutex.withExclusive(repository, "check", async () => {
 		const { hasErrors, error } = await runEffectPromise(repositoryRestic(repository).check());
 
 		await db
@@ -567,9 +508,7 @@ const checkHealth = async (shortId: ShortId) => {
 			);
 
 		return { lastError: error };
-	} finally {
-		releaseLock();
-	}
+	});
 };
 
 const startDoctor = async (shortId: ShortId) => {
@@ -628,19 +567,12 @@ const refreshSnapshots = async (shortId: ShortId) => {
 
 	cache.delByPrefix(cacheKeys.repository.all(repository.id));
 
-	const releaseLock = await repoMutex.acquireShared(repository.id, "refresh");
-	try {
-		const snapshots = await runEffectPromise(repositoryRestic(repository).snapshots());
-		const cacheKey = cacheKeys.repository.snapshots(repository.id);
-		cache.set(cacheKey, snapshots);
+	const snapshots = await loadSnapshots(repository, "refresh");
 
-		return {
-			message: "Snapshot cache cleared and refreshed",
-			count: snapshots.length,
-		};
-	} finally {
-		releaseLock();
-	}
+	return {
+		message: "Snapshot cache cleared and refreshed",
+		count: snapshots.length,
+	};
 };
 
 const updateRepository = async (shortId: ShortId, updates: UpdateRepositoryBody) => {
@@ -727,13 +659,7 @@ const updateRepository = async (shortId: ShortId, updates: UpdateRepositoryBody)
 const unlockRepository = async (shortId: ShortId) => {
 	const repository = await requireRepository(shortId);
 
-	const releaseLock = await repoMutex.acquireExclusive(repository.id, "unlock");
-	try {
-		const result = await runEffectPromise(repositoryRestic(repository).unlock());
-		return result;
-	} finally {
-		releaseLock();
-	}
+	return repoMutex.withExclusive(repository, "unlock", () => repositoryRestic(repository).unlock());
 };
 
 const execResticCommand = async (
@@ -751,42 +677,43 @@ const execResticCommand = async (
 		throw new BadRequestError("Restic commands are not available for repositories stored on another machine.");
 	}
 
-	const releaseLock = await repoMutex.acquireExclusive(repository.id, "execResticCommand", signal);
-
-	try {
-		const existing = await db.query.repositoriesTable.findFirst({
-			where: { id: repository.id, organizationId },
-		});
-
-		if (!existing) {
-			throw new NotFoundError("Repository not found");
-		}
-
-		const repoUrl = buildRepoUrl(existing.config);
-		const env = await buildEnv(existing.config, organizationId, resticDeps);
-
-		try {
-			const resticArgs: string[] = ["--repo", repoUrl, command];
-			if (args && args.length > 0) {
-				resticArgs.push(...args);
-			}
-			addCommonArgs(resticArgs, env, existing.config);
-
-			const result = await safeSpawn({
-				command: "restic",
-				args: resticArgs,
-				env,
-				signal,
-				onStdout,
-				onStderr,
+	return repoMutex.withExclusive(
+		repository,
+		"execResticCommand",
+		async () => {
+			const existing = await db.query.repositoriesTable.findFirst({
+				where: { id: repository.id, organizationId },
 			});
-			return { exitCode: result.exitCode };
-		} finally {
-			await cleanupTemporaryKeys(env, resticDeps);
-		}
-	} finally {
-		releaseLock();
-	}
+
+			if (!existing) {
+				throw new NotFoundError("Repository not found");
+			}
+
+			const repoUrl = buildRepoUrl(existing.config);
+			const env = await buildEnv(existing.config, organizationId, resticDeps);
+
+			try {
+				const resticArgs: string[] = ["--repo", repoUrl, command];
+				if (args && args.length > 0) {
+					resticArgs.push(...args);
+				}
+				addCommonArgs(resticArgs, env, existing.config);
+
+				const result = await safeSpawn({
+					command: "restic",
+					args: resticArgs,
+					env,
+					signal,
+					onStdout,
+					onStderr,
+				});
+				return { exitCode: result.exitCode };
+			} finally {
+				await cleanupTemporaryKeys(env, resticDeps);
+			}
+		},
+		signal,
+	);
 };
 
 const getRetentionCategories = async (repositoryId: ShortId, scheduleId?: ShortId) => {
@@ -813,8 +740,9 @@ const getRetentionCategories = async (repositoryId: ShortId, scheduleId?: ShortI
 			return new Map<string, RetentionCategory[]>();
 		}
 
-		const dryRunResults = await runEffectPromise(
-			repositoryRestic(repository).forget(schedule.retentionPolicy, {
+		const policy = schedule.retentionPolicy;
+		const dryRunResults = await repoMutex.withShared(repository, "retentionPreview", () =>
+			repositoryRestic(repository).forget(policy, {
 				tag: scheduleId,
 				dryRun: true,
 			}),

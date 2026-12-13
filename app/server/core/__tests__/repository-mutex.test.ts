@@ -1,3 +1,5 @@
+import { Effect } from "effect";
+import { createTestRepository } from "~/test/helpers/repository";
 import { describe, expect, test, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { db } from "~/server/db/db";
@@ -11,6 +13,114 @@ const acquireWithin = <T>(promise: Promise<T>, ms = 500) =>
 			setTimeout(() => reject(new Error(`Timed out after ${ms}ms`)), ms);
 		}),
 	]);
+
+describe("repository lock callbacks", () => {
+	test("releases after a synchronous throw, rejected promise or failed Effect", async () => {
+		const repository = await createTestRepository();
+		const failure = new Error("operation failed");
+
+		for (const run of [
+			() => {
+				throw failure;
+			},
+			() => Promise.reject(failure),
+			() => Effect.fail(failure),
+		]) {
+			await expect(repoMutex.withExclusive(repository, "check", run)).rejects.toBe(failure);
+			expect(repoMutex.isLocked(repository.id)).toBe(false);
+		}
+
+		await expect(repoMutex.withShared(repository, "read", () => Effect.succeed(42))).resolves.toBe(42);
+		expect(repoMutex.isLocked(repository.id)).toBe(false);
+	});
+
+	test("holds the lock until the cancelled operation finishes cleanup", async () => {
+		const repository = await createTestRepository();
+		const controller = new AbortController();
+		const started = Promise.withResolvers<void>();
+		const cleanup = Promise.withResolvers<void>();
+
+		const result = repoMutex.withExclusive(
+			repository,
+			"check",
+			async () => {
+				started.resolve();
+				await cleanup.promise;
+				controller.signal.throwIfAborted();
+			},
+			controller.signal,
+		);
+
+		await started.promise;
+		controller.abort();
+		expect(repoMutex.isLocked(repository.id)).toBe(true);
+		cleanup.resolve();
+
+		await expect(result).rejects.toBe(controller.signal.reason);
+		expect(repoMutex.isLocked(repository.id)).toBe(false);
+	});
+
+	test("never invokes a cancelled waiter", async () => {
+		const repository = await createTestRepository();
+		const controller = new AbortController();
+		const run = vi.fn(async () => {});
+
+		await repoMutex.withExclusive(repository, "write", async () => {
+			const waiting = repoMutex.withShared(repository, "read", run, controller.signal);
+			controller.abort();
+			await expect(waiting).rejects.toBe(controller.signal.reason);
+		});
+
+		expect(run).not.toHaveBeenCalled();
+		expect(repoMutex.isLocked(repository.id)).toBe(false);
+	});
+
+	test("releases every lock when a repository no longer matches", async () => {
+		const source = await createTestRepository();
+		const target = await createTestRepository();
+		const run = vi.fn(async () => {});
+
+		await expect(
+			repoMutex.withMany(
+				[
+					{ repository: source, operation: "copy source", type: "shared" },
+					{
+						repository: { ...target, organizationId: "another-org" },
+						operation: "copy target",
+						type: "exclusive",
+					},
+				],
+				run,
+			),
+		).rejects.toMatchObject({ statusCode: 404 });
+
+		expect(run).not.toHaveBeenCalled();
+		expect(repoMutex.isLocked(source.id)).toBe(false);
+		expect(repoMutex.isLocked(target.id)).toBe(false);
+	});
+
+	test("holds a stream lock until completion and propagates open and stream failures", async () => {
+		const repository = await createTestRepository();
+		const error = new Error("download failed");
+
+		await expect(
+			repoMutex.withSharedStream(repository, "dump", async () => {
+				throw error;
+			}),
+		).rejects.toBe(error);
+		expect(repoMutex.isLocked(repository.id)).toBe(false);
+
+		const download = Promise.withResolvers<void>();
+		const stream = await repoMutex.withSharedStream(repository, "dump", async () => ({
+			completion: download.promise,
+		}));
+		expect(repoMutex.isLocked(repository.id)).toBe(true);
+		download.reject(error);
+
+		await expect(stream.completion).rejects.toBe(error);
+		expect(repoMutex.isLocked(repository.id)).toBe(false);
+	});
+});
 
 describe("RepositoryMutex", () => {
 	test("should prioritize waiting exclusive locks over new shared locks", async () => {

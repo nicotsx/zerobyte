@@ -26,12 +26,11 @@ export async function applyRetentionPolicy(plan: ForgetExecutionPlan) {
 	logger.info(`Retention policy applied successfully for repository ${plan.repository.id}`);
 }
 
-export async function executeForget(plan: ForgetExecutionPlan) {
-	const releaseLock = await repoMutex.acquireExclusive(plan.repository.id, `forget:${plan.tag}`, plan.signal);
-
-	try {
-		await applyRetentionPolicy(plan);
-	} finally {
-		releaseLock();
-	}
+export function executeForget(plan: ForgetExecutionPlan) {
+	return repoMutex.withExclusive(
+		plan.repository,
+		`forget:${plan.tag}`,
+		() => applyRetentionPolicy(plan),
+		plan.signal,
+	);
 }

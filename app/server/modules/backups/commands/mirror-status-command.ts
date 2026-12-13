@@ -1,7 +1,8 @@
+import { scheduleQueries } from "../backups.queries";
 import { repositoryRestic } from "~/server/modules/repositories/repository-restic";
 import type { Repository } from "~/server/db/schema";
 import type { TaskResult } from "~/schemas/tasks";
-import { repoMutex } from "../../../core/repository-mutex";
+import { assertRepositoryExists, repoMutex } from "../../../core/repository-mutex";
 import { runEffectPromise } from "../../../utils/errors";
 import { runTaskLifecycle } from "../../tasks/tasks.lifecycle";
 import { taskStore } from "../../tasks/tasks.store";
@@ -31,7 +32,7 @@ const getTaskResource = (plan: MirrorStatusPlan) => {
 
 const getLockRequests = (plan: MirrorStatusPlan, taskId: string) => {
 	const sourceLock = {
-		repositoryId: plan.sourceRepository.id,
+		repository: plan.sourceRepository,
 		type: "shared" as const,
 		operation: `mirror_status_source:${taskId}`,
 	};
@@ -41,7 +42,7 @@ const getLockRequests = (plan: MirrorStatusPlan, taskId: string) => {
 	}
 
 	const mirrorLock = {
-		repositoryId: plan.mirrorRepository.id,
+		repository: plan.mirrorRepository,
 		type: "shared" as const,
 		operation: `mirror_status_mirror:${taskId}`,
 	};
@@ -105,6 +106,10 @@ export const createMirrorStatusCommand = (plan: MirrorStatusPlan) => {
 				return { taskId: activeTask.id, status: "started" as const };
 			}
 
+			scheduleQueries.assertExists(plan.organizationId, plan.scheduleId, plan.scheduleShortId);
+			assertRepositoryExists(plan.sourceRepository);
+			assertRepositoryExists(plan.mirrorRepository);
+
 			const task = taskStore.create({
 				organizationId: plan.organizationId,
 				resourceType: taskResource.resourceType,
@@ -124,10 +129,7 @@ export const createMirrorStatusCommand = (plan: MirrorStatusPlan) => {
 				taskId: task.id,
 				label: "mirror status task",
 				cancellable: true,
-				prepare: (signal) => {
-					const lockRequests = getLockRequests(plan, task.id);
-					return repoMutex.acquireMany(lockRequests, signal);
-				},
+				withResources: (signal, run) => repoMutex.withMany(getLockRequests(plan, task.id), run, signal),
 				run: (signal) => getMirrorStatus(plan, signal),
 			});
 

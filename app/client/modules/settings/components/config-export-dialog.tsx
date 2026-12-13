@@ -99,6 +99,7 @@ export function ConfigExportDialog({ hasPassword, passwordAuthSupported }: Props
 						</Button>
 					</div>
 					<SecretInput
+						recognizeReferences={false}
 						id="config-export-passphrase"
 						value={exportPassphrase}
 						onChange={setExportPassphrase}
@@ -115,6 +116,7 @@ export function ConfigExportDialog({ hasPassword, passwordAuthSupported }: Props
 				<div className="space-y-2">
 					<Label htmlFor="config-export-passphrase-confirmation">Confirm export passphrase</Label>
 					<SecretInput
+						recognizeReferences={false}
 						id="config-export-passphrase-confirmation"
 						value={exportPassphraseConfirmation}
 						onChange={setExportPassphraseConfirmation}

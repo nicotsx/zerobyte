@@ -22,14 +22,10 @@ type DeleteSnapshotsTaskContext = DeleteSnapshotsCommandParams & {
 
 const deleteSnapshots = async (context: DeleteSnapshotsTaskContext): Promise<DeleteSnapshotsTaskResult> => {
 	const repositoryCachePrefix = cacheKeys.repository.all(context.repository.id);
-	const releaseLock = await repoMutex.acquireExclusive(context.repository.id, "delete:snapshots");
-
-	try {
+	await repoMutex.withExclusive(context.repository, "delete:snapshots", async () => {
 		await runEffectPromise(repositoryRestic(context.repository).deleteSnapshots(context.snapshotIds));
 		cache.delByPrefix(repositoryCachePrefix);
-	} finally {
-		releaseLock();
-	}
+	});
 
 	return { kind: "deleteSnapshots", deletedSnapshotIds: context.snapshotIds };
 };

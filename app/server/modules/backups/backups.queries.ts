@@ -1,3 +1,4 @@
+import { NotFoundError } from "http-errors-enhanced";
 import { and, eq } from "drizzle-orm";
 import { asShortId } from "~/server/utils/branded";
 import { db } from "../../db/db";
@@ -7,6 +8,17 @@ import { readVolume } from "../../db/volume";
 type BackupStatusType = "in_progress" | "success" | "warning" | "error";
 
 export const scheduleQueries = {
+	assertExists: (organizationId: string, scheduleId: number, shortId: string) => {
+		const schedule = db.query.backupSchedulesTable
+			.findFirst({
+				where: { organizationId, id: scheduleId, shortId: asShortId(shortId) },
+				columns: { id: true },
+			})
+			.sync();
+
+		if (!schedule) throw new NotFoundError("Backup schedule not found");
+	},
+
 	findById: async (scheduleId: number, organizationId: string) => {
 		const schedule = await db.query.backupSchedulesTable.findFirst({
 			where: { AND: [{ id: scheduleId }, { organizationId }] },

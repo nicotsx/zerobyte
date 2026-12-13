@@ -2,7 +2,7 @@ import { logger } from "@zerobyte/core/node";
 import { ConflictError } from "http-errors-enhanced";
 import type { TaskResult } from "~/schemas/tasks";
 import type { BackupExecutionProgress } from "../../agents/agents-manager";
-import { repoMutex } from "../../../core/repository-mutex";
+import { assertRepositoryExists, repoMutex } from "../../../core/repository-mutex";
 import { toMessage } from "../../../utils/errors";
 import { createTaskProgressBuffer } from "../../tasks/progress-buffer";
 import { runTaskLifecycle, TaskCancelledError, TaskFailedError } from "../../tasks/tasks.lifecycle";
@@ -132,6 +132,9 @@ export const createBackupCommand = (params: BackupCommandParams) => {
 				throw new ConflictError("Backup is already running for this schedule");
 			}
 
+			scheduleQueries.assertExists(ctx.organizationId, scheduleId, scheduleShortId);
+			assertRepositoryExists(ctx.repository);
+
 			const task = taskStore.create({
 				organizationId: ctx.organizationId,
 				resourceType: "backup_schedule",
@@ -159,13 +162,13 @@ export const createBackupCommand = (params: BackupCommandParams) => {
 				nextBackupAt,
 			});
 
-			void runTaskLifecycle({
+			void runTaskLifecycle<BackupTaskResult>({
 				taskId: task.id,
 				label: "backup task",
 				cancellable: true,
-				prepare: async (signal) => {
+				withResources: async (signal, run) => {
 					await scheduleStatusUpdate;
-					return repoMutex.acquireShared(ctx.repository.id, `backup:${ctx.volume.name}`, signal);
+					return repoMutex.withShared(ctx.repository, `backup:${ctx.volume.name}`, run, signal);
 				},
 				onStarted: () => {
 					emitBackupStarted(ctx, scheduleId);

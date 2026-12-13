@@ -141,8 +141,9 @@ function OrganizationConfigImportDialog({ organization }: { organization: Import
 							This permanently erases the current configuration, task history, and recovery key.
 						</AlertTitle>
 						<AlertDescription>
-							Export your configuration and download your recovery key first. Backups and source files
-							stay in place, but you may need the old key to access existing backups.
+							Remote machines will disconnect and need to be enrolled again. Export your configuration and
+							download your recovery key first. Backups and source files stay in place, but you may need
+							the old key to access existing backups.
 						</AlertDescription>
 					</Alert>
 
@@ -161,6 +162,7 @@ function OrganizationConfigImportDialog({ organization }: { organization: Import
 						<div className="space-y-2">
 							<Label htmlFor="settings-export-passphrase">Export passphrase</Label>
 							<SecretInput
+								recognizeReferences={false}
 								id="settings-export-passphrase"
 								value={exportPassphrase}
 								onChange={setExportPassphrase}

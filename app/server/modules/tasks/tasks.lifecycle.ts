@@ -21,13 +21,17 @@ type TaskLifecycleOptions<TResult extends TaskResult> = {
 	taskId: string;
 	label: string;
 	cancellable?: boolean;
-	prepare?: (signal: AbortSignal) => Promise<() => void>;
-	run: (signal: AbortSignal) => Promise<TResult>;
 	onStarted?: (task: ParsedTask) => void | Promise<void>;
 	onSucceeded?: (task: ParsedTask, result: TResult) => void | Promise<void>;
 	beforeFail?: (errorMessage: string) => void | Promise<void>;
 	beforeCancel?: (errorMessage: string, result: TResult | null) => void | Promise<void>;
-};
+} & (
+	| {
+			withResources?: (signal: AbortSignal, run: () => Promise<void>) => Promise<void>;
+			run: (signal: AbortSignal) => Promise<TResult>;
+	  }
+	| { runQueued: (signal: AbortSignal, start: () => Promise<void>) => Promise<TResult> }
+);
 
 const TASK_CANCELLED_ERROR = "Task was cancelled by the user";
 
@@ -152,28 +156,8 @@ export const runTaskLifecycle = async <TResult extends TaskResult>(options: Task
 	const cancellable = options.cancellable === true;
 	const cancelExecution = () => abortController.abort(new TaskCancelledError(TASK_CANCELLED_ERROR));
 	const unregisterExecution = registerTaskExecution(options.taskId, cancelExecution, cancellable);
-	let cleanup: (() => void) | undefined;
 
-	try {
-		cleanup = await options.prepare?.(abortController.signal);
-		abortController.signal.throwIfAborted();
-
-		const startedTask = taskStore.markRunning(options.taskId);
-		await options.onStarted?.(startedTask);
-
-		if (startedTask.cancellationRequested) {
-			cancelExecution();
-		}
-
-		const result = await options.run(abortController.signal);
-		const completedTask = taskStore.complete(options.taskId, result, deferredTerminalEvent);
-		try {
-			await options.onSucceeded?.(completedTask, result);
-		} catch (error) {
-			logger.warn(`Failed to handle successful ${options.label} ${options.taskId}: ${toMessage(error)}`);
-		}
-		taskStore.publishHistoryChanged(completedTask);
-	} catch (error) {
+	const handleError = async (error: unknown) => {
 		if (error instanceof TaskTransitionConflictError) {
 			logTransitionConflict(options.label, options.taskId, error);
 			return;
@@ -193,8 +177,47 @@ export const runTaskLifecycle = async <TResult extends TaskResult>(options: Task
 		}
 
 		await failTask(options, toMessage(error));
+	};
+
+	const start = async () => {
+		abortController.signal.throwIfAborted();
+		const startedTask = taskStore.markRunning(options.taskId);
+		await options.onStarted?.(startedTask);
+
+		if (startedTask.cancellationRequested) cancelExecution();
+	};
+
+	const run = async () => {
+		try {
+			let result: TResult;
+			if ("runQueued" in options) {
+				result = await options.runQueued(abortController.signal, start);
+			} else {
+				await start();
+				result = await options.run(abortController.signal);
+			}
+
+			const completedTask = taskStore.complete(options.taskId, result, deferredTerminalEvent);
+			try {
+				await options.onSucceeded?.(completedTask, result);
+			} catch (error) {
+				logger.warn(`Failed to handle successful ${options.label} ${options.taskId}: ${toMessage(error)}`);
+			}
+			taskStore.publishHistoryChanged(completedTask);
+		} catch (error) {
+			await handleError(error);
+		}
+	};
+
+	try {
+		if ("withResources" in options && options.withResources) {
+			await options.withResources(abortController.signal, run);
+		} else {
+			await run();
+		}
+	} catch (error) {
+		await handleError(error);
 	} finally {
-		cleanup?.();
 		unregisterExecution();
 	}
 };

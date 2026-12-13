@@ -101,6 +101,17 @@ async function fillImport(file = new File(["encrypted-export"], "config.zbex"), 
 
 const importButton = () => screen.getByRole("button", { name: "Erase and import" });
 
+test.each(["env://backup-passphrase", "file://backup-passphrase"])("masks literal passphrase %s", async (value) => {
+	await openDialog();
+	const input = screen.getByLabelText("Export passphrase");
+	fireEvent.change(input, { target: { value } });
+
+	expect(input).toHaveProperty("type", "password");
+	await userEvent.click(screen.getByRole("button", { name: "Show secret" }));
+	expect(input).toHaveProperty("type", "text");
+	expect(input).toHaveProperty("value", value);
+});
+
 test.each(["owner", "admin"])("allows organization %s to import without instance-admin privileges", (role) => {
 	renderDialog(role);
 	expect(screen.getByRole("button", { name: "Import encrypted config" })).toBeTruthy();

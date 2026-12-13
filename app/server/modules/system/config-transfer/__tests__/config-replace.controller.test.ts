@@ -5,10 +5,12 @@ import { tmpdir } from "node:os";
 import * as nodeRuntime from "@zerobyte/core/node";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { Effect } from "effect";
 import { eq } from "drizzle-orm";
 import { config } from "~/server/core/config";
 import { db, sqlite } from "~/server/db/db";
 import {
+	agentsTable,
 	repositoryLocksTable,
 	repositoryLockWaitersTable,
 	tasksTable,
@@ -20,6 +22,11 @@ import { cryptoUtils } from "~/server/utils/crypto";
 import { withContext } from "~/server/core/request-context";
 import * as restorePlan from "~/server/modules/repositories/helpers/restore-plan";
 import { repositoriesService } from "~/server/modules/repositories/repositories.service";
+import { LOCAL_AGENT_ID } from "~/server/modules/agents/constants";
+import { createBackupCommand } from "~/server/modules/backups/commands/backup-command";
+import { commands } from "~/server/modules/backups/commands";
+import { validateBackupExecution } from "~/server/modules/backups/helpers/backup-lifecycle";
+import { restic } from "~/server/core/restic";
 import { agentManager } from "~/server/modules/agents/agents-manager";
 import { cache, cacheKeys } from "~/server/utils/cache";
 import { repoMutex } from "~/server/core/repository-mutex";
@@ -31,6 +38,7 @@ import {
 	fixturePassphrase,
 	loadEncryptedConfig,
 	loadPayload,
+	loadV3Payload,
 	requestConfigImport,
 } from "./config-transfer-test-helpers";
 import { seedConfig } from "./config-transfer-fixture-test-helpers";
@@ -102,6 +110,108 @@ const seedTask = (organizationId: string, status: string) => {
 
 	return id;
 };
+
+test("replacement rejects backup, retention and mirror commands prepared against the old schedule", async () => {
+	const target = await seedTarget();
+	const { organizationId, schedule } = target;
+	const validated = await withContext({ organizationId }, () => validateBackupExecution(schedule.id, true));
+	if (validated.type !== "success") throw new Error("Expected a valid backup");
+
+	const { repository } = validated.context;
+	const mirrorRepository = await db.query.repositoriesTable.findFirst({
+		where: { organizationId, name: "Parity Mirror Repository" },
+	});
+	if (!mirrorRepository) throw new Error("Missing mirror");
+
+	const plan = {
+		organizationId,
+		scheduleId: schedule.id,
+		scheduleShortId: schedule.shortId,
+		targetDisplayName: schedule.name,
+		trigger: "manual" as const,
+		retentionPolicy: { keepDaily: 7 },
+	};
+	const mirror = { ...plan, sourceRepository: repository, mirrorRepository, customResticParams: [] };
+	const prepared = [
+		createBackupCommand({ context: validated.context, manual: true }),
+		commands.createForget({ ...plan, repository }),
+		commands.createMirrorSync(mirror),
+		commands.createMirrorStatus(mirror),
+	];
+
+	expect((await replace(target)).status).toBe(200);
+	for (const command of prepared) {
+		expect(() => command.start()).toThrow("Backup schedule not found");
+	}
+	expect(await db.query.tasksTable.findMany({ where: { organizationId } })).toEqual([]);
+});
+
+test("repeated replacement disconnects only old remote machines and rebinds imported resources", async () => {
+	const target = await seedTarget();
+	const foreign = await createTestSession();
+	const { organizationId } = target;
+	const encrypted = await encryptPayload(await loadV3Payload());
+	const disconnect = vi.spyOn(agentManager, "disconnectAgent").mockReturnValue(Effect.succeed(true));
+	const oldId = crypto.randomUUID();
+	const foreignId = crypto.randomUUID();
+
+	await db.insert(agentsTable).values([
+		{ id: oldId, organizationId, kind: "remote", name: "Remote workstation", credentialHash: "old" },
+		{ id: foreignId, organizationId: foreign.organizationId, kind: "remote", name: "Other" },
+	]);
+	await db.insert(agentsTable).values({ id: LOCAL_AGENT_ID, kind: "local", name: "Local" }).onConflictDoNothing();
+
+	let previousId: string = oldId;
+	for (const attempt of [1, 2]) {
+		expect((await replace(target, encrypted)).status).toBe(200);
+		expect(disconnect).toHaveBeenCalledTimes(attempt);
+		expect(disconnect).toHaveBeenLastCalledWith(previousId);
+
+		const machines = await db.query.agentsTable.findMany({ where: { organizationId } });
+		expect(machines).toHaveLength(1);
+		const [machine] = machines;
+		if (!machine) throw new Error("Missing machine");
+
+		expect(machine.id).not.toBe(previousId);
+		expect(machine).toMatchObject({ name: "Remote workstation", status: "offline", credentialHash: null });
+		expect(
+			await db.query.repositoriesTable.findFirst({
+				where: { organizationId, name: "Workstation Repository" },
+			}),
+		).toMatchObject({ agentId: machine.id });
+		expect(
+			await db.query.volumesTable.findFirst({
+				where: { organizationId, name: "Remote documents" },
+			}),
+		).toMatchObject({ agentId: machine.id });
+		previousId = machine.id;
+	}
+
+	expect(await db.query.agentsTable.findFirst({ where: { id: foreignId } })).toBeDefined();
+	expect(await db.query.agentsTable.findFirst({ where: { id: LOCAL_AGENT_ID } })).toBeDefined();
+});
+
+test("a disconnect failure warns without reporting the committed import as failed", async () => {
+	const target = await seedTarget();
+	const { organizationId } = target;
+	await db.insert(agentsTable).values([
+		{ id: crypto.randomUUID(), organizationId, kind: "remote", name: "One" },
+		{ id: crypto.randomUUID(), organizationId, kind: "remote", name: "Two" },
+	]);
+	const disconnect = vi
+		.spyOn(agentManager, "disconnectAgent")
+		.mockReturnValueOnce(Effect.die(new Error("Disconnect failed")))
+		.mockReturnValue(Effect.succeed(true));
+
+	const response = await replace(target);
+
+	expect(response.status).toBe(200);
+	expect(await response.json()).toMatchObject({
+		warnings: expect.arrayContaining([expect.stringContaining("could not be closed")]),
+	});
+	expect(disconnect).toHaveBeenCalledTimes(2);
+	expect(await db.query.agentsTable.findMany({ where: { organizationId } })).toEqual([]);
+});
 
 test("a restore paused during destination validation cannot start after configuration replacement", async () => {
 	const target = await seedTarget();
@@ -324,6 +434,11 @@ test("replacement rolls back deletions, history and recovery key if inserting fa
 	const target = await seedTarget();
 	const state = await loadConfigState(target.organizationId);
 	const org = await loadRecoveryState(target.organizationId);
+	const machineId = crypto.randomUUID();
+	await db
+		.insert(agentsTable)
+		.values({ id: machineId, organizationId: target.organizationId, kind: "remote", name: "Connected" });
+	const disconnect = vi.spyOn(agentManager, "disconnectAgent").mockReturnValue(Effect.succeed(true));
 	const historyId = seedTask(target.organizationId, "failed");
 	sqlite.run(
 		`CREATE TEMP TRIGGER reject_config_import BEFORE INSERT ON repositories_table WHEN NEW.name = 'Fixture Primary Repository' BEGIN SELECT RAISE(ABORT, 'test insertion failure'); END`,
@@ -331,6 +446,8 @@ test("replacement rolls back deletions, history and recovery key if inserting fa
 
 	try {
 		expect((await replace(target)).status).toBe(500);
+		expect(await db.query.agentsTable.findFirst({ where: { id: machineId } })).toBeDefined();
+		expect(disconnect).not.toHaveBeenCalled();
 		expect(await loadConfigState(target.organizationId)).toEqual(state);
 		expect(await loadRecoveryState(target.organizationId)).toEqual(org);
 		expect(await db.query.tasksTable.findFirst({ where: { id: historyId } })).toBeDefined();
@@ -542,6 +659,32 @@ test("failed repository deletion preserves the configuration and releases its le
 	expect((await replace(target)).status).toBe(200);
 });
 
+test.each([
+	["unlockRepository", "acquireExclusive", "unlock"],
+	["refreshSnapshots", "acquireShared", "snapshots"],
+	["refreshRepositoryStats", "acquireShared", "stats"],
+] as const)("%s rejects a repository replaced before lock acquisition", async (operation, acquire, method) => {
+	const target = await seedTarget();
+	const repository = await db.query.repositoriesTable.findFirst({ where: { organizationId: target.organizationId } });
+	if (!repository) throw new Error("Missing repository");
+
+	const run = vi.spyOn(restic, method);
+	const original = repoMutex[acquire].bind(repoMutex);
+	vi.spyOn(repoMutex, acquire).mockImplementationOnce(async (...args) => {
+		expect((await replace(target)).status).toBe(200);
+		return original(...args);
+	});
+
+	await expect(
+		withContext({ organizationId: target.organizationId }, () =>
+			repositoriesService[operation](repository.shortId),
+		),
+	).rejects.toMatchObject({ statusCode: 404 });
+
+	expect(run).not.toHaveBeenCalled();
+	expect(await db.query.repositoryLocksTable.findFirst({ where: { repositoryId: repository.id } })).toBeUndefined();
+});
+
 test("repository deletion rechecks identity if replacement wins before lease acquisition", async () => {
 	const target = await seedTarget();
 	const repository = await db.query.repositoriesTable.findFirst({ where: { organizationId: target.organizationId } });
@@ -655,7 +798,7 @@ test("repository creation cannot initialize an orphan after replacement wins bef
 		withContext({ organizationId: target.organizationId }, () =>
 			repositoriesService.createRepository("Orphan repository", { backend: "local", path: "/tmp/orphan" }),
 		),
-	).rejects.toThrow("removed before initialization");
+	).rejects.toThrow("Repository not found");
 
 	expect(execute).not.toHaveBeenCalled();
 	expect(spawn).not.toHaveBeenCalled();
