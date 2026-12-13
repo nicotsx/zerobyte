@@ -1,3 +1,4 @@
+import { restoreSandboxIssues } from "@zerobyte/contracts/agent-protocol";
 import { trustedRootDescriptorSchema } from "@zerobyte/contracts/volumes";
 import { z } from "zod";
 import { getSafeAllowedLocationLabel, getSafePresentationText } from "~/lib/safe-presentation-label";
@@ -8,6 +9,7 @@ export const publicAgentCapabilitiesSchema = z.object({
 	platform: z.string().nullable(),
 	agentVersion: z.string().nullable(),
 	resticVersion: z.string().nullable(),
+	restoreSandboxError: z.string().optional(),
 	connectionSecurity: z.enum(["secure", "insecure"]).nullable(),
 	trustedRoots: z.array(trustedRootDescriptorSchema),
 });
@@ -17,6 +19,9 @@ export const presentAgentCapabilities = (capabilities: AgentCapabilities) => ({
 	platform: getSafePresentationText(capabilities.platform, 128),
 	agentVersion: getSafePresentationText(capabilities.agentVersion, 128),
 	resticVersion: getSafePresentationText(capabilities.resticVersion, 128),
+	restoreSandboxError: capabilities.restoreSandboxIssue
+		? restoreSandboxIssues[capabilities.restoreSandboxIssue]
+		: undefined,
 	connectionSecurity: capabilities.connectionSecurity ?? null,
 	trustedRoots: (capabilities.trustedRoots ?? []).map((root) => ({
 		id: root.id,

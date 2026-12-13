@@ -1,4 +1,4 @@
-import { AGENT_PROTOCOL_VERSION } from "@zerobyte/contracts/agent-protocol";
+import { AGENT_PROTOCOL_VERSION, restoreSandboxIssues } from "@zerobyte/contracts/agent-protocol";
 import { basename, resolve } from "node:path";
 import { logger } from "@zerobyte/core/node";
 import { Command, InvalidArgumentError } from "commander";
@@ -230,17 +230,20 @@ program
 					);
 				}
 				const sandbox = getRestoreSandbox(bubblewrap?.command);
-				if (!sandbox && process.platform === "linux" && (!bubblewrap || bubblewrap.bundledDirectory)) {
-					yield* Console.log(
-						"The temporary Bubblewrap probe failed. Check TMPDIR execution and Linux namespaces. Verify the running service on the restore page.",
-					);
+				if (sandbox.kind !== "unavailable") {
+					yield* Console.log(`Remote restore isolation: ${sandbox.kind}`);
 					return;
 				}
-				yield* Console.log(
-					sandbox
-						? `Remote restore isolation: ${sandbox.kind}`
-						: "Remote restore unavailable. Check Bubblewrap execution and Linux namespace permissions.",
-				);
+
+				const summary = bubblewrap?.bundledDirectory
+					? "The temporary Bubblewrap probe failed."
+					: "Remote restore check failed.";
+				yield* Console.log(`${summary} ${restoreSandboxIssues[sandbox.issue]}`);
+				if (sandbox.detail) yield* Console.log(sandbox.detail);
+				if (bubblewrap?.bundledDirectory && sandbox.issue === "execution") {
+					yield* Console.log("Retry with TMPDIR set to a directory that allows execution.");
+				}
+				yield* Console.log("Backups remain available. Check the running agent in Settings → Machines.");
 			}).pipe(Effect.scoped),
 		),
 	);

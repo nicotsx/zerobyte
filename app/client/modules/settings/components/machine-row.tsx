@@ -142,6 +142,17 @@ export function MachineRow({
 		);
 	}
 
+	if (!isLocal && presence === "online" && capabilities.restoreSandboxError) {
+		notices.push(
+			<MachineNotice key="restore" tone="warning" icon={<TriangleAlert />} title="Remote restore unavailable">
+				<p>
+					{capabilities.restoreSandboxError} Run <code>sudo zerobyte-agent check</code> on this machine for
+					details. Backups remain available.
+				</p>
+			</MachineNotice>,
+		);
+	}
+
 	if (isInsecure) {
 		notices.push(
 			<MachineNotice key="insecure" tone="warning" icon={<ShieldOff />} title="Insecure HTTP">

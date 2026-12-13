@@ -439,7 +439,9 @@ test.each([
 	"advertises capabilities from its configured roots, builtinLocal=%s, allowBackup=%s, allowRestore=%s, sandbox=%s",
 	async (builtinLocal, allowBackup, allowRestore, supported, restore) => {
 		vi.spyOn(sandbox, "getRestoreSandbox").mockReturnValue(
-			supported && { kind: supported, command: "/fixture/bwrap" },
+			supported
+				? { kind: supported, command: "/fixture/bwrap" }
+				: { kind: "unavailable", issue: "namespaces", detail: "/private/probe" },
 		);
 		const roots =
 			allowBackup === undefined
@@ -463,6 +465,7 @@ test.each([
 				agentVersion: process.env.ZEROBYTE_AGENT_VERSION ?? "dev",
 				resticVersion: "0.18.1",
 				restore,
+				...(!builtinLocal && allowRestore && !supported && { restoreSandboxIssue: "namespaces" }),
 				...(!builtinLocal && restore && { restoreSandbox: supported, checkRestore: true }),
 				trustedRoots: [...trustedRoots.values()].map((root) => root.descriptor),
 			});

@@ -61,11 +61,14 @@ export const createControllerSession = (
 
 	const { trustedRoots, builtinLocal = false, excludedPaths = [] } = options;
 	const trustedRootDescriptors = getTrustedRootDescriptors(trustedRoots);
-	const restoreSandbox =
+	const probe =
 		!builtinLocal && trustedRootDescriptors.some((root) => root.canRestore)
 			? getRestoreSandbox(options.bubblewrapCommand)
 			: undefined;
+	const restoreSandbox = probe?.kind === "unavailable" ? undefined : probe;
+
 	const capabilities: AgentCapabilities = {
+		restoreSandboxIssue: probe?.kind === "unavailable" ? probe.issue : undefined,
 		agentVersion: process.env.ZEROBYTE_AGENT_VERSION ?? "dev",
 		resticVersion: options.resticVersion,
 		restore: builtinLocal || restoreSandbox !== undefined,

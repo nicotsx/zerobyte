@@ -1,3 +1,4 @@
+import type { RestoreSandboxIssue } from "@zerobyte/contracts/agent-protocol";
 import { spawnSync } from "node:child_process";
 import { closeSync, constants, existsSync, openSync } from "node:fs";
 import { mkdir, mkdtemp, open, readlink, type FileHandle } from "node:fs/promises";
@@ -46,23 +47,42 @@ const baseArgs = [
 	...["/lib", "/lib64", "/usr/lib", "/usr/lib64", "/etc/ld.so.cache"].flatMap(readOnly),
 ];
 
-export const getRestoreSandbox = (command: string | undefined): RestoreSandbox | undefined => {
-	if (process.platform !== "linux") return;
+type ProbeFailure = { kind: "unavailable"; issue: RestoreSandboxIssue; detail?: string };
+
+export const sandboxProbeFailure = (stderr: string, code?: string): ProbeFailure => {
+	const detail = stderr.trim().slice(0, 512);
+	let issue: RestoreSandboxIssue = "failed";
+
+	if (code === "ETIMEDOUT") issue = "timeout";
+	else if (code === "EACCES" || code === "EPERM") issue = "execution";
+	else if (/creat(?:e|ing).*namespace|unshare.*namespace/i.test(detail)) issue = "namespaces";
+	else if (/permission denied|operation not permitted/i.test(detail)) issue = "denied";
+
+	return { kind: "unavailable", issue, detail };
+};
+
+export const getRestoreSandbox = (command: string | undefined): RestoreSandbox | ProbeFailure => {
+	if (process.platform !== "linux") return { kind: "unavailable", issue: "unsupported" };
 	// Only the agent image installs this marker. Never infer a deployment from cgroups or a failed probe.
 	if (existsSync("/usr/share/zerobyte-agent/container")) return { kind: "container" };
-	if (!command || !existsSync(command)) return;
+	if (!command || !existsSync(command)) return { kind: "unavailable", issue: "missing" };
 
 	let fd: number | undefined;
 	try {
 		fd = openSync("/usr/bin/true", O_PATH);
 		const probe = spawnSync(command, [...baseArgs, "--ro-bind-fd", "3", "/probe", "--", "/probe"], {
 			env: {},
-			stdio: ["ignore", "ignore", "ignore", fd],
+			stdio: ["ignore", "ignore", "pipe", fd],
+			encoding: "utf8",
 			timeout: 3000,
 		});
 		if (probe.status === 0) return { kind: "bubblewrap", command };
-	} catch {
-		// An unavailable sandbox must not prevent backups from starting.
+		const error = probe.error;
+		const code = error && "code" in error && typeof error.code === "string" ? error.code : undefined;
+
+		return sandboxProbeFailure(probe.stderr || error?.message || "", code);
+	} catch (error) {
+		return { kind: "unavailable", issue: "failed", detail: String(error) };
 	} finally {
 		if (fd !== undefined) closeSync(fd);
 	}

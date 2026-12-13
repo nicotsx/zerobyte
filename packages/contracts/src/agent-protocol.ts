@@ -264,6 +264,28 @@ const heartbeatPingSchema = z.object({
 export const agentTrustedRootSchema = trustedRootDescriptorSchema.extend({ canRestore: z.boolean().optional() });
 export type AgentTrustedRoot = z.infer<typeof agentTrustedRootSchema>;
 
+export const restoreSandboxIssues = {
+	unsupported: "Remote restores require a Linux agent.",
+	missing: "Bubblewrap is unavailable. Check the agent installation.",
+	execution: "Permission to run Bubblewrap was denied. Check executable permissions and mount options.",
+	namespaces:
+		"Bubblewrap could not create Linux namespaces. Check host and container restrictions on namespace creation.",
+	denied: "The system denied a Bubblewrap operation. Check host and container security policies.",
+	timeout: "The Bubblewrap check timed out. Check machine load and retry.",
+	failed: "Bubblewrap could not start the restore sandbox.",
+};
+
+export const restoreSandboxIssueSchema = z.enum([
+	"unsupported",
+	"missing",
+	"execution",
+	"namespaces",
+	"denied",
+	"timeout",
+	"failed",
+]);
+export type RestoreSandboxIssue = z.infer<typeof restoreSandboxIssueSchema>;
+
 export const agentCapabilitiesSchema = z
 	.object({
 		hostname: z.string().optional(),
@@ -272,6 +294,7 @@ export const agentCapabilitiesSchema = z
 		resticVersion: z.string().optional(),
 		restore: z.boolean().optional(),
 		checkRestore: z.literal(true).optional().catch(undefined),
+		restoreSandboxIssue: restoreSandboxIssueSchema.optional().catch(undefined),
 		restoreSandbox: z.enum(["bubblewrap", "container"]).optional().catch(undefined),
 		selfUpdate: agentSelfUpdateSchema.optional().catch(undefined),
 		updateTrial: z
