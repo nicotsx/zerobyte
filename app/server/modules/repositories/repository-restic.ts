@@ -30,16 +30,19 @@ export const assertAgentOnline = (agentId: string) => {
 	if (!isRepositoryMachineOnline(agentId)) throw new ServiceUnavailableError(AGENT_OFFLINE_MESSAGE);
 };
 
+const prepare = (repository: Repository) =>
+	Effect.tryPromise({
+		try: () => prepareRepositoryExecution(repository),
+		catch: () => new Error("Could not prepare repository credentials"),
+	});
+
 export const repositoryRestic = (repository: Repository) => {
 	const { agentId, organizationId, config } = repository;
 	const local = agentId === LOCAL_AGENT_ID;
 
 	const remote = <T>(command: ResticCommand, schema: z.ZodType<T>, signal?: AbortSignal) =>
 		Effect.gen(function* () {
-			const execution = yield* Effect.tryPromise({
-				try: () => prepareRepositoryExecution(repository),
-				catch: () => new Error("Could not prepare repository credentials"),
-			});
+			const execution = yield* prepare(repository);
 			const response = yield* agentManager.runResticCommand(agentId, {
 				organizationId,
 				...execution,
@@ -96,7 +99,25 @@ export const repositoryRestic = (repository: Repository) => {
 					return yield* Effect.fail(new Error("Mirror repositories must belong to the same organization"));
 				const reason = yield* Effect.tryPromise(() => getMirrorIncompatibility(repository, destination));
 				if (reason) return yield* Effect.fail(new Error(reason));
-				return yield* restic.copy(config, destination.config, { ...options, organizationId });
+				if (local) return yield* restic.copy(config, destination.config, { ...options, organizationId });
+				const { tag, signal, snapshotIds } = options;
+				if (!tag) return yield* Effect.fail(new Error("Agent mirrors require a backup schedule tag."));
+				const { repositoryConfig, runtime } = yield* prepare(destination);
+				const destinationConfig = {
+					...repositoryConfig,
+					isExistingRepository: true,
+					customPassword: runtime.password,
+				};
+				return yield* remote(
+					{
+						name: "restic.copy",
+						destinationConfig,
+						tag,
+						snapshotIds: snapshotIds?.length ? snapshotIds : undefined,
+					},
+					z.object({ success: z.literal(true) }),
+					signal,
+				);
 			}),
 	};
 };

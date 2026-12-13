@@ -420,6 +420,12 @@ const runAgentResticCommand = (agentId: string, request: ResticCommandRequest) =
 			);
 
 		if (result === null) {
+			if (request.command.name === "restic.copy")
+				return yield* Effect.fail(
+					new ServiceUnavailableError(
+						"The machine cannot run this mirror. Check HTTPS, storage permissions and agent version.",
+					),
+				);
 			return yield* Effect.fail(new ServiceUnavailableError(AGENT_OFFLINE_MESSAGE));
 		}
 
