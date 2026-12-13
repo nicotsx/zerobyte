@@ -176,12 +176,12 @@ export const createAgentConnection = (
 
 	const rejectStartup = (rejection: AgentProtocolRejection) =>
 		Effect.gen(function* () {
-			yield* logger.effect.warn(`Rejecting startup message from agent ${data.agentId}: ${rejection.reason}`);
+			let shouldWarn = true;
 			if (
 				data.agentKind === "remote" &&
 				(rejection.reason === "agent_too_old" || rejection.reason === "agent_too_new")
 			) {
-				yield* Effect.tryPromise(() =>
+				shouldWarn = yield* Effect.tryPromise(() =>
 					agentsService.markAgentProtocolRejected(data, {
 						protocolVersion: rejection.protocolVersion,
 						agentVersion: rejection.agentVersion,
@@ -192,10 +192,18 @@ export const createAgentConnection = (
 					}),
 				).pipe(
 					Effect.catch((error) =>
-						logger.effect.warn(
-							`Failed to persist protocol rejection for agent ${data.agentId}: ${toMessage(error.cause)}`,
-						),
+						logger.effect
+							.warn(
+								`Failed to persist protocol rejection for agent ${data.agentId}: ${toMessage(error.cause)}`,
+							)
+							.pipe(Effect.as(false)),
 					),
+				);
+			}
+
+			if (shouldWarn) {
+				yield* logger.effect.warn(
+					`Rejected agent startup for ${data.agentName} (${data.agentId}): ${rejection.reason}`,
 				);
 			}
 

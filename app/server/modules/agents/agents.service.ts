@@ -303,7 +303,11 @@ const markAgentProtocolRejected = async (
 		(tx) => {
 			const scope = and(eq(agentsTable.id, agentId), eq(agentsTable.credentialVersion, credentialVersion));
 			const agent = tx.select().from(agentsTable).where(scope).get();
-			if (!agent) return;
+			if (!agent) return false;
+
+			const alreadyRejected =
+				agent.capabilities.protocolCompatible === false &&
+				agent.capabilities.protocolVersion === metadata.protocolVersion;
 
 			const now = Date.now();
 			const capabilities = { ...agent.capabilities, ...metadata, protocolCompatible: false };
@@ -313,6 +317,8 @@ const markAgentProtocolRejected = async (
 				.set({ capabilities, updateRequest, lastSeenAt: now, updatedAt: now })
 				.where(scope)
 				.run();
+
+			return !alreadyRejected;
 		},
 		{ behavior: "immediate" },
 	);
