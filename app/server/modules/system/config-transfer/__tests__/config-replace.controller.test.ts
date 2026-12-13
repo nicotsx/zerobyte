@@ -18,6 +18,7 @@ import {
 import { createTestSession, createTestSessionWithRegularMember } from "~/test/helpers/auth";
 import { cryptoUtils } from "~/server/utils/crypto";
 import { withContext } from "~/server/core/request-context";
+import * as restorePlan from "~/server/modules/repositories/helpers/restore-plan";
 import { repositoriesService } from "~/server/modules/repositories/repositories.service";
 import { agentManager } from "~/server/modules/agents/agents-manager";
 import { cache, cacheKeys } from "~/server/utils/cache";
@@ -102,7 +103,7 @@ const seedTask = (organizationId: string, status: string) => {
 	return id;
 };
 
-test("a restore paused during secret resolution cannot start after configuration replacement", async () => {
+test("a restore paused during destination validation cannot start after configuration replacement", async () => {
 	const target = await seedTarget();
 	const repository = await db.query.repositoriesTable.findFirst({
 		where: { name: "Parity Primary Repository", organizationId: target.organizationId },
@@ -117,14 +118,12 @@ test("a restore paused during secret resolution cannot start after configuration
 
 	const entered = Promise.withResolvers<void>();
 	const resume = Promise.withResolvers<void>();
-	vi.mocked(cryptoUtils.resolveSecret).mockImplementation(async (value) => {
-		if (value === "encv1:test:parity-repository-password") {
-			entered.resolve();
-			await resume.promise;
-		}
 
-		return value.startsWith("encv1:test:") ? value.slice("encv1:test:".length) : value;
+	vi.spyOn(restorePlan, "assertServerOriginalRestoreAllowed").mockImplementation(async () => {
+		entered.resolve();
+		await resume.promise;
 	});
+
 	const startRestore = vi.spyOn(agentManager, "startRestore").mockResolvedValue({
 		status: "unavailable",
 		error: new Error("Unexpected stale restore execution"),
@@ -132,7 +131,7 @@ test("a restore paused during secret resolution cannot start after configuration
 	const removeFiles = vi.spyOn(fsRuntime, "rm");
 	const restoring = withContext({ organizationId: target.organizationId }, () =>
 		repositoriesService.restoreSnapshot(repository.shortId, snapshotId, {
-			targetPath: "/restore-regression",
+			targetPath: "/",
 			delete: true,
 		}),
 	);
