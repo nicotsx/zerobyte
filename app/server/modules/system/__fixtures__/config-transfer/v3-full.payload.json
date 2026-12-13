@@ -4,6 +4,7 @@
 	"repositories": [
 		{
 			"ref": "repository:1",
+			"machineRef": null,
 			"name": "Fixture Primary Repository",
 			"config": {
 				"backend": "rclone",
@@ -26,6 +27,7 @@
 		},
 		{
 			"ref": "repository:2",
+			"machineRef": null,
 			"name": "Fixture Mirror Repository",
 			"config": {
 				"backend": "rclone",
@@ -46,18 +48,31 @@
 			"autoCheckEnabled": false
 		},
 		{
+			"ref": "repository:agent",
+			"name": "Workstation Repository",
+			"machineRef": "machine:1",
+			"config": {
+				"backend": "local",
+				"path": "restic/workstation",
+				"trustedRootId": "files-1"
+			},
+			"compressionMode": "auto",
+			"autoCheckEnabled": false
+		},
+		{
 			"ref": "repository:s3",
-			"name": "Fixture S3 Repository",
+			"machineRef": null,
+			"name": "Fixture Regional S3 Repository",
 			"config": {
 				"backend": "s3",
-				"endpoint": "s3.eu-central-1.amazonaws.com",
-				"bucket": "fixture-bucket",
+				"endpoint": "https://s3.example.test",
+				"bucket": "backups",
 				"accessKeyId": "fixture-access-key",
 				"secretAccessKey": "fixture-secret-key",
 				"region": "eu-central-1"
 			},
 			"compressionMode": "auto",
-			"autoCheckEnabled": true
+			"autoCheckEnabled": false
 		}
 	],
 	"volumes": [
@@ -168,6 +183,27 @@
 			"maxRetries": 4,
 			"retryDelay": 120000,
 			"sortOrder": 8
+		},
+		{
+			"ref": "schedule:agent",
+			"shortId": "agentrp1",
+			"name": "Workstation Repository Backup",
+			"volumeRef": "volume:remote",
+			"repositoryRef": "repository:agent",
+			"enabled": true,
+			"cronExpression": "0 3 * * *",
+			"retentionPolicy": null,
+			"excludePatterns": [],
+			"excludeIfPresent": [],
+			"includePaths": [],
+			"includePatterns": [],
+			"oneFileSystem": false,
+			"customResticParams": [],
+			"compressionMode": null,
+			"backupWebhooks": null,
+			"maxRetries": 2,
+			"retryDelay": 60000,
+			"sortOrder": 9
 		}
 	],
 	"notificationDestinations": [

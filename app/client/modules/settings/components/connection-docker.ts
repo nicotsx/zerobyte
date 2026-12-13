@@ -6,7 +6,7 @@ const imageTag = /^(nightly|sha-[a-f0-9]{40})$/.test(APP_VERSION) ? APP_VERSION 
 
 const composeString = (value: string) => JSON.stringify(value.replaceAll("$", () => "$$"));
 
-export const createDockerCompose = (controllerUrl: string, code: string, machineName: string) => {
+export const createDockerCompose = (controllerUrl: string, code: string, machineName: string, allowRestore = false) => {
 	const origin = toControllerOrigin(controllerUrl);
 	const hostname = machineName
 		.toLowerCase()
@@ -15,6 +15,15 @@ export const createDockerCompose = (controllerUrl: string, code: string, machine
 		.replace(/^-|-$/g, "");
 
 	const insecureEnvironment = origin.startsWith("http:") ? '\n      ZEROBYTE_AGENT_ALLOW_INSECURE_HTTP: "true"' : "";
+
+	const root = {
+		id: "files-1",
+		label: "Files",
+		path: "/data",
+		allowBackup: true,
+		...(allowRestore && { allowRestore: true }),
+	};
+	const mountAccess = allowRestore ? "rw" : "ro";
 
 	return `services:
   agent:
@@ -25,11 +34,11 @@ export const createDockerCompose = (controllerUrl: string, code: string, machine
       ZEROBYTE_CONTROLLER_URL: ${composeString(origin)}${insecureEnvironment}
       ZEROBYTE_AGENT_ENROLLMENT_CODE: ${composeString(code)}
       ZEROBYTE_AGENT_ROOTS: >-
-        [{"id":"files-1","label":"Files","path":"/data","allowBackup":true}]
+        [${JSON.stringify(root)}]
     volumes:
       - agent-config:/var/lib/zerobyte-agent
       - agent-cache:/var/cache/zerobyte-agent
-      - /path/on/host:/data:ro
+      - /path/on/host:/data:${mountAccess}
 
 volumes:
   agent-config:

@@ -48,7 +48,12 @@ export const s3RepositoryConfigSchema = z
 		bucket: z.string().min(1),
 		accessKeyId: z.string().min(1),
 		secretAccessKey: z.string().min(1),
-		region: z.string().optional(),
+		region: z
+			.string()
+			.trim()
+			.transform((region) => region || undefined)
+			.pipe(z.string().optional())
+			.optional(),
 	})
 	.extend(baseRepositoryConfigSchema.shape);
 
@@ -66,6 +71,8 @@ export const localRepositoryConfigSchema = z
 	.object({
 		backend: z.literal("local"),
 		path: z.string().min(1),
+		/** When set, path is relative to this root on the agent. "." selects the root itself. */
+		trustedRootId: z.string().min(1).optional(),
 	})
 	.extend(baseRepositoryConfigSchema.shape);
 

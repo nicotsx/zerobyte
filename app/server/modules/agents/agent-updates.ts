@@ -159,7 +159,7 @@ const reconcileAgentUpdate = (agent: Agent, readyCapabilities?: AgentCapabilitie
 		: state.update;
 };
 
-const isBackupDispatchFenced = (agentId: string) => {
+const isJobDispatchFenced = (agentId: string) => {
 	const agent = db
 		.select({
 			updateRequest: agentsTable.updateRequest,
@@ -179,5 +179,5 @@ export const agentUpdates = {
 	requestUpdate,
 	maintainAgent,
 	reconcileAgentUpdate,
-	isBackupDispatchFenced,
+	isJobDispatchFenced,
 };

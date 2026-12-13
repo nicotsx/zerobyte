@@ -63,7 +63,6 @@ const executeRetention = async (
 			repository: params.repository,
 			retentionPolicy,
 			tag: params.scheduleShortId,
-			organizationId: params.organizationId,
 			signal,
 		});
 		signal.throwIfAborted();

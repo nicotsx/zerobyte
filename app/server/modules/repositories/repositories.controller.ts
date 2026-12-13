@@ -72,6 +72,7 @@ export const repositoriesController = new Hono()
 			body.config,
 			body.compressionMode,
 			body.autoCheckEnabled,
+			body.agentId,
 		);
 
 		return c.json({ message: "Repository created", repository: res.repository }, 201);
@@ -154,7 +155,7 @@ export const repositoriesController = new Hono()
 	.get("/:shortId/snapshots/:snapshotId", getSnapshotDetailsDto, async (c) => {
 		const shortId = asShortId(c.req.param("shortId"));
 		const snapshotId = c.req.param("snapshotId");
-		const snapshot = await repositoriesService.getSnapshotDetails(shortId, snapshotId);
+		const { snapshot, restore } = await repositoriesService.getSnapshotDetailsWithRestorePlan(shortId, snapshotId);
 
 		const duration = getSnapshotDuration(snapshot.summary);
 
@@ -168,6 +169,7 @@ export const repositoriesController = new Hono()
 			tags: snapshot.tags ?? [],
 			retentionCategories: [],
 			summary: snapshot.summary,
+			restore,
 		};
 
 		return c.json<GetSnapshotDetailsDto>(response, 200);

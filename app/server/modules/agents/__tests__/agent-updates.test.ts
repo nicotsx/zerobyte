@@ -7,6 +7,7 @@ import {
 	SUPPORTED_AGENT_PROTOCOL_MIN_VERSION,
 } from "@zerobyte/contracts/agent-protocol";
 import { AGENT_MAINTENANCE_PATH } from "@zerobyte/contracts/agent-maintenance";
+import { logger } from "@zerobyte/core/node";
 import {
 	AGENT_RELEASE_ATTESTATION_ASSET,
 	AGENT_RELEASE_ATTESTATION_MAX_BYTES,
@@ -674,6 +675,39 @@ test.each([
 	},
 );
 
+test("warns once when an incompatible agent reconnects with the same protocol", async () => {
+	const { identity } = await prepareAgent(AGENT_PROTOCOL_VERSION, "1.3.0", "systemd");
+	const warn = vi.spyOn(logger.effect, "warn");
+	const controller = createAgentController(() => {});
+	const oldProtocol = SUPPORTED_AGENT_PROTOCOL_MIN_VERSION - 1;
+	const newProtocol = SUPPORTED_AGENT_PROTOCOL_MAX_VERSION + 1;
+	await Effect.runPromise(controller.start);
+
+	try {
+		for (const [protocolVersion, reason, warningCount] of [
+			[oldProtocol, "agent_too_old", 1],
+			[oldProtocol, "agent_too_old", 1],
+			[newProtocol, "agent_too_new", 2],
+		] as const) {
+			const data = { ...identity, id: Bun.randomUUIDv7() };
+			const transport = { send: vi.fn(), close: vi.fn() };
+
+			await controller.socket.open(data, transport);
+			await controller.socket.message(
+				data,
+				transport,
+				JSON.stringify({ type: "agent.ready", payload: { protocolVersion } }),
+			);
+
+			await vi.waitFor(() => expect(transport.close).toHaveBeenCalledWith(1002, reason));
+			expect(warn).toHaveBeenCalledTimes(warningCount);
+			expect(warn).toHaveBeenLastCalledWith(expect.stringContaining(reason));
+		}
+	} finally {
+		await Effect.runPromise(controller.stop);
+	}
+});
+
 test("an incompatible startup with invalid metadata still supersedes a queued update", async () => {
 	config.appVersion = "v1.45.0";
 	serveRelease();
@@ -1034,7 +1068,7 @@ test("a preparation failure settles the exact queued request without starting a 
 	expect((await maintenance(token, { ...failure, requestId: Bun.randomUUIDv7() })).status).toBe(409);
 	expect(await (await maintenance(token, failure)).json()).toEqual({ update: null });
 	expect((await maintenance(token, failure)).status).toBe(200);
-	expect(agentUpdates.isBackupDispatchFenced(identity.agentId)).toBe(false);
+	expect(agentUpdates.isJobDispatchFenced(identity.agentId)).toBe(false);
 	expect((await agentsService.getAgent(identity.agentId))?.updateRequest).toMatchObject({
 		status: "failed",
 		requestId: failure.requestId,
@@ -1107,7 +1141,7 @@ test.each(["unconfirmed", "confirmed", "restored snapshot"])(
 					scheduleId: "schedule",
 					organizationId: owner.organizationId,
 					source: { rootId: "root", relativePath: "" },
-					repositoryConfig: { backend: "local", path: "/tmp/repository" },
+					repositoryConfig: { backend: "rest", url: "https://repo.test" },
 					options: {
 						oneFileSystem: false,
 						excludePatterns: null,
@@ -1157,7 +1191,7 @@ test.each(["unconfirmed", "confirmed", "restored snapshot"])(
 			expect(await (await maintenance(token)).json()).toMatchObject({ update: { requestId: attempt.requestId } });
 
 			await Effect.runPromise(controller.stop);
-			expect(agentUpdates.isBackupDispatchFenced(identity.agentId)).toBe(false);
+			expect(agentUpdates.isJobDispatchFenced(identity.agentId)).toBe(false);
 			expect((await maintenance(token, accept)).status).toBe(409);
 
 			if (confirmed) {
@@ -1276,9 +1310,9 @@ test.each(["current", "legacy"])(
 		const attempt = { requestId: queued.request.id, attemptId: Bun.randomUUIDv7() };
 
 		expect((await maintenance(token, { action: "start", ...attempt })).status).toBe(200);
-		expect(agentUpdates.isBackupDispatchFenced(identity.agentId)).toBe(true);
+		expect(agentUpdates.isJobDispatchFenced(identity.agentId)).toBe(true);
 		elapsed.mockReturnValue(30 * 60 * 1000);
-		expect(agentUpdates.isBackupDispatchFenced(identity.agentId)).toBe(false);
+		expect(agentUpdates.isJobDispatchFenced(identity.agentId)).toBe(false);
 		expect((await maintenance(token, { action: "confirm", ...attempt })).status).toBe(409);
 
 		const { update: renewed } = await (await maintenance(token)).json();
@@ -1344,7 +1378,7 @@ test.each([false, true])("acknowledges rollback across a release change (lease e
 	serveRelease();
 	const failure = { action: "fail", ...attempt };
 	if (expired) elapsed.mockReturnValue(30 * 60 * 1000);
-	expect(agentUpdates.isBackupDispatchFenced(identity.agentId)).toBe(true);
+	expect(agentUpdates.isJobDispatchFenced(identity.agentId)).toBe(true);
 	expect(await (await maintenance(token, failure)).json()).toEqual({ update: null });
 
 	await agentsService.markAgentOnline(identity, capabilities);
@@ -1354,7 +1388,7 @@ test.each([false, true])("acknowledges rollback across a release change (lease e
 	expect(next.request.targetTag).toBe(config.appVersion);
 	expect(await (await maintenance(token, failure)).json()).toEqual({ update: null });
 	expect(await (await maintenance(token)).json()).toMatchObject({ update: { requestId: next.request.id } });
-	expect(agentUpdates.isBackupDispatchFenced(identity.agentId)).toBe(false);
+	expect(agentUpdates.isJobDispatchFenced(identity.agentId)).toBe(false);
 });
 
 test.each(["same queued request", "no request", "replacement request"])(

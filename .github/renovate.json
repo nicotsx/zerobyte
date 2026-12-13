@@ -12,6 +12,16 @@
 				"#\\s*renovate:\\s*datasource=(?<datasource>[a-zA-Z0-9-._]+?) depName=(?<depName>[^\\s]+?)(?: versioning=(?<versioning>[^\\s]+?))?(?: extractVersion=(?<extractVersion>[^\\s]+?))?\\s+ARG [A-Z0-9_]+_VERSION=\"(?<currentValue>[^\"]+)\""
 			],
 			"versioningTemplate": "{{#if versioning}}{{{versioning}}}{{else}}semver{{/if}}"
+		},
+		{
+			"customType": "regex",
+			"managerFilePatterns": ["/^apps\\/agent\\/scripts\\/bubblewrap\\.Dockerfile$/"],
+			"matchStrings": [
+				"ARG BWRAP_TAG=\"(?<currentValue>v[^\"]+)\"\\s+ARG BWRAP_SHA256=\"(?<currentDigest>[a-f0-9]{64})\""
+			],
+			"datasourceTemplate": "github-release-attachments",
+			"depNameTemplate": "containers/bubblewrap",
+			"versioningTemplate": "semver"
 		}
 	],
 	"packageRules": [
@@ -26,8 +36,8 @@
 			"groupName": "bun minor and patch dependencies"
 		},
 		{
-			"matchDatasources": ["github-releases"],
-			"matchPackageNames": ["restic/restic", "rclone/rclone", "nicholas-fedor/shoutrrr"],
+			"matchDatasources": ["github-releases", "github-release-attachments"],
+			"matchPackageNames": ["restic/restic", "rclone/rclone", "nicholas-fedor/shoutrrr", "containers/bubblewrap"],
 			"groupName": "bundled binary versions"
 		}
 	]

@@ -1,3 +1,4 @@
+import type { SafeSpawnParamsLines, SpawnResult } from "../node/spawn";
 import type { Readable } from "node:stream";
 import type { ResticSnapshotSummaryDto } from "./restic-dto";
 
@@ -10,16 +11,8 @@ export interface ResticDeps {
 	rcloneConfigFile: string;
 	hostname?: string;
 	resticCommand?: string;
-}
-
-export interface RetentionPolicy {
-	keepLast?: number;
-	keepHourly?: number;
-	keepDaily?: number;
-	keepWeekly?: number;
-	keepMonthly?: number;
-	keepYearly?: number;
-	keepWithinDuration?: string;
+	/** Applies to the restore and any stale-lock recovery it triggers. */
+	spawnRestore?: (operation: "restore" | "unlock", params: SafeSpawnParamsLines) => Promise<SpawnResult>;
 }
 
 export type ResticEnv = Record<string, string>;
@@ -28,17 +21,6 @@ export interface ResticDumpStream {
 	stream: Readable;
 	completion: Promise<void>;
 	abort: () => void;
-}
-
-export type ResticForgetResponse = ForgetGroup[];
-
-export interface ForgetGroup {
-	tags: string[] | null;
-	host: string;
-	paths: string[] | null;
-	keep: Snapshot[];
-	remove: Snapshot[] | null;
-	reasons: ForgetReason[];
 }
 
 export interface Snapshot {
@@ -56,9 +38,4 @@ export interface Snapshot {
 	summary?: ResticSnapshotSummaryDto;
 	id: string;
 	short_id: string;
-}
-
-export interface ForgetReason {
-	snapshot: Snapshot;
-	matches: string[];
 }

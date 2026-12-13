@@ -64,6 +64,24 @@ export const restoreProgressSchema = z.object({
 	bytes_restored: z.number().default(0),
 });
 
+export const retentionPolicySchema = z.object({
+	keepLast: z.number().optional(),
+	keepHourly: z.number().optional(),
+	keepDaily: z.number().optional(),
+	keepWeekly: z.number().optional(),
+	keepMonthly: z.number().optional(),
+	keepYearly: z.number().optional(),
+	keepWithinDuration: z.string().optional(),
+});
+
+export const resticForgetResponseSchema = z.array(
+	z.object({
+		reasons: z.array(z.object({ snapshot: z.object({ short_id: z.string() }), matches: z.string().array() })),
+	}),
+);
+export type ResticForgetResponse = z.infer<typeof resticForgetResponseSchema>;
+export type RetentionPolicy = z.infer<typeof retentionPolicySchema>;
+
 export const resticStatsSchema = z.object({
 	total_size: z.number().default(0),
 	total_uncompressed_size: z.number().default(0),

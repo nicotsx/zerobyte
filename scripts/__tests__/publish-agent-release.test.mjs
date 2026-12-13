@@ -13,6 +13,7 @@ const releaseAssets = [
 	"zerobyte-agent-linux-arm64",
 	"zerobyte-agent-linux-arm64.sha256",
 	"zerobyte-agent-linux-arm64.LICENSE.txt",
+	"zerobyte-agent-bubblewrap-source.tar.xz",
 	"zerobyte-agent.sigstore.json",
 ];
 

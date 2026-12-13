@@ -98,6 +98,23 @@ describe("MachinesSection", () => {
 		expect(screen.getByText("Showing the last known details.")).toBeTruthy();
 	});
 
+	test("shows the running agent's restore diagnostic alongside its backup status", async () => {
+		const agent = createAgent({
+			status: "online",
+			capabilities: {
+				...emptyCapabilities,
+				restoreSandboxError: "Bubblewrap could not create Linux namespaces.",
+			},
+		});
+		server.use(http.get("/api/v1/agents", () => HttpResponse.json([agent])));
+
+		render(<MachinesSection organizationId="org-one" />);
+
+		expect(await screen.findByText("Remote restore unavailable")).toBeTruthy();
+		expect(screen.getByText(/Bubblewrap could not create Linux namespaces/)).toBeTruthy();
+		expect(screen.getByText("sudo zerobyte-agent check")).toBeTruthy();
+	});
+
 	test("renders safe responsive machine details and keeps the local machine immutable", async () => {
 		const remoteAgent = createAgent({
 			status: "offline",

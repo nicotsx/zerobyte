@@ -7,6 +7,8 @@ import { agentsTable, volumesTable } from "~/server/db/schema";
 import { withContext } from "~/server/core/request-context";
 import { createTestSession } from "~/test/helpers/auth";
 import { createTrustedFilesystemSource } from "./trusted-filesystem-source.fixture";
+import { createTestRepository } from "~/test/helpers/repository";
+import { createTestBackupSchedule } from "~/test/helpers/backup";
 import { createTestVolume } from "~/test/helpers/volume";
 
 const agentManagerMock = vi.hoisted(() => ({
@@ -191,6 +193,39 @@ describe("trusted filesystem source lifecycle", () => {
 		});
 		expect(agentManagerMock.runFilesystemCommand).toHaveBeenCalledOnce();
 		expect(agentId).toBe(volume.agentId);
+	});
+
+	test.each(["local", "rest"] as const)("checks existing %s backup jobs when moving a source", async (type) => {
+		const { organizationId, user } = await createTestSession();
+		const { volume, agentId } = await createTrustedFilesystemSource(organizationId);
+		const { agentId: destination } = await createTrustedFilesystemSource(organizationId);
+		const repository = await createTestRepository(
+			type === "local"
+				? { organizationId, agentId, config: { backend: "local", trustedRootId: "disk", path: "repo" } }
+				: { organizationId, type, config: { backend: "rest", url: "https://archive.test" } },
+		);
+		await createTestBackupSchedule({
+			organizationId,
+			name: "Family archive",
+			volumeId: volume.id,
+			repositoryId: repository.id,
+		});
+		agentManagerMock.runFilesystemCommand.mockReturnValue(
+			Effect.succeed({ name: "filesystem.statfs", result: { total: 100, used: 10, free: 90 } }),
+		);
+		const move = withContext({ organizationId, userId: user.id }, () =>
+			volumeService.updateVolume(volume.shortId, {
+				agentId: destination,
+				trustedRootId: "photos",
+				relativePath: "archive",
+			}),
+		);
+		if (type === "local") {
+			await expect(move).rejects.toThrow("Family archive");
+			expect(await db.query.volumesTable.findFirst({ where: { id: volume.id } })).toEqual(volume);
+		} else {
+			await expect(move).resolves.toMatchObject({ volume: { agentId: destination } });
+		}
 	});
 
 	test("resets stale health atomically after a changed location passes preflight", async () => {

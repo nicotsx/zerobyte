@@ -1,4 +1,4 @@
-import { docs } from "fumadocs-mdx:collections/server";
+import { docs } from "./collections";
 
 import { loader } from "fumadocs-core/source";
 export const source = loader({

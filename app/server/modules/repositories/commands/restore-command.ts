@@ -1,133 +1,95 @@
-import { LOCAL_AGENT_ID } from "../../agents/constants";
-import type { RepositoryConfig } from "@zerobyte/core/restic";
+import type { Repository } from "~/server/db/schema";
+import {
+	assertSourceRestoreAccess,
+	getRestoreBrowsePath,
+	type RestoreDestination,
+	type RestoreSnapshot,
+} from "../helpers/restore-plan";
+import { prepareRepositoryExecution } from "../helpers/repository-execution";
 import type { RestoreRunPayload } from "@zerobyte/contracts/agent-protocol";
 import type { TaskResult } from "~/schemas/tasks";
 import { repoMutex } from "../../../core/repository-mutex";
-import { resticDeps } from "../../../core/restic";
-import { agentManager, type RestoreExecutionProgress } from "../../agents/agents-manager";
+import { agentManager } from "../../agents/agents-manager";
 import { runTaskLifecycle, TaskCancelledError } from "../../tasks/tasks.lifecycle";
 import { taskStore } from "../../tasks/tasks.store";
 
-type RestoreExecutionOptions = Omit<RestoreRunPayload["options"], "organizationId">;
+type RestoreExecutionOptions = Omit<RestoreRunPayload["options"], "organizationId" | "basePath">;
 
 type RestoreCommandParams = {
-	organizationId: string;
-	repositoryId: string;
-	repositoryShortId: string;
-	repositoryName: string;
-	repositoryConfig: RepositoryConfig;
-	snapshotId: string;
-	target: string;
+	repository: Repository;
+	snapshot: RestoreSnapshot;
+	destination: RestoreDestination;
 	options: RestoreExecutionOptions;
-};
-
-type RestoreExecutionRequest = RestoreCommandParams & {
-	restoreId: string;
-	signal: AbortSignal;
-	onProgress: (progress: RestoreExecutionProgress) => void;
 };
 
 type RestoreTaskResult = Extract<TaskResult, { kind: "restore" }>;
 
-const createRestoreRunPayload = async (request: RestoreExecutionRequest): Promise<RestoreRunPayload> => {
-	const encryptedResticPassword = await resticDeps.getOrganizationResticPassword(request.organizationId);
-	const resticPassword = await resticDeps.resolveSecret(encryptedResticPassword);
-
-	return {
-		restoreId: request.restoreId,
-		organizationId: request.organizationId,
-		repositoryId: request.repositoryShortId,
-		snapshotId: request.snapshotId,
-		target: request.target,
-		repositoryConfig: request.repositoryConfig,
-		runtime: { password: resticPassword },
-		options: {
-			...request.options,
-			organizationId: request.organizationId,
-		},
-	};
-};
-
-const executeAgentRestore = async (request: RestoreExecutionRequest) => {
-	const payload = await createRestoreRunPayload(request);
-	const started = await agentManager.startRestore(LOCAL_AGENT_ID, {
-		payload,
-		signal: request.signal,
-		onProgress: request.onProgress,
-	});
-
-	if (started.status === "unavailable") {
-		throw started.error;
-	}
-
-	const result = await started.result;
-	switch (result.status) {
-		case "completed":
-			return result.result;
-		case "cancelled":
-			throw new TaskCancelledError(result.message ?? "Restore was cancelled");
-		case "failed":
-			throw new Error(result.error);
-		case "unavailable":
-			throw result.error;
-	}
-};
-
-const executeRestore = async (request: RestoreExecutionRequest) => {
-	const releaseLock = await repoMutex.acquireShared(
-		request.repositoryId,
-		`restore:${request.restoreId}`,
-		request.signal,
-	);
-
+const runRestoreTask = async (
+	{ repository, snapshot, destination, options }: RestoreCommandParams,
+	restoreId: string,
+	signal: AbortSignal,
+): Promise<RestoreTaskResult> => {
+	const releaseLock = await repoMutex.acquireShared(repository.id, `restore:${restoreId}`, signal);
 	try {
-		return await executeAgentRestore(request);
+		// The source or its permissions can change while the task waits for the lock.
+		if (destination.kind !== "server") {
+			await assertSourceRestoreAccess(repository, snapshot, destination);
+		}
+
+		const { organizationId } = repository;
+		const started = await agentManager.startRestore(destination.agentId, {
+			payload: {
+				restoreId,
+				organizationId,
+				repositoryId: repository.shortId,
+				snapshotId: snapshot.id,
+				target: destination.target,
+				targetRootId: destination.targetRootId,
+				...(await prepareRepositoryExecution(repository)),
+				options: { ...options, organizationId, basePath: getRestoreBrowsePath(snapshot.paths) },
+			},
+			signal,
+			onProgress: (progress) => taskStore.updateProgress(restoreId, { kind: "restore", progress }),
+		});
+		if (started.status === "unavailable") throw started.error;
+
+		const result = await started.result;
+		switch (result.status) {
+			case "completed":
+				return { kind: "restore", result: result.result };
+			case "cancelled":
+				throw new TaskCancelledError(result.message ?? "Restore was cancelled");
+			case "failed":
+				throw new Error(result.error);
+			case "unavailable":
+				throw result.error;
+		}
 	} finally {
 		releaseLock();
 	}
 };
 
-const runRestoreTask = async (
-	params: RestoreCommandParams,
-	restoreId: string,
-	signal: AbortSignal,
-): Promise<RestoreTaskResult> => {
-	const result = await executeRestore({
-		...params,
-		restoreId,
-		signal,
-		onProgress: (progress) => taskStore.updateProgress(restoreId, { kind: "restore", progress }),
-	});
+export const createRestoreCommand = (params: RestoreCommandParams) => ({
+	start: () => {
+		const { repository, destination, snapshot } = params;
+		const snapshotId = snapshot.short_id;
+		const task = taskStore.create({
+			organizationId: repository.organizationId,
+			resourceType: "repository",
+			resourceId: repository.shortId,
+			operationKey: snapshotId,
+			targetDisplayName: repository.name,
+			targetAgentId: destination.agentId,
+			input: { kind: "restore", repositoryId: repository.shortId, snapshotId, target: destination.displayTarget },
+		});
 
-	return { kind: "restore", result };
-};
+		void runTaskLifecycle({
+			taskId: task.id,
+			label: "restore task",
+			cancellable: true,
+			run: (signal) => runRestoreTask(params, task.id, signal),
+		});
 
-export const createRestoreCommand = (params: RestoreCommandParams) => {
-	return {
-		start: () => {
-			const task = taskStore.create({
-				organizationId: params.organizationId,
-				resourceType: "repository",
-				resourceId: params.repositoryShortId,
-				operationKey: params.snapshotId,
-				targetDisplayName: params.repositoryName,
-				targetAgentId: LOCAL_AGENT_ID,
-				input: {
-					kind: "restore",
-					repositoryId: params.repositoryShortId,
-					snapshotId: params.snapshotId,
-					target: params.target,
-				},
-			});
-
-			void runTaskLifecycle({
-				taskId: task.id,
-				label: "restore task",
-				cancellable: true,
-				run: (signal) => runRestoreTask(params, task.id, signal),
-			});
-
-			return { restoreId: task.id, status: "started" as const };
-		},
-	};
-};
+		return { restoreId: task.id, status: "started" as const };
+	},
+});

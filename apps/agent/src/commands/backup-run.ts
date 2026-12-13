@@ -8,20 +8,6 @@ import { prepareBackupExecution } from "../backup-execution";
 
 export const handleBackupRunCommand = (context: ControllerCommandContext, payload: BackupRunPayload) => {
 	return Effect.gen(function* () {
-		const existing = yield* context.getRunningJob(payload.jobId);
-
-		if (existing) {
-			yield* context.offerOutbound({
-				type: "backup.failed",
-				payload: {
-					jobId: payload.jobId,
-					scheduleId: payload.scheduleId,
-					error: "Backup job is already running",
-				},
-			});
-			return;
-		}
-
 		const abortController = new AbortController();
 
 		const run = Effect.gen(function* () {
@@ -129,7 +115,7 @@ export const handleBackupRunCommand = (context: ControllerCommandContext, payloa
 			}),
 		);
 
-		yield* context.startBackupJob(
+		yield* context.startJob(
 			payload.jobId,
 			{
 				kind: "backup",
@@ -139,7 +125,7 @@ export const handleBackupRunCommand = (context: ControllerCommandContext, payloa
 			run,
 		);
 	}).pipe(
-		Effect.catchTag(["UpdateCommitting", "BackupScheduleBusy"], (error) =>
+		Effect.catchTag(["UpdateCommitting", "BackupScheduleBusy", "JobAlreadyRunning"], (error) =>
 			context.offerOutbound({
 				type: "backup.failed",
 				payload: {

@@ -1176,23 +1176,6 @@ export const updateBackupScheduleMutation = (options?: Partial<Options<UpdateBac
     return mutationOptions;
 };
 
-/**
- * Enable or pause a backup schedule without changing its other settings
- */
-export const setBackupScheduleEnabledMutation = (options?: Partial<Options<SetBackupScheduleEnabledData>>): UseMutationOptions<SetBackupScheduleEnabledResponse, SetBackupScheduleEnabledError, Options<SetBackupScheduleEnabledData>> => {
-    const mutationOptions: UseMutationOptions<SetBackupScheduleEnabledResponse, SetBackupScheduleEnabledError, Options<SetBackupScheduleEnabledData>> = {
-        mutationFn: async (fnOptions) => {
-            const { data } = await setBackupScheduleEnabled({
-                ...options,
-                ...fnOptions,
-                throwOnError: true
-            });
-            return data;
-        }
-    };
-    return mutationOptions;
-};
-
 export const getBackupScheduleForVolumeQueryKey = (options: Options<GetBackupScheduleForVolumeData>) => createQueryKey('getBackupScheduleForVolume', options);
 
 /**
@@ -1210,6 +1193,23 @@ export const getBackupScheduleForVolumeOptions = (options: Options<GetBackupSche
     },
     queryKey: getBackupScheduleForVolumeQueryKey(options)
 });
+
+/**
+ * Enable or pause a backup schedule without changing its other settings
+ */
+export const setBackupScheduleEnabledMutation = (options?: Partial<Options<SetBackupScheduleEnabledData>>): UseMutationOptions<SetBackupScheduleEnabledResponse, SetBackupScheduleEnabledError, Options<SetBackupScheduleEnabledData>> => {
+    const mutationOptions: UseMutationOptions<SetBackupScheduleEnabledResponse, SetBackupScheduleEnabledError, Options<SetBackupScheduleEnabledData>> = {
+        mutationFn: async (fnOptions) => {
+            const { data } = await setBackupScheduleEnabled({
+                ...options,
+                ...fnOptions,
+                throwOnError: true
+            });
+            return data;
+        }
+    };
+    return mutationOptions;
+};
 
 /**
  * Trigger a backup immediately for a schedule

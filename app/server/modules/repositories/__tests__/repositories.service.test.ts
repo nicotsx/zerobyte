@@ -761,7 +761,7 @@ describe("repositoriesService.restoreSnapshot", () => {
 			Effect.succeed([
 				{
 					id: "snapshot-restore",
-					short_id: "snapshot-restore",
+					short_id: "snapshot",
 					time: new Date().toISOString(),
 					paths,
 					tags,
@@ -903,27 +903,21 @@ describe("repositoriesService.restoreSnapshot", () => {
 		});
 	});
 
-	test("rejects starting a second active restore for the same snapshot", async () => {
+	test.each([
+		["snapshot", "snapshot-restore"],
+		["snapshot-restore", "snapshot"],
+		["snapshot", "snapshot"],
+	])("deduplicates active restores of the same snapshot (%s then %s)", async (first, second) => {
 		const { organizationId, userId, repositoryShortId } = await setupRestoreSnapshotScenario();
-		const targetPath = await fs.mkdtemp(nodePath.join(process.cwd(), "restore-target-"));
-
-		try {
-			await withContext({ organizationId, userId }, () =>
-				repositoriesService.restoreSnapshot(repositoryShortId, "snapshot-restore", {
-					targetPath,
+		const restore = (snapshotId: string) =>
+			withContext({ organizationId, userId }, () =>
+				repositoriesService.restoreSnapshot(repositoryShortId, snapshotId, {
+					targetPath: nodePath.join(process.cwd(), "restore-target"),
 				}),
 			);
 
-			await expect(
-				withContext({ organizationId, userId }, () =>
-					repositoriesService.restoreSnapshot(repositoryShortId, "snapshot-restore", {
-						targetPath,
-					}),
-				),
-			).rejects.toThrow("A restore is already running for this snapshot");
-		} finally {
-			await fs.rm(targetPath, { recursive: true, force: true });
-		}
+		await restore(first);
+		await expect(restore(second)).rejects.toThrow("A restore is already running for this snapshot");
 	});
 
 	test("returns a restore id while waiting for the repository mutex", async () => {
@@ -993,8 +987,14 @@ describe("repositoriesService.restoreSnapshot", () => {
 		});
 	});
 
-	test("remote restore targets are rejected by the API contract", () => {
-		expect(restoreSnapshotBody.safeParse({ snapshotId: "snapshot", targetAgentId: "remote" }).success).toBe(false);
+	test("the restore API accepts an agent and a root-relative destination", () => {
+		expect(
+			restoreSnapshotBody.safeParse({
+				snapshotId: "snapshot",
+				targetAgentId: "remote",
+				targetFolder: { rootId: "restore", relativePath: "recovered" },
+			}).success,
+		).toBe(true);
 	});
 
 	test("rejects original-location restore for snapshots with non-posix source paths", async () => {

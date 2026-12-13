@@ -28,7 +28,7 @@ const repositoryConfigSchema = z.discriminatedUnion("backend", [
 			bucket: z.string().min(1),
 			accessKeyId: z.string().min(1),
 			secretAccessKey: z.string().min(1),
-			region: z.string().optional(),
+			region: z.string().min(1).optional(),
 			...repositoryConfigBase,
 		})
 		.strict(),
@@ -46,6 +46,7 @@ const repositoryConfigSchema = z.discriminatedUnion("backend", [
 		.object({
 			backend: z.literal("local"),
 			path: z.string().min(1),
+			trustedRootId: z.string().min(1).optional(),
 			...repositoryConfigBase,
 		})
 		.strict(),
@@ -314,6 +315,7 @@ const exportedRepositorySchema = z
 	.object({
 		ref: transferRefSchema,
 		name: z.string().min(1),
+		machineRef: transferRefSchema.nullable(),
 		config: repositoryConfigSchema,
 		compressionMode: z.enum(["off", "auto", "max"]),
 		autoCheckEnabled: z.boolean(),

@@ -15,23 +15,11 @@ class ResticInitCommandError extends Data.TaggedError("ResticInitCommandError")<
 	message: string;
 }> {}
 
-const addDefaultKey = async (
-	config: RepositoryConfig,
-	options: { organizationId: string; timeoutMs?: number },
-	deps: ResticDeps,
-) => {
+type InitOptions = { organizationId: string; timeoutMs?: number; signal?: AbortSignal };
+
+const addDefaultKey = async (config: RepositoryConfig, options: InitOptions, deps: ResticDeps) => {
 	if (deps?.hostname) {
-		const keyResult = await Effect.runPromise(
-			keyAdd(
-				config,
-				{
-					organizationId: options.organizationId,
-					host: deps.hostname,
-					timeoutMs: options?.timeoutMs,
-				},
-				deps,
-			),
-		);
+		const keyResult = await Effect.runPromise(keyAdd(config, { ...options, host: deps.hostname }, deps));
 
 		if (!keyResult.success) {
 			logger.warn(`Repository initialized but failed to add key with hostname: ${keyResult.error}`);
@@ -39,11 +27,7 @@ const addDefaultKey = async (
 	}
 };
 
-export const init = (
-	config: RepositoryConfig,
-	options: { organizationId: string; timeoutMs?: number },
-	deps: ResticDeps,
-) => {
+export const init = (config: RepositoryConfig, options: InitOptions, deps: ResticDeps) => {
 	return Effect.tryPromise({
 		try: async () => {
 			const repoUrl = buildRepoUrl(config);
@@ -59,6 +43,7 @@ export const init = (
 				command: deps.resticCommand ?? "restic",
 				args,
 				env,
+				signal: options.signal,
 				timeout: options?.timeoutMs ?? 60000,
 			});
 			await cleanupTemporaryKeys(env, deps);
@@ -70,7 +55,11 @@ export const init = (
 
 			logger.info(`Restic repository initialized: ${repoUrl}`);
 
-			void addDefaultKey(config, { organizationId: options.organizationId, timeoutMs: options?.timeoutMs }, deps);
+			const key = addDefaultKey(config, options, deps).catch(() => {
+				logger.warn("Repository initialized but failed to add the hostname key");
+			});
+			// Keep cancellable jobs registered until the key process exits.
+			if (options.signal) await key;
 
 			return { success: true, error: null };
 		},

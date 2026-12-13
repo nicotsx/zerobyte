@@ -80,7 +80,6 @@ export const buildEnv = async (
 
 				if (config.region) {
 					env.AWS_DEFAULT_REGION = config.region;
-					env.AWS_REGION = config.region;
 				}
 
 				if (config.endpoint.includes("myhuaweicloud")) {

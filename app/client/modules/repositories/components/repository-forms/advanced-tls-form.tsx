@@ -32,6 +32,26 @@ export const AdvancedForm = ({ form }: Props) => {
 		<Collapsible>
 			<CollapsibleTrigger>Advanced Settings</CollapsibleTrigger>
 			<CollapsibleContent className="pb-4 space-y-4">
+				{backend === "s3" && (
+					<FormField
+						control={form.control}
+						name="region"
+						render={({ field }) => (
+							<FormItem className="pt-4">
+								<FormLabel>Signing region (optional)</FormLabel>
+								<FormControl>
+									<Input placeholder="eu-central-1" {...field} value={field.value ?? ""} />
+								</FormControl>
+								<FormDescription>
+									Set the region required by your S3 provider for request signing. Leave blank to use
+									Restic’s default behavior.
+								</FormDescription>
+								<FormMessage />
+							</FormItem>
+						)}
+					/>
+				)}
+
 				<div className="space-y-4 mt-4">
 					<div className="grid gap-6">
 						<div className="space-y-4 border p-4">

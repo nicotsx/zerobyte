@@ -1,7 +1,7 @@
+import { repositoryRestic } from "~/server/modules/repositories/repository-restic";
 import type { Repository } from "~/server/db/schema";
 import type { TaskResult } from "~/schemas/tasks";
 import { repoMutex } from "../../../core/repository-mutex";
-import { restic } from "../../../core/restic";
 import { runEffectPromise } from "../../../utils/errors";
 import { runTaskLifecycle } from "../../tasks/tasks.lifecycle";
 import { taskStore } from "../../tasks/tasks.store";
@@ -52,16 +52,14 @@ const getMirrorStatus = async (plan: MirrorStatusPlan, signal: AbortSignal): Pro
 	const peerAbort = new AbortController();
 	const lookupSignal = AbortSignal.any([signal, peerAbort.signal]);
 	const sourceLookup = runEffectPromise(
-		restic.snapshots(plan.sourceRepository.config, {
+		repositoryRestic(plan.sourceRepository).snapshots({
 			tags: [plan.scheduleShortId],
-			organizationId: plan.organizationId,
 			signal: lookupSignal,
 		}),
 	);
 	const mirrorLookup = runEffectPromise(
-		restic.snapshots(plan.mirrorRepository.config, {
+		repositoryRestic(plan.mirrorRepository).snapshots({
 			tags: [plan.scheduleShortId],
-			organizationId: plan.organizationId,
 			signal: lookupSignal,
 		}),
 	);

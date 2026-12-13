@@ -102,6 +102,7 @@ describe("remote agent enrollment API", () => {
 			platform: "linux",
 			agentVersion: "v0.30.0",
 			resticVersion: "0.18.1",
+			restoreSandboxIssue: "namespaces" as const,
 			privatePath: "/srv/private",
 			trustedRoots: [{ id: "documents", label: "~/private", canBackup: true, path: "/srv/documents" }],
 		};
@@ -116,7 +117,8 @@ describe("remote agent enrollment API", () => {
 			platform: "linux",
 			agentVersion: "v0.30.0",
 			resticVersion: "0.18.1",
-			trustedRoots: [{ id: "documents", label: "Allowed location", canBackup: true }],
+			restoreSandboxError: expect.stringContaining("Linux namespaces"),
+			trustedRoots: [{ id: "documents", label: "Allowed location", canBackup: true, canStoreRepository: false }],
 		};
 		expect(agent?.capabilities).toEqual(expectedCapabilities);
 		expect(JSON.stringify(agent)).not.toContain("/srv/private");

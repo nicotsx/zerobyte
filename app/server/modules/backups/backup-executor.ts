@@ -1,9 +1,8 @@
 import type { BackupSchedule, Volume, Repository } from "../../db/schema";
 import { config } from "../../core/config";
-import { resticDeps } from "../../core/restic";
 import type { BackupRunPayload } from "@zerobyte/contracts/agent-protocol";
 import { agentManager, type BackupExecutionProgress } from "../agents/agents-manager";
-import { decryptRepositoryConfig } from "../repositories/repository-config-secrets";
+import { prepareRepositoryExecution } from "../repositories/helpers/repository-execution";
 import { volumeService } from "../volumes/volume.service";
 import { assembleVolumeExecutionSource } from "../volumes/volume-execution-source";
 
@@ -44,22 +43,12 @@ const createBackupRunPayload = async ({
 	signal.throwIfAborted();
 	const source = assembleVolumeExecutionSource(volume);
 
-	const repositoryConfig = await decryptRepositoryConfig(repository.config);
-	let resticPassword: string;
-
-	if (repositoryConfig.isExistingRepository && repositoryConfig.customPassword) {
-		resticPassword = repositoryConfig.customPassword;
-	} else {
-		const encryptedResticPassword = await resticDeps.getOrganizationResticPassword(organizationId);
-		resticPassword = await resticDeps.resolveSecret(encryptedResticPassword);
-	}
-
 	return {
 		jobId,
 		scheduleId: schedule.shortId,
 		organizationId,
 		source,
-		repositoryConfig,
+		...(await prepareRepositoryExecution(repository)),
 		options: {
 			oneFileSystem: schedule.oneFileSystem,
 			excludePatterns: schedule.excludePatterns,
@@ -68,9 +57,6 @@ const createBackupRunPayload = async ({
 			includePatterns: schedule.includePatterns,
 			customResticParams: executionResticParams,
 			compressionMode: schedule.compressionMode ?? repository.compressionMode ?? "auto",
-		},
-		runtime: {
-			password: resticPassword,
 		},
 		webhooks: schedule.backupWebhooks ?? { pre: null, post: null },
 		webhookAllowedOrigins: config.runtime === "desktop" ? null : config.webhookAllowedOrigins,
