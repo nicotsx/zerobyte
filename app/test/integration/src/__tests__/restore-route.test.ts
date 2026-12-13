@@ -8,6 +8,7 @@ import { Effect } from "effect";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import waitForExpect from "wait-for-expect";
 import { OVERWRITE_MODES, type OverwriteMode, type RepositoryConfig } from "@zerobyte/core/restic";
+import { LOCAL_AGENT_ID } from "~/server/modules/agents/constants";
 import { generateShortId } from "~/server/utils/id";
 import { INTEGRATION_RUNS_DIR } from "../constants";
 import { createIntegrationRestic } from "../helpers/restic";
@@ -272,7 +273,7 @@ const expectedContent = (testCase: RestoreMatrixCase, sourceRelativePath: string
 test.concurrent.each(restoreCases)(
 	"$name",
 	async (testCase) => {
-		const { repositoriesTable, tasksTable } = schema;
+		const { backupSchedulesTable, repositoriesTable, tasksTable, volumesTable } = schema;
 		const runId = crypto.randomUUID();
 		const workspace = path.join(
 			INTEGRATION_RUNS_DIR,
@@ -303,20 +304,6 @@ test.concurrent.each(restoreCases)(
 			expect(initResult.success).toBe(true);
 			expect(initResult.error).toBeNull();
 
-			const backupResult = await Effect.runPromise(
-				restic.backup(repositoryConfig, sourceRoot, {
-					organizationId: session.organizationId,
-					tags: [`restore-route-${runId}`],
-				}),
-			);
-			expect(backupResult.exitCode).toBe(0);
-			expect(backupResult.result?.snapshot_id).toEqual(expect.any(String));
-
-			const snapshotId = backupResult.result?.snapshot_id;
-			if (!snapshotId) {
-				throw new Error("Restic backup completed without a snapshot id");
-			}
-
 			const repositoryShortId = generateShortId();
 			const [repository] = await db
 				.insert(repositoriesTable)
@@ -332,6 +319,48 @@ test.concurrent.each(restoreCases)(
 				})
 				.returning();
 			expect(repository).toBeDefined();
+
+			const tags = [`restore-route-${runId}`];
+			if (testCase.location === "original") {
+				const [volume] = await db
+					.insert(volumesTable)
+					.values({
+						shortId: generateShortId(),
+						name: `Restore source ${runId}`,
+						type: "directory",
+						config: { backend: "directory", path: sourceRoot },
+						status: "mounted",
+						agentId: LOCAL_AGENT_ID,
+						organizationId: session.organizationId,
+					})
+					.returning({ id: volumesTable.id });
+
+				const scheduleShortId = generateShortId();
+				await db.insert(backupSchedulesTable).values({
+					shortId: scheduleShortId,
+					name: `Restore backup ${runId}`,
+					cronExpression: "0 0 * * *",
+					enabled: false,
+					repositoryId: repository.id,
+					volumeId: volume.id,
+					organizationId: session.organizationId,
+				});
+				tags.push(scheduleShortId);
+			}
+
+			const backupResult = await Effect.runPromise(
+				restic.backup(repositoryConfig, sourceRoot, {
+					organizationId: session.organizationId,
+					tags,
+				}),
+			);
+			expect(backupResult.exitCode).toBe(0);
+			expect(backupResult.result?.snapshot_id).toEqual(expect.any(String));
+
+			const snapshotId = backupResult.result?.snapshot_id;
+			if (!snapshotId) {
+				throw new Error("Restic backup completed without a snapshot id");
+			}
 
 			await prepareDestination(testCase, sourceRoot, restoreTarget);
 
