@@ -5,8 +5,13 @@ import type { ResticBackupProgressDto } from "@zerobyte/core/restic";
 import { createRestic, resolveBackupTargets } from "@zerobyte/core/restic/server";
 import { isResticError, ResticError } from "@zerobyte/core/restic";
 import { logger } from "@zerobyte/core/node";
-import { isPathWithin, toErrorDetails } from "@zerobyte/core/utils";
-import { normalizeTrustedRelativePath, resolveFilesystemSource, resolveRepositoryConfig } from "./trusted-roots";
+import { toErrorDetails } from "@zerobyte/core/utils";
+import {
+	isInsideRoot,
+	normalizeTrustedRelativePath,
+	resolveFilesystemSource,
+	resolveRepositoryConfig,
+} from "./trusted-roots";
 import { relativeFilesystemPath } from "./filesystem-paths";
 import type { ControllerCommandContext } from "./context";
 
@@ -34,12 +39,12 @@ export const prepareBackupExecution = (
 
 			const source = await resolveFilesystemSource(context.trustedRoots, payload.source);
 			const repositoryPath = repositoryConfig.backend === "local" ? repositoryConfig.path : null;
-			if (repositoryPath && isPathWithin(repositoryPath, source.canonicalPath))
+			if (repositoryPath && isInsideRoot(repositoryPath, source.canonicalPath))
 				throw new Error("Backup source cannot be inside the repository");
 			const deps = context.resticDeps(payload.runtime.password);
 			// A repository stored inside the source would otherwise be backed up into itself.
 			const restic = createRestic(
-				repositoryPath !== null && isPathWithin(source.canonicalPath, repositoryPath)
+				repositoryPath !== null && isInsideRoot(source.canonicalPath, repositoryPath)
 					? {
 							...deps,
 							defaultExcludes: [...deps.defaultExcludes, repositoryPath.replace(/[\\*?[\]]/g, "\\$&")],

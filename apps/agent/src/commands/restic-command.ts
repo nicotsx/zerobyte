@@ -2,7 +2,7 @@ import { Effect, Queue } from "effect";
 import { RESTIC_COMMAND_RESULT_CHUNK_SIZE, type ResticCommandPayload } from "@zerobyte/contracts/agent-protocol";
 import { createRestic } from "@zerobyte/core/restic/server";
 import { isResticError, type ResticDeps } from "@zerobyte/core/restic";
-import { logger } from "@zerobyte/core/node";
+import { failOnAbort, logger } from "@zerobyte/core/node";
 
 import type { ControllerCommandContext } from "../context";
 import { resolveRepositoryConfig } from "../trusted-roots";
@@ -10,11 +10,12 @@ import { resolveRepositoryConfig } from "../trusted-roots";
 const runResticCommand = (deps: ResticDeps, payload: ResticCommandPayload, signal: AbortSignal) => {
 	const restic = createRestic(deps);
 	const { organizationId, repositoryConfig, command } = payload;
+	const options = { organizationId, signal };
 
 	switch (command.name) {
 		case "restic.init":
 			return restic
-				.init(repositoryConfig, { organizationId })
+				.init(repositoryConfig, options)
 				.pipe(
 					Effect.map((result) =>
 						result.success
@@ -23,32 +24,31 @@ const runResticCommand = (deps: ResticDeps, payload: ResticCommandPayload, signa
 					),
 				);
 		case "restic.snapshots":
-			return restic.snapshots(repositoryConfig, { organizationId, tags: command.tags, signal });
+			return restic.snapshots(repositoryConfig, { ...options, tags: command.tags });
 		case "restic.ls":
 			return restic.ls(repositoryConfig, command.snapshotId, command.path, {
-				organizationId,
+				...options,
 				offset: command.offset,
 				limit: command.limit,
 			});
 		case "restic.check":
-			return restic.check(repositoryConfig, { organizationId, signal });
+			return restic.check(repositoryConfig, options);
 		case "restic.forget":
 			return restic.forget(repositoryConfig, command.retentionPolicy, {
-				organizationId,
+				...options,
 				tag: command.tag,
 				dryRun: command.dryRun,
-				signal,
 			});
 		case "restic.deleteSnapshots":
-			return restic.deleteSnapshots(repositoryConfig, command.snapshotIds, { organizationId });
+			return restic.deleteSnapshots(repositoryConfig, command.snapshotIds, options);
 		case "restic.tagSnapshots":
-			return restic.tagSnapshots(repositoryConfig, command.snapshotIds, command.tags, { organizationId });
+			return restic.tagSnapshots(repositoryConfig, command.snapshotIds, command.tags, options);
 		case "restic.unlock":
-			return restic.unlock(repositoryConfig, { organizationId, signal });
+			return restic.unlock(repositoryConfig, options);
 		case "restic.repairIndex":
-			return restic.repairIndex(repositoryConfig, { organizationId, signal });
+			return restic.repairIndex(repositoryConfig, options);
 		case "restic.stats":
-			return restic.stats(repositoryConfig, { organizationId });
+			return restic.stats(repositoryConfig, options);
 	}
 };
 
@@ -60,43 +60,12 @@ const toResticFailure = (error: unknown) => {
 	return { error: "Repository operation failed on the machine" };
 };
 
-// Splitting a surrogate pair would corrupt it when the chunks are encoded separately as UTF-8.
-const splitResult = (result: unknown) => {
-	const serialized = JSON.stringify(result ?? null);
-	const pieces: string[] = [];
-
-	let offset = 0;
-	while (offset < serialized.length) {
-		let end = Math.min(offset + RESTIC_COMMAND_RESULT_CHUNK_SIZE, serialized.length);
-		const lastCode = serialized.charCodeAt(end - 1);
-
-		if (end < serialized.length && lastCode >= 0xd800 && lastCode <= 0xdbff) {
-			end -= 1;
-		}
-
-		pieces.push(serialized.slice(offset, end));
-		offset = end;
-	}
-
-	const data = pieces.pop() ?? "";
-	return { chunks: pieces, data };
-};
-
-const whenAborted = (signal: AbortSignal) =>
-	Effect.callback<never, Error>((resume) => {
-		const onAbort = () => resume(Effect.fail(new Error("Restic command was cancelled")));
-
-		if (signal.aborted) return onAbort();
-
-		signal.addEventListener("abort", onAbort, { once: true });
-		return Effect.sync(() => signal.removeEventListener("abort", onAbort));
-	});
-
 export const handleResticCommand = (context: ControllerCommandContext, payload: ResticCommandPayload) => {
 	return Effect.gen(function* () {
 		const { commandId } = payload;
 
 		const abortController = new AbortController();
+		const { signal } = abortController;
 		const resultAcks = yield* Queue.dropping<void>(1);
 		const run = Effect.gen(function* () {
 			const repositoryConfig = yield* Effect.tryPromise({
@@ -107,33 +76,40 @@ export const handleResticCommand = (context: ControllerCommandContext, payload: 
 				catch: (error) => error,
 			});
 
-			yield* Effect.try(() => abortController.signal.throwIfAborted());
+			yield* Effect.try(() => signal.throwIfAborted());
 			const result = yield* runResticCommand(
 				context.resticDeps(payload.runtime.password),
 				{ ...payload, repositoryConfig },
-				abortController.signal,
+				signal,
 			);
 
-			const { chunks, data } = splitResult(result);
+			yield* Effect.try(() => signal.throwIfAborted());
+			const serialized = JSON.stringify(result ?? null);
+			let offset = 0;
+			while (serialized.length - offset > RESTIC_COMMAND_RESULT_CHUNK_SIZE) {
+				let end = offset + RESTIC_COMMAND_RESULT_CHUNK_SIZE;
+				// A UTF-16 surrogate pair must travel in the same frame.
+				const last = serialized.charCodeAt(end - 1);
+				if (last >= 0xd800 && last <= 0xdbff) end--;
 
-			for (const chunk of chunks) {
 				yield* context.offerOutbound({
 					type: "restic.commandResult",
-					payload: { commandId, status: "chunk", data: chunk },
+					payload: { commandId, status: "chunk", data: serialized.slice(offset, end) },
 				});
-				yield* Queue.take(resultAcks).pipe(Effect.raceFirst(whenAborted(abortController.signal)));
+				yield* Queue.take(resultAcks).pipe(
+					Effect.raceFirst(failOnAbort(signal, "Restic command was cancelled")),
+				);
+				offset = end;
 			}
 
 			yield* context.offerOutbound({
 				type: "restic.commandResult",
-				payload: { commandId, status: "success", data },
+				payload: { commandId, status: "success", data: serialized.slice(offset) },
 			});
 		}).pipe(
 			Effect.catch((error) => {
-				const failure = abortController.signal.aborted
-					? { error: "Restic command was cancelled" }
-					: toResticFailure(error);
-				if (!abortController.signal.aborted) logger.error(failure.error);
+				const failure = signal.aborted ? { error: "Restic command was cancelled" } : toResticFailure(error);
+				if (!signal.aborted) logger.error(failure.error);
 				return context.offerOutbound({
 					type: "restic.commandResult",
 					payload: {

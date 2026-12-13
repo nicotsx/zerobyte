@@ -251,12 +251,17 @@ export const createAgentController = (onEvent: (event: AgentManagerEvent) => voi
 			Effect.suspend(() => {
 				const connection = connections.get(agentId);
 
-				if (
-					request.signal?.aborted ||
-					!connection?.canRunRestic(request) ||
-					agentsService.isJobDispatchFenced(agentId)
-				)
-					return Effect.succeed(null);
+				if (request.signal?.aborted)
+					return Effect.fail(new Error(`Restic command ${request.command.name} was cancelled`));
+				if (!connection?.canRunRestic(request)) return Effect.succeed(null);
+				if (!connection.canUseRepository(request.repositoryConfig)) {
+					return Effect.fail(
+						new Error("Check the storage permissions for this repository folder on the machine."),
+					);
+				}
+				if (agentsService.isJobDispatchFenced(agentId)) {
+					return Effect.fail(new Error("The agent is updating. Try again after the update finishes."));
+				}
 
 				return connection.runResticCommand(request);
 			}),

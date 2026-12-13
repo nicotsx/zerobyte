@@ -222,6 +222,13 @@ const updateSchedule = async (scheduleIdOrShortId: number | string, data: Update
 		throw new NotFoundError("Volume not found");
 	}
 	assertBackupRepositoryCompatibility(volume, repository);
+	// Never redirect existing mirror credentials to a different machine implicitly.
+	if (
+		repository.agentId !== schedule.repository.agentId &&
+		(await db.query.backupScheduleMirrorsTable.findFirst({ where: { scheduleId: schedule.id } }))
+	) {
+		throw new BadRequestError("Remove the mirrors before changing the repository machine, then add them again.");
+	}
 
 	const cronExpression = data.cronExpression ?? schedule.cronExpression;
 	let nextBackupAt = schedule.nextBackupAt;

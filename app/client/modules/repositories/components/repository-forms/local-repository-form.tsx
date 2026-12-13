@@ -13,11 +13,11 @@ import {
 	FormMessage,
 } from "../../../../components/ui/form";
 import { Input } from "../../../../components/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../../../components/ui/select";
 import type { RepositoryFormValues } from "../create-repository-form";
 import { listSourceMachinesOptions } from "~/client/api-client/@tanstack/react-query.gen";
 import { FolderSelector } from "~/client/components/folder-selector";
-import { getMachineStatus, isMachineAvailable, machineStatusLabels } from "~/client/lib/machine-status";
+import { isMachineAvailable } from "~/client/lib/machine-status";
+import { MachineSelect } from "~/client/modules/volumes/components/machine-select";
 import { MachineDirectoryBrowser } from "~/client/modules/volumes/components/machine-directory-browser";
 
 type Props = {
@@ -49,7 +49,9 @@ export const LocalRepositoryForm = ({ form, exactPath, mode, repositoryBase, age
 					render={({ field }) => (
 						<FormItem>
 							<FormLabel>Machine</FormLabel>
-							<Select
+							<MachineSelect
+								machines={machines}
+								includeServer
 								value={field.value ?? BUILT_IN_LOCAL_AGENT_ID}
 								onValueChange={(value) => {
 									field.onChange(value);
@@ -58,25 +60,7 @@ export const LocalRepositoryForm = ({ form, exactPath, mode, repositoryBase, age
 									form.setValue("customPassword", undefined);
 									form.clearErrors("path");
 								}}
-							>
-								<FormControl>
-									<SelectTrigger className="w-full">
-										<SelectValue placeholder="Choose a machine" />
-									</SelectTrigger>
-								</FormControl>
-								<SelectContent>
-									<SelectItem value={BUILT_IN_LOCAL_AGENT_ID}>This server</SelectItem>
-									{machines.map((candidate) => (
-										<SelectItem
-											key={candidate.id}
-											value={candidate.id}
-											disabled={!isMachineAvailable(candidate)}
-										>
-											{candidate.name} · {machineStatusLabels[getMachineStatus(candidate)]}
-										</SelectItem>
-									))}
-								</SelectContent>
-							</Select>
+							/>
 							<FormDescription>
 								Local repositories only accept backups from sources on the selected machine.
 							</FormDescription>

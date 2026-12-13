@@ -55,7 +55,7 @@ export const ls = (
 	config: RepositoryConfig,
 	snapshotId: string,
 	path: string | undefined,
-	options: { organizationId: string; offset?: number; limit?: number },
+	options: { signal?: AbortSignal; organizationId: string; offset?: number; limit?: number },
 	deps: ResticDeps,
 ) => {
 	return Effect.tryPromise({
@@ -87,6 +87,7 @@ export const ls = (
 				command: deps.resticCommand ?? "restic",
 				args,
 				env,
+				signal: options.signal,
 				onStdout: (line) => {
 					const trimmedLine = line.trim();
 					if (!trimmedLine) {

@@ -1,5 +1,5 @@
-import { Cause, Data, Deferred, Effect, Exit, Fiber, Queue } from "effect";
-import { logger, createConnectionDiagnostics } from "@zerobyte/core/node";
+import { Data, Deferred, Effect, Fiber, Queue } from "effect";
+import { logger, createConnectionDiagnostics, failOnAbort } from "@zerobyte/core/node";
 import { toMessage } from "@zerobyte/core/utils";
 import { createResticError } from "@zerobyte/core/restic/server";
 import {
@@ -173,23 +173,6 @@ export const createAgentConnection = (
 				),
 			);
 		});
-
-	const abortResticCommand = (commandId: string, name: string, signal: AbortSignal | undefined) =>
-		signal === undefined
-			? Effect.never
-			: Effect.callback<never, Error>((resume) => {
-					const onAbort = () =>
-						resume(
-							send({ type: "restic.cancel", payload: { commandId } }).pipe(
-								Effect.andThen(Effect.fail(new Error(`Restic command ${name} was cancelled`))),
-							),
-						);
-
-					if (signal.aborted) return onAbort();
-
-					signal.addEventListener("abort", onAbort, { once: true });
-					return Effect.sync(() => signal.removeEventListener("abort", onAbort));
-				});
 
 	const rejectStartup = (rejection: AgentProtocolRejection) =>
 		Effect.gen(function* () {
@@ -536,11 +519,7 @@ export const createAgentConnection = (
 			isReady() && ownedBy(organizationId) && capabilities?.trustedRoots?.some((root) => root.canBackup) === true,
 
 		canRunRestic: ({ organizationId, repositoryConfig }: ResticCommandRequest) =>
-			data.agentKind === "remote" &&
-			isReady() &&
-			ownedBy(organizationId) &&
-			repositoryConfig.backend === "local" &&
-			canUseRepository(repositoryConfig),
+			data.agentKind === "remote" && isReady() && ownedBy(organizationId) && repositoryConfig.backend === "local",
 		canUseRepository,
 		canRestore,
 
@@ -584,33 +563,47 @@ export const createAgentConnection = (
 
 		runResticCommand: ({ signal, ...request }: ResticCommandRequest) => {
 			const commandId = Bun.randomUUIDv7();
+			const { name } = request.command;
 
-			return Effect.gen(function* () {
+			const operation = Effect.gen(function* () {
 				const deferred = yield* Deferred.make<unknown, Error>();
 
 				pendingResticCommands.set(commandId, {
-					name: request.command.name,
+					name,
 					deferred,
-
 					chunks: [],
 					chunkLength: 0,
 				});
 
 				if (!(yield* send({ type: "restic.command", payload: { ...request, commandId } }))) {
 					return yield* new AgentSessionClosed({
-						message: `Agent session closed before restic command ${request.command.name} could be sent`,
+						message: `Agent session closed before restic command ${name} could be sent`,
 					});
 				}
 
-				return yield* Deferred.await(deferred).pipe(
-					Effect.raceFirst(abortResticCommand(commandId, request.command.name, signal)),
-					Effect.onExit((exit) =>
-						Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)
-							? send({ type: "restic.cancel", payload: { commandId } }).pipe(Effect.asVoid)
-							: Effect.void,
+				return yield* Deferred.await(deferred);
+			}).pipe(
+				Effect.onInterrupt(() =>
+					send({ type: "restic.cancel", payload: { commandId } }).pipe(
+						Effect.interruptible,
+						Effect.timeoutOption("1 second"),
+						Effect.asVoid,
 					),
-				);
-			}).pipe(Effect.ensuring(Effect.sync(() => pendingResticCommands.delete(commandId))));
+				),
+				Effect.raceFirst(failOnAbort(signal, `Restic command ${name} was cancelled`)),
+				Effect.ensuring(Effect.sync(() => pendingResticCommands.delete(commandId))),
+			);
+
+			if (name !== "restic.snapshots" && name !== "restic.ls") {
+				return operation;
+			}
+
+			return operation.pipe(
+				Effect.timeoutOrElse({
+					duration: "5 minutes",
+					orElse: () => Effect.fail(new Error(`Restic command ${name} timed out`)),
+				}),
+			);
 		},
 	};
 };

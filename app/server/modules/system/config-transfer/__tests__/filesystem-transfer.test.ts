@@ -12,6 +12,7 @@ import { syncProvisionedResources } from "~/server/modules/provisioning/provisio
 import { createTestSession } from "~/test/helpers/auth";
 import { createPassphraseProtectedOrganizationConfigExport } from "../export";
 import { decryptConfigTransferPayload } from "../envelope";
+import { InvalidConfigTransferError } from "../errors";
 import { importConfig } from "../import";
 import { parseConfigTransferPayload } from "../payload";
 import { encryptPayload, fixturePassphrase, loadV3Payload } from "./config-transfer-test-helpers";
@@ -34,6 +35,17 @@ const loadV2Fixture = async () =>
 	JSON.parse(
 		await readFile(new URL("../../__fixtures__/config-transfer/v2-full.payload.json", import.meta.url), "utf8"),
 	);
+
+test("a machine reference named local cannot turn an agent repository into a server mirror", async () => {
+	const session = await createTestSession();
+	const fixture = await loadV3Payload();
+	fixture.machines.push({ ref: "local", name: "Another machine" });
+	fixture.repositories[1].machineRef = "local";
+	fixture.repositories[1].config = fixture.repositories[2].config;
+	await expect(
+		importConfig(session.organizationId, session.user.id, await encryptPayload(fixture), fixturePassphrase),
+	).rejects.toThrow(InvalidConfigTransferError);
+});
 
 test("imports filesystem ownership and schedules with safe remote reconnection defaults", async () => {
 	const session = await createTestSession();

@@ -107,7 +107,7 @@ const normalizeImportedNames = (payload: ConfigTransferModel): ConfigTransferMod
 
 const toRepositoryPlacement = (repository: ConfigTransferModel["repositories"][number]) => ({
 	config: repository.config,
-	agentId: repository.machineRef ?? LOCAL_AGENT_ID,
+	agentId: repository.machineRef === null ? LOCAL_AGENT_ID : `machine:${repository.machineRef}`,
 });
 
 const validateMirrors = async (payload: ConfigTransferModel) => {

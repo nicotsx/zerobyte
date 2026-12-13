@@ -10,6 +10,7 @@ import {
 	RESTIC_COMMAND_RESULT_CHUNK_SIZE,
 	type ResticCommandPayload,
 } from "@zerobyte/contracts/agent-protocol";
+import * as node from "@zerobyte/core/node";
 import * as resticServer from "@zerobyte/core/restic/server";
 import { ResticError } from "@zerobyte/core/restic/server";
 import { handleResticCancelCommand } from "../restic-cancel";
@@ -107,27 +108,34 @@ const reassemble = (payloads: Array<{ status: string; data?: string }>) => {
 	return JSON.parse(chunks.join("") + (terminal?.data ?? ""));
 };
 
-test("returns a large result as ordered chunks followed by the terminal success", async () => {
-	const result = { data: "x".repeat(RESTIC_COMMAND_RESULT_CHUNK_SIZE * 2 + 1) };
-	vi.spyOn(resticServer, "createRestic").mockReturnValue(fromPartial({ stats: () => Effect.succeed(result) }));
-	const payload = createRunPayload();
-	const { context, runningJobs, resultPayloads } = createContext();
+test.each([0, 1])(
+	"returns two chunks plus %i extra characters with the last piece in the success frame",
+	async (extra) => {
+		const length = 2 * RESTIC_COMMAND_RESULT_CHUNK_SIZE + extra;
+		const result = { data: "x".repeat(length - JSON.stringify({ data: "" }).length) };
+		vi.spyOn(resticServer, "createRestic").mockReturnValue(fromPartial({ stats: () => Effect.succeed(result) }));
+		const payload = createRunPayload();
+		const { context, runningJobs, resultPayloads } = createContext();
 
-	await runCommand(payload, context, runningJobs);
+		await runCommand(payload, context, runningJobs);
 
-	const payloads = resultPayloads();
-	expect(payloads.map((resultPayload) => resultPayload.status)).toEqual(["chunk", "chunk", "success"]);
-	expect(payloads.every((resultPayload) => resultPayload.commandId === payload.commandId)).toBe(true);
-	expect(
-		payloads
-			.slice(0, -1)
-			.every(
-				(resultPayload) =>
-					resultPayload.status === "chunk" && resultPayload.data.length === RESTIC_COMMAND_RESULT_CHUNK_SIZE,
-			),
-	).toBe(true);
-	expect(reassemble(payloads)).toEqual(result);
-});
+		const payloads = resultPayloads();
+		expect(payloads.map(({ status }) => status)).toEqual(
+			extra ? ["chunk", "chunk", "success"] : ["chunk", "success"],
+		);
+		expect(payloads.every((resultPayload) => resultPayload.commandId === payload.commandId)).toBe(true);
+		expect(
+			payloads
+				.slice(0, -1)
+				.every(
+					(resultPayload) =>
+						resultPayload.status === "chunk" &&
+						resultPayload.data.length === RESTIC_COMMAND_RESULT_CHUNK_SIZE,
+				),
+		).toBe(true);
+		expect(reassemble(payloads)).toEqual(result);
+	},
+);
 
 test("keeps surrogate pairs intact across chunk boundaries", async () => {
 	// JSON text starts with `{"data":"` (9 characters), so this places a surrogate pair straddling the first boundary.
@@ -179,44 +187,43 @@ test("reports non-restic failures as a plain error without an exit code", async 
 	]);
 });
 
-test("cancels a running restic command through its abort signal", async () => {
-	vi.spyOn(resticServer, "createRestic").mockReturnValue(
-		fromPartial({
-			snapshots: (_config: unknown, options: { signal?: AbortSignal }) =>
-				Effect.tryPromise(
-					() =>
-						new Promise<never>((_resolve, reject) => {
-							options.signal?.addEventListener("abort", () => reject(new Error("aborted")), {
-								once: true,
-							});
-						}),
-				),
-		}),
-	);
-	const payload = createRunPayload({ command: { name: "restic.snapshots" } });
+test.each([
+	{ name: "restic.snapshots" },
+	{ name: "restic.init" },
+	{ name: "restic.stats" },
+	{ name: "restic.ls", snapshotId: "snapshot" },
+	{ name: "restic.deleteSnapshots", snapshotIds: ["snapshot"] },
+	{ name: "restic.tagSnapshots", snapshotIds: ["snapshot"], tags: { add: ["tag"] } },
+] satisfies ResticCommandPayload["command"][])("forwards cancellation to the $name process", async (command) => {
+	const failed = { exitCode: 1, stdout: "", stderr: "", error: "", summary: "", timedOut: false };
+	const processResult = Promise.withResolvers<typeof failed>();
+	const exec = vi.spyOn(node, "safeExec").mockReturnValue(processResult.promise);
+	const spawn = vi.spyOn(node, "safeSpawn").mockReturnValue(processResult.promise);
+	const payload = createRunPayload({ command });
 	const { context, runningJobs, resultPayloads } = createContext();
 
-	await Effect.runPromise(
-		Effect.gen(function* () {
-			yield* handleResticCommand(context, payload);
-			yield* Effect.promise(() =>
-				waitForExpect(() => {
-					expect(runningJobs.get(payload.commandId)?.kind).toBe("restic");
-				}),
-			);
+	const done = runCommand(payload, context, runningJobs);
+	await vi.waitFor(() => expect(exec.mock.calls.length + spawn.mock.calls.length).toBe(1));
+	await Effect.runPromise(handleResticCancelCommand(context, { commandId: payload.commandId }));
+	processResult.resolve(failed);
+	await done;
+	expect((exec.mock.calls[0] ?? spawn.mock.calls[0])?.[0].signal?.aborted).toBe(true);
+	expect(resultPayloads()).toMatchObject([{ status: "error", error: "Restic command was cancelled" }]);
+});
 
-			yield* handleResticCancelCommand(context, { commandId: payload.commandId });
-
-			yield* Effect.promise(() =>
-				waitForExpect(() => {
-					expect(runningJobs.has(payload.commandId)).toBe(false);
-					expect(resultPayloads()).toEqual([
-						{ commandId: payload.commandId, status: "error", error: "Restic command was cancelled" },
-					]);
-				}),
-			);
-		}),
-	);
+test("keeps initialization cancellable until the hostname key is added", async () => {
+	const success = { exitCode: 0, stdout: "", stderr: "", timedOut: false };
+	const key = Promise.withResolvers<typeof success>();
+	const exec = vi.spyOn(node, "safeExec").mockResolvedValueOnce(success).mockReturnValueOnce(key.promise);
+	const payload = createRunPayload({ command: { name: "restic.init" } });
+	const { context, runningJobs, resultPayloads } = createContext();
+	const done = runCommand(payload, context, runningJobs);
+	await vi.waitFor(() => expect(exec).toHaveBeenCalledTimes(2));
+	await Effect.runPromise(handleResticCancelCommand(context, { commandId: payload.commandId }));
+	key.resolve(success);
+	await done;
+	expect(exec.mock.calls[1]?.[0].signal?.aborted).toBe(true);
+	expect(resultPayloads()).toMatchObject([{ status: "error", error: "Restic command was cancelled" }]);
 });
 
 test("sends each further chunk only after the controller acks the previous one", async () => {

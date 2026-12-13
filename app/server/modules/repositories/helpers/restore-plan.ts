@@ -56,6 +56,9 @@ export const readRestoreDestination = ({
 const unknownRestoreSourceReason =
 	"This snapshot's source is not on this server. Restore the files to a folder on this server, or download them.";
 
+const unverifiedHostedSourceReason =
+	"Zerobyte could not verify the original source. Choose an approved folder on the machine that stores this repository.";
+
 const nonPosixRestoreReason =
 	"Original location restore is unavailable for this snapshot. Restore it to a custom location instead.";
 
@@ -190,7 +193,7 @@ const presentSource = async (
 		name,
 		roots: source.roots.map(({ id, label }) => ({ id, label: getSafeAllowedLocationLabel(label) })),
 		originalLocationUnavailableReason: !source.verified
-			? unknownRestoreSourceReason
+			? unverifiedHostedSourceReason
 			: await sourceOriginalReason(source.id, organizationId, paths),
 	};
 };
@@ -230,7 +233,7 @@ export const assertSourceRestoreAccess = async (
 		throw new ServiceUnavailableError("The source machine is offline. Reconnect it before restoring.");
 	}
 	if (destination.kind === "source-original" && !source.verified)
-		throw new BadRequestError(unknownRestoreSourceReason);
+		throw new BadRequestError(unverifiedHostedSourceReason);
 	if (destination.kind === "source-folder" && !source.roots.some((root) => root.id === destination.targetRootId)) {
 		throw new BadRequestError("The selected location does not allow restores");
 	}

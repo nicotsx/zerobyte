@@ -118,6 +118,7 @@ test.each(["source resolution", "filesystem read"])(
 				? vi.spyOn(fs, "realpath").mockReturnValueOnce(pendingSource)
 				: vi.spyOn(fs, "statfs").mockReturnValue(pendingRead);
 
+		const listeningForAbort = Promise.withResolvers<void>();
 		const backupAborted = vi.fn();
 		vi.spyOn(resticServer, "createRestic").mockReturnValue(
 			fromPartial({
@@ -131,6 +132,7 @@ test.each(["source resolution", "filesystem read"])(
 							},
 							{ once: true },
 						);
+						listeningForAbort.resolve();
 					}),
 			}),
 		);
@@ -188,6 +190,7 @@ test.each(["source resolution", "filesystem read"])(
 					webhookTimeoutMs: 60_000,
 				}),
 			);
+			await listeningForAbort.promise;
 			await vi.waitFor(() =>
 				expect(messages.map((message) => parseAgentMessage(message)?.data?.type)).toContain("backup.started"),
 			);

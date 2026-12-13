@@ -8,10 +8,10 @@ import { Alert, AlertAction, AlertContent, AlertDescription } from "~/client/com
 import { Button } from "~/client/components/ui/button";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "~/client/components/ui/form";
 import { Input } from "~/client/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "~/client/components/ui/select";
 import { useScrollToFormError } from "~/client/hooks/use-scroll-to-form-error";
-import { getMachineStatus, isMachineAvailable, machineStatusLabels } from "~/client/lib/machine-status";
+import { isMachineAvailable } from "~/client/lib/machine-status";
 import { cn } from "~/client/lib/utils";
+import { MachineSelect } from "./machine-select";
 import { MachineDirectoryBrowser } from "./machine-directory-browser";
 
 const filesystemSourceSchema = z.object({
@@ -91,31 +91,15 @@ export const AgentFilesystemSourceForm = ({ formId, initialValues, onSubmit }: P
 							render={({ field }) => (
 								<FormItem>
 									<FormLabel>Machine</FormLabel>
-									<Select
+									<MachineSelect
+										machines={machines}
 										value={field.value}
 										onValueChange={(value) => {
 											field.onChange(value);
 											form.setValue("trustedRootId", "");
 											form.setValue("relativePath", null);
 										}}
-									>
-										<FormControl>
-											<SelectTrigger className="w-full">
-												<SelectValue placeholder="Choose a machine" />
-											</SelectTrigger>
-										</FormControl>
-										<SelectContent>
-											{machines.map((item) => (
-												<SelectItem
-													key={item.id}
-													value={item.id}
-													disabled={!isMachineAvailable(item)}
-												>
-													{item.name} · {machineStatusLabels[getMachineStatus(item)]}
-												</SelectItem>
-											))}
-										</SelectContent>
-									</Select>
+									/>
 									<FormMessage />
 								</FormItem>
 							)}

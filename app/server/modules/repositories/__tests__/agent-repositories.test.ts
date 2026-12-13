@@ -272,6 +272,13 @@ describe("agent-owned repositories", () => {
 			Effect.succeed(
 				request.command.name === "restic.snapshots" ? [snapshot] : { success: true, error: null },
 			)) as never);
+		const details = await inOrganization(() =>
+			repositoriesService.getSnapshotDetailsWithRestorePlan(repository.shortId, "snapshot-1"),
+		);
+		expect(details.restore.sourceMachine).toMatchObject({
+			status: "available",
+			originalLocationUnavailableReason: expect.stringContaining("approved folder"),
+		});
 		const startRestore = vi
 			.spyOn(agentManager, "startRestore")
 			.mockResolvedValue({ status: "started", result: new Promise(() => {}) });
@@ -285,7 +292,7 @@ describe("agent-owned repositories", () => {
 			inOrganization(() =>
 				repositoriesService.restoreSnapshot(repository.shortId, "snapshot-1", { targetAgentId: machine.id }),
 			),
-		).rejects.toThrow("source");
+		).rejects.toThrow("approved folder");
 		expect(startRestore).not.toHaveBeenCalled();
 		const restore = await inOrganization(() =>
 			repositoriesService.restoreSnapshot(repository.shortId, "snapshot-1", {

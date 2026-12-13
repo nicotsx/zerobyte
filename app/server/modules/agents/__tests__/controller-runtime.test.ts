@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Effect } from "effect";
+import { Effect, Exit } from "effect";
 import { logger } from "@zerobyte/core/node";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { fromPartial } from "@total-typescript/shoehorn";
@@ -1217,6 +1217,68 @@ describe("Restic commands", () => {
 		).resolves.toBeNull();
 		expect(sentResticCommands(socket)).toEqual([]);
 
+		await run(controller.stop);
+	});
+
+	test("distinguishes cancelled, disallowed and update-blocked commands from offline agents", async () => {
+		mockServe();
+		const { controller } = await startController();
+		const socket = createSocket(remoteData.id, remoteData.agentId);
+		await startRemoteAgent(controller, socket);
+
+		const dispatch = (request: ResticCommandRequest) =>
+			run(controller.runResticCommand(remoteData.agentId, request));
+		await expect(dispatch({ ...resticRequest, signal: AbortSignal.abort() })).rejects.toThrow("cancelled");
+		await expect(
+			dispatch({
+				...resticRequest,
+				repositoryConfig: { ...resticRequest.repositoryConfig, trustedRootId: "missing" },
+			}),
+		).rejects.toThrow("storage permissions");
+		agentsServiceMocks.isJobDispatchFenced.mockReturnValueOnce(true);
+		await expect(dispatch(resticRequest)).rejects.toThrow("updating");
+		expect(sentResticCommands(socket)).toEqual([]);
+		await run(controller.stop);
+	});
+
+	test.each([resticRequest.command, { name: "restic.ls", snapshotId: "snapshot-1" }] as const)(
+		"cancels a stalled $name while the agent stays connected",
+		async (command) => {
+			vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+			mockServe();
+			const { controller } = await startController();
+			const socket = createSocket(remoteData.id, remoteData.agentId);
+			await startRemoteAgent(controller, socket);
+			const result = run(controller.runResticCommand(remoteData.agentId, { ...resticRequest, command }));
+			const timeout = expect(result).rejects.toThrow("timed out");
+			await vi.advanceTimersByTimeAsync(0);
+			const { commandId } = sentResticCommands(socket)[0]!;
+			await vi.advanceTimersByTimeAsync(300_000);
+			await timeout;
+			expect(sentMessages(socket)).toContainEqual({ type: "restic.cancel", payload: { commandId } });
+			expect(socket.close).not.toHaveBeenCalled();
+			await run(controller.stop);
+		},
+	);
+
+	test("accepts a repository check that finishes after more than a day", async () => {
+		mockServe();
+		const { controller } = await startController();
+		const socket = createSocket(remoteData.id, remoteData.agentId);
+		await startRemoteAgent(controller, socket);
+		vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+
+		const result = Effect.runPromiseExit(
+			controller.runResticCommand(remoteData.agentId, { ...resticRequest, command: { name: "restic.check" } }),
+		);
+		await vi.advanceTimersByTimeAsync(0);
+		const { commandId } = sentResticCommands(socket)[0]!;
+		await vi.advanceTimersByTimeAsync(25 * 60 * 60 * 1000);
+		vi.useRealTimers();
+
+		const response = { success: true, hasErrors: false, output: "", error: null };
+		await deliverResticResult(controller, socket, { commandId, status: "success", data: JSON.stringify(response) });
+		expect(await result).toEqual(Exit.succeed(response));
 		await run(controller.stop);
 	});
 

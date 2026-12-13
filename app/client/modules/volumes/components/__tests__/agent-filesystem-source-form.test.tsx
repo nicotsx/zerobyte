@@ -2,6 +2,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import type { SourceMachine } from "@zerobyte/contracts/volumes";
 import { HttpResponse, http, server } from "~/test/msw/server";
 import { cleanup, render, screen, userEvent, waitFor } from "~/test/test-utils";
+import { MachineDirectoryBrowser } from "../machine-directory-browser";
 import { AgentFilesystemSourceForm } from "../agent-filesystem-source-form";
 
 vi.mock("@tanstack/react-router", async (importOriginal) => {
@@ -44,6 +45,18 @@ const chooseMachine = async () => {
 };
 
 afterEach(cleanup);
+
+test("refreshes allowed locations while the directory picker is open", async () => {
+	const browser = (roots: SourceMachine["trustedRoots"]) => (
+		<MachineDirectoryBrowser agentId={machine.id} roots={roots} value={null} onChange={vi.fn()} />
+	);
+	const { rerender } = render(browser(machine.trustedRoots));
+	await userEvent.click(screen.getByRole("button", { name: "Choose directory" }));
+	expect(screen.getByText("Photos")).toBeTruthy();
+	rerender(browser([{ id: "music", label: "Music", canBackup: true }]));
+	expect(screen.queryByText("Photos")).toBeNull();
+	expect(screen.getByText("Music")).toBeTruthy();
+});
 
 test("creates a source for an entire allowed location", async () => {
 	serveMachines([machine]);

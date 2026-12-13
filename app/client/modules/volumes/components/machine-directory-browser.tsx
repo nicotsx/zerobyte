@@ -65,6 +65,7 @@ export const MachineDirectoryBrowser = ({ agentId, roots, value, disabled, suffi
 			</div>
 			{browsing && (
 				<RootsTree
+					key={JSON.stringify([agentId, roots.map(({ id, label }) => [id, label])])}
 					agentId={agentId}
 					roots={roots}
 					selectedPath={value ? toTreePath(value) : undefined}
@@ -87,7 +88,6 @@ type RootsTreeProps = {
 
 const RootsTree = ({ agentId, roots, selectedPath, onSelect }: RootsTreeProps) => {
 	const queryClient = useQueryClient();
-	// The roots are fixed while the tree is open; a stable reference keeps the hook from re-seeding them.
 	const [initialData] = useState(() => ({
 		directories: roots.map((root) => ({ name: root.label, path: `/${root.id}` })),
 	}));

@@ -26,7 +26,7 @@ export const tagSnapshots = (
 	config: RepositoryConfig,
 	snapshotIds: string[],
 	tags: { add?: string[]; remove?: string[]; set?: string[] },
-	options: { organizationId: string },
+	options: { signal?: AbortSignal; organizationId: string },
 	deps: ResticDeps,
 ) => {
 	return Effect.tryPromise({
@@ -61,7 +61,7 @@ export const tagSnapshots = (
 			addCommonArgs(args, env, config);
 			args.push("--", ...snapshotIds);
 
-			const res = await safeExec({ command: deps.resticCommand ?? "restic", args, env });
+			const res = await safeExec({ command: deps.resticCommand ?? "restic", args, env, signal: options.signal });
 			await cleanupTemporaryKeys(env, deps);
 
 			if (res.exitCode !== 0) {

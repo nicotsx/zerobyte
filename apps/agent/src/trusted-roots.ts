@@ -186,7 +186,7 @@ export const getTrustedRootDescriptors = (registry: TrustedRootRegistry) => {
 
 export const normalizeTrustedRelativePath = normalizeTrustedSourceRelativePath;
 
-const isInsideRoot = (canonicalRoot: string, candidate: string) => {
+export const isInsideRoot = (canonicalRoot: string, candidate: string) => {
 	const relative = path.relative(canonicalRoot, candidate);
 	return (
 		relative === "" || (!relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative))

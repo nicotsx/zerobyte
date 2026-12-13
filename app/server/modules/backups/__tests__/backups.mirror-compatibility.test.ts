@@ -6,8 +6,46 @@ import { cryptoUtils } from "~/server/utils/crypto";
 import { createTestBackupSchedule } from "~/test/helpers/backup";
 import { TEST_ORG_ID } from "~/test/helpers/organization";
 import { createTestRepository } from "~/test/helpers/repository";
+import { createTestVolume } from "~/test/helpers/volume";
 
 vi.unmock("~/server/utils/crypto");
+
+test("requires removing existing mirrors before switching to an agent repository", async () => {
+	const volume = await createTestVolume({
+		agentId: "nas",
+		sourceKind: "filesystem",
+		type: null,
+		trustedRootId: "files",
+		relativePath: "",
+		config: null,
+	});
+	const primary = await createTestRepository({
+		type: "rest",
+		config: { backend: "rest", url: "https://archive.test" },
+	});
+	const mirror = await createTestRepository();
+	const disk = await createTestRepository({
+		agentId: "nas",
+		config: { backend: "local", trustedRootId: "disk", path: "snapshots" },
+	});
+	const schedule = await createTestBackupSchedule({ volumeId: volume.id, repositoryId: primary.id });
+	await withContext({ organizationId: TEST_ORG_ID }, async () => {
+		await backupsService.updateMirrors(schedule.shortId, {
+			mirrors: [{ repositoryId: mirror.shortId, enabled: true }],
+		});
+		const move = () =>
+			backupsService.updateSchedule(schedule.id, {
+				repositoryId: disk.shortId,
+				cronExpression: schedule.cronExpression,
+				enabled: true,
+				retryDelay: 0,
+				maxRetries: 0,
+			});
+		await expect(move()).rejects.toThrow("Remove the mirrors");
+		await backupsService.updateMirrors(schedule.shortId, { mirrors: [] });
+		await move();
+	});
+});
 
 test("lists and saves compatible SFTP mirrors and consistently explains rejected SSH settings", async () => {
 	const config: RepositoryConfig = {
