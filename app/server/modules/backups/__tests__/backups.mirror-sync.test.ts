@@ -360,7 +360,9 @@ describe("syncMirror", () => {
 
 		const volume = await createTestVolume();
 		const sourceRepository = await createTestRepository();
-		const mirrorRepository = phase === "preparation" ? sourceRepository : await createTestRepository();
+		const mirrorRepository = await createTestRepository();
+		if (phase === "preparation")
+			vi.spyOn(repoMutex, "withMany").mockRejectedValueOnce(new Error("Lock acquisition failed"));
 		const schedule = await createTestBackupSchedule({
 			volumeId: volume.id,
 			repositoryId: sourceRepository.id,
@@ -371,10 +373,7 @@ describe("syncMirror", () => {
 			send.mockRejectedValueOnce(new Error("Notification delivery failed"));
 		}
 
-		const expectedError =
-			phase === "preparation"
-				? `Duplicate repository lock request: ${sourceRepository.id}`
-				: "Cloud connection lost";
+		const expectedError = phase === "preparation" ? "Lock acquisition failed" : "Cloud connection lost";
 
 		const result = await backupsService.startMirrorSync(schedule.shortId, mirrorRepository.shortId as ShortId, [
 			"snap1",

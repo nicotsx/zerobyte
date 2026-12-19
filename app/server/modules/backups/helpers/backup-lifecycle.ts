@@ -1,3 +1,4 @@
+import { notifyMirrorSyncFailure, recordRejectedMirrorSync } from "../commands/mirror-sync-command";
 import { BadRequestError, NotFoundError } from "http-errors-enhanced";
 import { logger } from "@zerobyte/core/node";
 import type { ResticBackupOutputDto } from "@zerobyte/core/restic";
@@ -12,7 +13,7 @@ import { commands } from "../commands";
 import { getBackupRepositoryCompatibility } from "@zerobyte/contracts/backup-context";
 
 export interface BackupContext {
-	schedule: BackupSchedule;
+	schedule: BackupSchedule & { mirrors: { id: string }[] };
 	volume: Volume;
 	repository: Repository;
 	organizationId: string;
@@ -116,56 +117,43 @@ export function emitBackupStarted(ctx: BackupContext, scheduleId: number) {
 export async function startPostBackupMirrorSyncs(
 	ctx: BackupContext,
 	scheduleId: number,
-	result: ResticBackupOutputDto | null,
+	result: Pick<ResticBackupOutputDto, "snapshot_id"> | null,
 ) {
-	const [schedule, mirrors] = await Promise.all([
-		scheduleQueries.findById(scheduleId, ctx.organizationId),
-		mirrorQueries.findEnabledBySchedule(scheduleId),
-	]);
-	if (!schedule) {
-		throw new NotFoundError("Backup schedule not found");
-	}
-	if (mirrors.length === 0) {
-		return;
-	}
-
+	const mirrors = await mirrorQueries.findForCompletedBackup(scheduleId, ctx.organizationId);
 	for (const mirror of mirrors) {
+		const schedule = mirror.backupSchedule;
+		const target = {
+			organizationId: ctx.organizationId,
+			scheduleId: schedule.id,
+			scheduleShortId: schedule.shortId,
+			targetDisplayName: schedule.name,
+			sourceRepository: ctx.repository,
+			mirrorRepository: mirror.repository,
+			retentionPolicy: schedule.retentionPolicy,
+			customResticParams: schedule.customResticParams ?? [],
+		};
 		try {
 			if (!result?.snapshot_id) {
 				throw new Error("Completed backup did not return a snapshot ID for mirror synchronization");
 			}
 
 			const snapshotIds: [string] = [result.snapshot_id];
-
-			commands
-				.createMirrorSync({
-					organizationId: ctx.organizationId,
-					scheduleId: schedule.id,
-					scheduleShortId: schedule.shortId,
-					targetDisplayName: schedule.name,
-					sourceRepository: ctx.repository,
-					mirrorRepository: mirror.repository,
-					retentionPolicy: schedule.retentionPolicy,
-					customResticParams: schedule.customResticParams ?? [],
-					trigger: "postBackup",
-					snapshotIds,
-				})
-				.start();
+			const plan = { ...target, trigger: "postBackup" as const, snapshotIds };
+			if (
+				schedule.repositoryId !== ctx.repository.id &&
+				!ctx.schedule.mirrors.some((original) => original.id === mirror.repositoryId)
+			) {
+				const reason = `Primary repository changed during backup. Snapshot ${result.snapshot_id} on ${ctx.repository.name} was not copied to this newly assigned mirror.`;
+				recordRejectedMirrorSync(plan, reason);
+				continue;
+			}
+			commands.createMirrorSync(plan).start();
 		} catch (error) {
 			logger.error(
 				`Failed to start mirror sync for schedule ${scheduleId} and repository ${mirror.repository.shortId}: ${toMessage(error)}`,
 			);
 
-			notificationsService
-				.sendMirrorSyncFailureNotification(scheduleId, {
-					scheduleName: schedule.name,
-					sourceRepositoryName: ctx.repository.name,
-					mirrorRepositoryName: mirror.repository.name,
-					error: toMessage(error),
-				})
-				.catch((notificationError) => {
-					logger.error(`Failed to send mirror sync failure notification: ${toMessage(notificationError)}`);
-				});
+			notifyMirrorSyncFailure(target, toMessage(error));
 		}
 	}
 }

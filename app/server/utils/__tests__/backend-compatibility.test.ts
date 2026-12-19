@@ -5,7 +5,7 @@ import { getMirrorIncompatibility } from "../backend-compatibility";
 
 vi.unmock("~/server/utils/crypto");
 
-const server = (config: RepositoryConfig) => ({ config, agentId: "local" });
+const server = (config: RepositoryConfig) => ({ id: crypto.randomUUID(), config, agentId: "local" });
 type SftpConfig = Extract<RepositoryConfig, { backend: "sftp" }>;
 
 const sftp = fromPartial<SftpConfig>({

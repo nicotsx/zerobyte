@@ -8,6 +8,7 @@ import { validateCustomResticParams } from "@zerobyte/core/restic/server";
 import { db } from "../../db/db";
 import {
 	type BackupSchedule,
+	type Repository,
 	backupScheduleMirrorsTable,
 	backupScheduleNotificationsTable,
 	backupSchedulesTable,
@@ -173,6 +174,38 @@ const matchSchedulePrimary = ({ id, organizationId, repositoryId }: BackupSchedu
 
 const primaryChanged = () => new ConflictError("The primary repository changed. Reload the schedule and try again.");
 
+const assertMirrorCompatible = async (source: Repository, mirror: Repository) => {
+	const reason = await getMirrorIncompatibility(source, mirror);
+	if (reason) throw new BadRequestError(`Cannot mirror to ${mirror.name}: ${reason}`);
+};
+
+const validatePrimaryChange = async (
+	schedule: Awaited<ReturnType<typeof getScheduleByIdOrShortId>>,
+	repository: Repository,
+) => {
+	if (repository.id === schedule.repositoryId) return;
+	const mirrors = readMirrors(db, schedule.id);
+	if (mirrors.length && repository.agentId !== schedule.repository.agentId) {
+		throw new BadRequestError("Remove the mirrors before changing the repository machine, then add them again.");
+	}
+	await Promise.all(mirrors.map((mirror) => assertMirrorCompatible(repository, mirror.repository)));
+	return new Set(mirrors.map((mirror) => mirror.id));
+};
+
+const assertMirrorsUnchanged = (
+	tx: Pick<typeof db, "query">,
+	scheduleId: number,
+	validated: Set<number> | undefined,
+) => {
+	if (!validated) return;
+	const current = tx.query.backupScheduleMirrorsTable
+		.findMany({ where: { scheduleId }, columns: { id: true } })
+		.sync();
+	if (current.length !== validated.size || current.some((row) => !validated.has(row.id))) {
+		throw new ConflictError("The mirrors changed. Reload the schedule and try again.");
+	}
+};
+
 const updateSchedule = async (scheduleIdOrShortId: number | string, data: UpdateBackupScheduleBody) => {
 	const organizationId = getOrganizationId();
 	const schedule = await getScheduleByIdOrShortId(scheduleIdOrShortId);
@@ -210,6 +243,7 @@ const updateSchedule = async (scheduleIdOrShortId: number | string, data: Update
 		throw new NotFoundError("Repository not found");
 	}
 
+	const validatedMirrors = await validatePrimaryChange(schedule, repository);
 	const cronExpression = data.cronExpression ?? schedule.cronExpression;
 	let nextBackupAt = schedule.nextBackupAt;
 
@@ -249,16 +283,7 @@ const updateSchedule = async (scheduleIdOrShortId: number | string, data: Update
 			if (!volume) throw new NotFoundError("Volume not found");
 			assertBackupRepositoryCompatibility(volume, repository);
 
-			if (
-				repository.agentId !== schedule.repository.agentId &&
-				tx.query.backupScheduleMirrorsTable
-					.findFirst({ where: { scheduleId: schedule.id }, columns: { id: true } })
-					.sync()
-			) {
-				throw new BadRequestError(
-					"Remove the mirrors before changing the repository machine, then add them again.",
-				);
-			}
+			assertMirrorsUnchanged(tx, schedule.id, validatedMirrors);
 
 			const updated = tx
 				.update(backupSchedulesTable)
@@ -400,12 +425,7 @@ const updateMirrors = async (scheduleIdOrShortId: number | string, data: UpdateS
 				throw new NotFoundError(`Repository ${mirror.repositoryId} not found`);
 			}
 
-			if (repo.id === schedule.repositoryId) {
-				throw new BadRequestError("Cannot add the primary repository as a mirror");
-			}
-
-			const reason = await getMirrorIncompatibility(schedule.repository, repo);
-			if (reason) throw new BadRequestError(`Cannot mirror to ${repo.name}: ${reason}`);
+			await assertMirrorCompatible(schedule.repository, repo);
 			return { scheduleId: schedule.id, repositoryId: repo.id, enabled: mirror.enabled };
 		}),
 	);

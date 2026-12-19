@@ -22,7 +22,7 @@ export const scheduleQueries = {
 	findById: async (scheduleId: number, organizationId: string) => {
 		const schedule = await db.query.backupSchedulesTable.findFirst({
 			where: { AND: [{ id: scheduleId }, { organizationId }] },
-			with: { volume: true, repository: true },
+			with: { volume: true, repository: true, mirrors: { columns: { id: true } } },
 		});
 		if (!schedule) return undefined;
 
@@ -65,10 +65,10 @@ export const scheduleQueries = {
 };
 
 export const mirrorQueries = {
-	findEnabledBySchedule: async (scheduleId: number) => {
+	findForCompletedBackup: async (scheduleId: number, organizationId: string) => {
 		return db.query.backupScheduleMirrorsTable.findMany({
-			where: { scheduleId, enabled: true },
-			with: { repository: true },
+			where: { scheduleId, enabled: true, backupSchedule: { organizationId } },
+			with: { repository: true, backupSchedule: true },
 		});
 	},
 
