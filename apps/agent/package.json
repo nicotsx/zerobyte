@@ -9,7 +9,7 @@
 		"typecheck": "bun check --no-script"
 	},
 	"dependencies": {
-		"@inquirer/prompts": "^9.0.0",
+		"@inquirer/prompts": "^10.0.1",
 		"@zerobyte/contracts": "workspace:*",
 		"@zerobyte/core": "workspace:*",
 		"commander": "^15.1.0",
