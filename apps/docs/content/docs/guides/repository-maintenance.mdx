@@ -54,10 +54,6 @@ Because Doctor holds an exclusive repository lock, it can block other repository
 - You changed repository settings and want a fresh maintenance pass
 - You want a stored Doctor Report before or after backend maintenance work
 
-## How Zerobyte coordinates operations
-
-Run one Zerobyte server per database. The server keeps its repository locks active until the operation finishes, even if a heartbeat is delayed. It renews the database lease every 5 seconds. After a crash, a replacement server can reclaim a lock 30 seconds after its last renewal. Stop the previous server before starting a replacement because an expired lease cannot stop an operation in another process.
-
 ## When to use Unlock
 
 Use **Unlock** when the problem is specifically stale repository locks, for example after:

@@ -176,6 +176,44 @@ const mergeIntoQueuedTask = (plan: PostBackupMirrorSyncPlan) => {
 	return taskStore.updateQueuedInput(queuedTask.id, input);
 };
 
+const createMirrorSyncTask = (plan: MirrorSyncExecutionPlan) => {
+	const taskResource = getTaskResource(plan);
+	return taskStore.create({
+		organizationId: plan.organizationId,
+		resourceType: taskResource.resourceType,
+		resourceId: taskResource.resourceId,
+		targetDisplayName: plan.targetDisplayName,
+		operationKey: taskResource.operationKey,
+		input: {
+			kind: "mirrorSync",
+			scheduleId: plan.scheduleId,
+			scheduleShortId: plan.scheduleShortId,
+			sourceRepositoryId: plan.sourceRepository.id,
+			mirrorRepositoryId: plan.mirrorRepository.shortId,
+			snapshotIds: plan.snapshotIds,
+		},
+	});
+};
+
+export const notifyMirrorSyncFailure = (plan: MirrorSyncPlan, error: string) => {
+	notificationsService
+		.sendMirrorSyncFailureNotification(plan.scheduleId, {
+			scheduleName: plan.targetDisplayName,
+			sourceRepositoryName: plan.sourceRepository.name,
+			mirrorRepositoryName: plan.mirrorRepository.name,
+			error,
+		})
+		.catch((notificationError) => {
+			logger.error(`Failed to send mirror sync failure notification: ${toMessage(notificationError)}`);
+		});
+};
+
+export const recordRejectedMirrorSync = (plan: PostBackupMirrorSyncPlan, reason: string) => {
+	const task = createMirrorSyncTask(plan);
+	taskStore.fail(task.id, reason);
+	notifyMirrorSyncFailure(plan, reason);
+};
+
 export function createMirrorSyncCommand(plan: ManualMirrorSyncPlan): {
 	start: () => { taskId: string; status: "started" };
 };
@@ -185,8 +223,7 @@ export function createMirrorSyncCommand(plan: PostBackupMirrorSyncPlan): {
 export function createMirrorSyncCommand(plan: MirrorSyncExecutionPlan) {
 	return {
 		start: () => {
-			const taskResource = getTaskResource(plan);
-			if (plan.trigger === "manual" && taskStore.findActiveByResource(taskResource)) {
+			if (plan.trigger === "manual" && taskStore.findActiveByResource(getTaskResource(plan))) {
 				throw new ConflictError("Mirror is already syncing");
 			}
 
@@ -201,21 +238,7 @@ export function createMirrorSyncCommand(plan: MirrorSyncExecutionPlan) {
 			assertRepositoryExists(plan.sourceRepository);
 			assertRepositoryExists(plan.mirrorRepository);
 
-			const task = taskStore.create({
-				organizationId: plan.organizationId,
-				resourceType: taskResource.resourceType,
-				resourceId: taskResource.resourceId,
-				targetDisplayName: plan.targetDisplayName,
-				operationKey: taskResource.operationKey,
-				input: {
-					kind: "mirrorSync",
-					scheduleId: plan.scheduleId,
-					scheduleShortId: plan.scheduleShortId,
-					sourceRepositoryId: plan.sourceRepository.id,
-					mirrorRepositoryId: plan.mirrorRepository.shortId,
-					snapshotIds: plan.snapshotIds,
-				},
-			});
+			const task = createMirrorSyncTask(plan);
 
 			void runTaskLifecycle({
 				taskId: task.id,
@@ -223,20 +246,7 @@ export function createMirrorSyncCommand(plan: MirrorSyncExecutionPlan) {
 				cancellable: true,
 				runQueued: (signal, start) => executeMirrorSync(plan, task.id, signal, start),
 
-				beforeFail: (error) => {
-					notificationsService
-						.sendMirrorSyncFailureNotification(plan.scheduleId, {
-							scheduleName: plan.targetDisplayName,
-							sourceRepositoryName: plan.sourceRepository.name,
-							mirrorRepositoryName: plan.mirrorRepository.name,
-							error,
-						})
-						.catch((notificationError) => {
-							logger.error(
-								`Failed to send mirror sync failure notification: ${toMessage(notificationError)}`,
-							);
-						});
-				},
+				beforeFail: (error) => notifyMirrorSyncFailure(plan, error),
 			});
 
 			return { taskId: task.id, status: "started" as const };

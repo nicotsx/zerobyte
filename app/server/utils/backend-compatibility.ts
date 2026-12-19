@@ -116,13 +116,14 @@ const hasCompatibleCredentials = async (
 	}
 };
 
-type MirrorRepository = { agentId: string; config: RepositoryConfig };
+type MirrorRepository = { id: string; agentId: string; config: RepositoryConfig };
 
 // The machine running Restic must be able to open both repositories with the same process environment.
 export const getMirrorIncompatibility = async (
 	source: MirrorRepository,
 	mirror: MirrorRepository,
 ): Promise<string | null> => {
+	if (source.id === mirror.id) return "Cannot add the primary repository as a mirror";
 	if (isAgentRepository(mirror)) return "Repositories stored on an agent cannot receive mirrors.";
 	if (isAgentRepository(source)) {
 		if (source.config.backend !== "local" || !isAgentMirrorBackend(mirror.config.backend))

@@ -1,3 +1,7 @@
+import waitForExpect from "wait-for-expect";
+import { taskStore } from "../../tasks/tasks.store";
+import { commands } from "../commands";
+import { startPostBackupMirrorSyncs } from "../helpers/backup-lifecycle";
 import { sqlite } from "~/server/db/db";
 import { Effect } from "effect";
 import { resticDeps } from "~/server/core/restic";
@@ -294,5 +298,124 @@ test("concurrent mirror saves leave one complete replacement list", async () => 
 		const saved = await backupsService.getMirrors(schedule.id);
 		expect(saved).toHaveLength(1);
 		expect([a.shortId, b.shortId]).toContain(saved[0].repositoryId);
+	});
+});
+
+const changePrimary = (schedule: Awaited<ReturnType<typeof createTestBackupSchedule>>, repositoryId: string) =>
+	backupsService.updateSchedule(schedule.id, {
+		repositoryId,
+		cronExpression: schedule.cronExpression,
+		maxRetries: 0,
+		retryDelay: 60000,
+	});
+
+test.each([true, false])("prevents promoting a mirror to primary while assigned (enabled %s)", async (enabled) => {
+	const schedule = await createTestBackupSchedule();
+	const mirror = await createTestRepository();
+	await withContext({ organizationId: TEST_ORG_ID }, async () => {
+		const original = await backupsService.updateMirrors(schedule.id, {
+			mirrors: [{ repositoryId: mirror.shortId, enabled }],
+		});
+		const change = () => changePrimary(schedule, mirror.id);
+		await expect(change()).rejects.toThrow("Cannot add the primary repository as a mirror");
+		expect(await backupsService.getMirrors(schedule.id)).toEqual(original);
+		await backupsService.updateMirrors(schedule.id, { mirrors: [] });
+		expect((await change()).repositoryId).toBe(mirror.id);
+	});
+});
+
+test("rejects a new primary with different REST credentials even for a disabled mirror", async () => {
+	const schedule = await createTestBackupSchedule();
+	const rest = async (username: string) =>
+		createTestRepository({
+			type: "rest",
+			config: {
+				backend: "rest",
+				url: `https://${username}.test`,
+				username,
+				password: await cryptoUtils.sealSecret(username),
+			},
+		});
+	const mirror = await rest("mirror");
+	const source = await rest("source");
+	await withContext({ organizationId: TEST_ORG_ID }, async () => {
+		await backupsService.updateMirrors(schedule.id, { mirrors: [{ repositoryId: mirror.id, enabled: false }] });
+		await expect(changePrimary(schedule, source.id)).rejects.toThrow("different credentials");
+		expect(await backupsService.getMirrorCompatibility(schedule.id)).toContainEqual(
+			expect.objectContaining({ repositoryId: mirror.shortId, compatible: true }),
+		);
+	});
+});
+
+test("rejects a primary change if mirrors are replaced during credential validation", async ({ onTestFinished }) => {
+	const schedule = await createTestBackupSchedule();
+	const mirror = await createTestRepository();
+	const source = await createTestRepository();
+	await withContext({ organizationId: TEST_ORG_ID }, async () => {
+		const assign = (repositoryId: string) =>
+			backupsService.updateMirrors(schedule.id, { mirrors: [{ repositoryId, enabled: true }] });
+		await assign(mirror.id);
+		const check = vi.spyOn(backendCompatibility, "getMirrorIncompatibility").mockImplementationOnce(async () => {
+			await assign(source.id);
+			return null;
+		});
+		onTestFinished(() => check.mockRestore());
+		await expect(changePrimary(schedule, source.id)).rejects.toThrow("mirrors changed");
+	});
+});
+
+test("a completed backup cannot dispatch to mirrors assigned to a new primary", async ({ onTestFinished }) => {
+	const schedule = await createTestBackupSchedule();
+	const source = await createTestRepository();
+	await withContext({ organizationId: TEST_ORG_ID }, async () => {
+		const execution = await backupsService.validateBackupExecution(schedule.id);
+		if (execution.type !== "success") throw new Error("Backup did not start");
+		await changePrimary(schedule, source.id);
+		const other = await createTestRepository();
+		await backupsService.updateMirrors(schedule.id, {
+			mirrors: [
+				{ repositoryId: schedule.repositoryId, enabled: true },
+				{ repositoryId: other.id, enabled: true },
+			],
+		});
+		const dispatch = vi.spyOn(commands, "createMirrorSync").mockImplementation(() => {
+			throw new Error("Unexpected mirror sync");
+		});
+		onTestFinished(() => dispatch.mockRestore());
+		await startPostBackupMirrorSyncs(execution.context, schedule.id, { snapshot_id: "snapshot" });
+		expect(dispatch).not.toHaveBeenCalled();
+		const mirrors = await backupsService.getMirrors(schedule.id);
+		expect(mirrors).toHaveLength(2);
+		for (const mirror of mirrors) {
+			expect(mirror.lastSyncTask).toMatchObject({
+				status: "failed",
+				error: expect.stringContaining("Primary repository changed"),
+			});
+			if (!mirror.lastSyncTask) throw new Error("Missing mirror task");
+			const task = taskStore.findById({ organizationId: TEST_ORG_ID, taskId: mirror.lastSyncTask.id });
+			expect(task?.input).toMatchObject({ sourceRepositoryId: schedule.repositoryId, snapshotIds: ["snapshot"] });
+		}
+	});
+});
+
+test("incompatible mirrors show a failed sync in the job history", async ({ onTestFinished }) => {
+	const schedule = await createTestBackupSchedule();
+	const mirror = await createTestRepository();
+	await withContext({ organizationId: TEST_ORG_ID }, async () => {
+		await backupsService.updateMirrors(schedule.id, { mirrors: [{ repositoryId: mirror.id, enabled: true }] });
+		const execution = await backupsService.validateBackupExecution(schedule.id);
+		if (execution.type !== "success") throw new Error("Backup did not start");
+		const check = vi
+			.spyOn(backendCompatibility, "getMirrorIncompatibility")
+			.mockResolvedValue("Incompatible credentials");
+		onTestFinished(() => check.mockRestore());
+		await startPostBackupMirrorSyncs(execution.context, schedule.id, { snapshot_id: "snapshot" });
+		await waitForExpect(async () => {
+			const [saved] = await backupsService.getMirrors(schedule.id);
+			expect(saved.lastSyncTask).toMatchObject({
+				status: "failed",
+				error: expect.stringContaining("Incompatible credentials"),
+			});
+		});
 	});
 });
