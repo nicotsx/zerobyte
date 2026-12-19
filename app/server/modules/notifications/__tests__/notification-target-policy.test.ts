@@ -42,7 +42,7 @@ describe("assertNotificationTargetAllowed", () => {
 		expect(() => check("chat.example.com", ["https://chat.example.com"])).not.toThrow();
 	});
 
-	test.each(["host=other.example.com", "Port=9000", "disabletls=yes&DisableTLS=no"])(
+	test.each(["host=other.example.com", "Port=9000", "disabletls=yes&DisableTLS=no", "disabletls=invalid"])(
 		"rejects Signal destination overrides and ambiguous settings (%s)",
 		(query) => {
 			const shoutrrrUrl = `signal://signal.example.com:8080/send?${query}`;
@@ -58,12 +58,25 @@ describe("assertNotificationTargetAllowed", () => {
 			"WEBHOOK_ALLOWED_ORIGINS",
 		);
 		expect(() => assertNotificationTargetAllowed(target, ["https://signal.example.com:8080"])).not.toThrow();
+	});
 
-		const plain = { ...target, shoutrrrUrl: "signal://signal.example.com:9000/send?DisableTLS=Yes" };
-		expect(() => assertNotificationTargetAllowed(plain, ["https://signal.example.com:9000"])).toThrow(
-			"WEBHOOK_ALLOWED_ORIGINS",
-		);
-		expect(() => assertNotificationTargetAllowed(plain, ["http://signal.example.com:9000"])).not.toThrow();
+	test.each([
+		["http", ["true", "1", "Yes", "Y"]],
+		["https", ["FALSE", "0", "No", "n"]],
+	] as const)("checks Signal DisableTLS aliases against the %s origin", (scheme, values) => {
+		const otherScheme = scheme === "https" ? "http" : "https";
+		for (const value of values) {
+			const target = {
+				type: "custom" as const,
+				shoutrrrUrl: `signal://signal.example.com:9000/send?DisableTLS=${value}`,
+			};
+			expect(() =>
+				assertNotificationTargetAllowed(target, [`${scheme}://signal.example.com:9000`]),
+			).not.toThrow();
+			expect(() => assertNotificationTargetAllowed(target, [`${otherScheme}://signal.example.com:9000`])).toThrow(
+				"WEBHOOK_ALLOWED_ORIGINS",
+			);
+		}
 	});
 
 	test("requires custom generic targets to match the allowlist", () => {

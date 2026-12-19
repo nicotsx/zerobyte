@@ -49,22 +49,29 @@ const getSignalTarget = (url: URL) => {
 		throw new BadRequestError("Invalid Signal notification target");
 	}
 
-	let disableTls: string | undefined;
+	let disableTls: boolean | undefined;
 	for (const [key, value] of url.searchParams) {
 		const name = key.toLowerCase();
 		if (name === "host" || name === "port") {
 			throw new BadRequestError("Specify the Signal host and port in the URL, not in query parameters.");
 		}
-		if (name === "disabletls") {
-			if (disableTls !== undefined || !/^(yes|no)$/i.test(value)) {
-				throw new BadRequestError("Specify Signal DisableTLS once as yes or no.");
-			}
-			disableTls = value.toLowerCase();
+		if (name !== "disabletls") continue;
+		if (disableTls !== undefined) {
+			throw new BadRequestError("Specify Signal DisableTLS only once.");
+		}
+
+		const setting = value.toLowerCase();
+		if (["true", "1", "yes", "y"].includes(setting)) {
+			disableTls = true;
+		} else if (["false", "0", "no", "n"].includes(setting)) {
+			disableTls = false;
+		} else {
+			throw new BadRequestError("Invalid Signal DisableTLS value.");
 		}
 	}
 
 	// Shoutrrr uses port 8080 for both HTTP and HTTPS when the port is omitted.
-	const scheme = disableTls === "yes" ? "http" : "https";
+	const scheme = disableTls ? "http" : "https";
 	return `${scheme}://${url.hostname}:${url.port || "8080"}`;
 };
 

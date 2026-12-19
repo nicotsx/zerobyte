@@ -354,21 +354,33 @@ describe("configuration import", () => {
 		}
 	});
 
-	test("rejects notification targets blocked by the origin policy", async () => {
-		config.webhookAllowedOrigins = [];
-		const payload = await loadPayload();
-		payload.notificationDestinations[0].config.url = "http://127.0.0.1:8080/webhook";
-		const targetSession = await createTestSession();
+	test.each([true, false])(
+		"preserves blocked notification targets as disabled on import (enabled: %s)",
+		async (enabled) => {
+			const payload = await loadPayload();
+			const destination = payload.notificationDestinations[0];
+			payload.notificationDestinations.push({ ...destination, ref: "destination:2", name: "Allowed" });
+			destination.enabled = enabled;
+			destination.config = { type: "custom", shoutrrrUrl: "signal://example.com/send?port=9000" };
+			const targetSession = await createTestSession();
 
-		const response = await requestConfigImport(targetSession.headers, await encryptPayload(payload));
+			const response = await requestConfigImport(targetSession.headers, await encryptPayload(payload));
 
-		expect(response.status).toBe(400);
-		expect(
-			await db.query.notificationDestinationsTable.findFirst({
-				where: { organizationId: targetSession.organizationId },
-			}),
-		).toBeUndefined();
-	});
+			expect(response.status).toBe(200);
+			expect(await response.json()).toMatchObject({
+				warnings: expect.arrayContaining([
+					expect.stringContaining(`Imported notification destination "${destination.name}" as disabled`),
+				]),
+			});
+
+			const imported = await loadConfigState(targetSession.organizationId);
+			expect(imported.notificationDestinations).toEqual([
+				expect.objectContaining({ name: "Allowed", enabled: true }),
+				expect.objectContaining({ name: destination.name, enabled: false, config: destination.config }),
+			]);
+			expect(imported.backupScheduleNotifications).toMatchObject([{ destinationName: destination.name }]);
+		},
+	);
 
 	test("rejects non-name rclone references before writing", async () => {
 		const payload = await loadPayload();

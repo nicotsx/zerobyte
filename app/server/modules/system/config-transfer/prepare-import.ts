@@ -1,3 +1,4 @@
+import { BadRequestError } from "http-errors-enhanced";
 import { normalizeTrustedSourceRelativePath } from "@zerobyte/contracts/volumes";
 import { rcloneRemoteNameSchema } from "@zerobyte/core/restic";
 import { validateCustomResticParams } from "@zerobyte/core/restic/server";
@@ -243,13 +244,19 @@ export const prepareImport = async (
 	validateSchedules(normalizedPayload.backupSchedules);
 	await validateMirrors(normalizedPayload);
 	const systemInfo = await systemService.getSystemInfo();
+	const { schedulesRequiringReview, warnings } = createWarnings(normalizedPayload, systemInfo.capabilities);
 
-	try {
-		for (const destination of normalizedPayload.notificationDestinations) {
+	for (const destination of normalizedPayload.notificationDestinations) {
+		try {
 			assertNotificationTargetAllowed(destination.config, serverConfig.webhookAllowedOrigins);
+		} catch (error) {
+			if (!(error instanceof BadRequestError)) throw error;
+
+			destination.enabled = false;
+			warnings.push(
+				`Imported notification destination "${destination.name}" as disabled. Review its URL and WEBHOOK_ALLOWED_ORIGINS before enabling it.`,
+			);
 		}
-	} catch {
-		throw new InvalidConfigTransferError();
 	}
 
 	let repositories: PreparedImport["repositories"];
@@ -283,7 +290,6 @@ export const prepareImport = async (
 		throw new InvalidConfigTransferError();
 	}
 
-	const { schedulesRequiringReview, warnings } = createWarnings(normalizedPayload, systemInfo.capabilities);
 	const backupSchedules = normalizedPayload.backupSchedules.map((schedule) => {
 		const enabled = schedule.enabled && !schedulesRequiringReview.has(schedule.ref);
 
