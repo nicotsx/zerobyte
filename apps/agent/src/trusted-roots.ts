@@ -1,6 +1,6 @@
 import type { RepositoryConfig } from "@zerobyte/core/restic";
 import * as fs from "node:fs";
-import { lstat, realpath } from "node:fs/promises";
+import { lstat } from "node:fs/promises";
 import { resolveRealPath, resolveRealPathSync } from "@zerobyte/core/filesystem";
 import { logger } from "@zerobyte/core/node";
 import * as os from "node:os";
@@ -243,7 +243,7 @@ const resolvePath = async (absolutePath: string) => {
 		let existingPath: string;
 
 		try {
-			existingPath = await realpath(candidate);
+			existingPath = await resolveRealPath(candidate);
 		} catch (error) {
 			const parent = path.dirname(candidate);
 			const isMissing = error instanceof Error && "code" in error && error.code === "ENOENT";

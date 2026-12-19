@@ -14,6 +14,8 @@ import {
 	normalizeTrustedRelativePath,
 	parseConfiguredRoots,
 	resolveFilesystemSource,
+	resolveRepositoryConfig,
+	resolveRestoreDestination,
 } from "../trusted-roots";
 
 const temporaryDirectories: string[] = [];
@@ -301,6 +303,36 @@ describe("Windows virtual drives", () => {
 				new AbortController().signal,
 			),
 		).resolves.toEqual([path.join(backup.canonicalPath, "picture.txt")]);
+	});
+
+	test("resolves a new repository inside a configured WinFsp root", async () => {
+		const rootPath = createTemporaryDirectory();
+		const canonicalRoot = fs.realpathSync(rootPath);
+		vi.stubGlobal("process", { ...process, platform: "win32" });
+		failNativeResolution("EUNKNOWN");
+		const registry = createTrustedRootRegistry({
+			roots: [{ id: "disk", label: "Disk", path: rootPath, allowBackup: false, allowRepository: true }],
+		});
+
+		await expect(
+			resolveRepositoryConfig(registry, { backend: "local", trustedRootId: "disk", path: "repo" }),
+		).resolves.toEqual({ backend: "local", path: path.join(canonicalRoot, "repo") });
+	});
+
+	test("keeps protected folders off limits when restoring to a WinFsp root", async () => {
+		const rootPath = createTemporaryDirectory();
+		vi.stubGlobal("process", { ...process, platform: "win32" });
+		failNativeResolution("EUNKNOWN");
+		const registry = createTrustedRootRegistry({
+			roots: [{ id: "disk", label: "Disk", path: rootPath, allowBackup: false, allowRestore: true }],
+		});
+
+		await expect(
+			resolveRestoreDestination(registry, [path.join(rootPath, "protected")], {
+				rootId: "disk",
+				relativePath: "protected/restore",
+			}),
+		).rejects.toThrow("overlaps a protected location");
 	});
 
 	test("rejects symlink escapes even when native resolution fails", async () => {
