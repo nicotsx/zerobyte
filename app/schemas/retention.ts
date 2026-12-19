@@ -1,12 +1,17 @@
 import { z } from "zod";
 
-// Positive restic duration, each unit at most once. Restic silently overflows on very large numbers.
-const RESTIC_DURATION_REGEX = /^(?=.*[1-9])(?!.*([ymdh]).*\1)(?:\d{1,6}[ymdh])+$/;
+const durationFormatMessage = "Use a duration like 90d, 1y6m or 2y5m7d3h (units: y, m, d, h)";
 
 export const keepWithinDurationSchema = z
 	.string()
 	.trim()
-	.regex(RESTIC_DURATION_REGEX, "Use a duration like 90d, 1y6m or 2y5m7d3h (units: y, m, d, h)");
+	.regex(/^(?:[0-9]+[ymdh])+$/, durationFormatMessage)
+	.refine((duration) => /[1-9]/.test(duration), "Duration must be greater than zero")
+	.refine((duration) => !/[0-9]{7}/.test(duration), "Use at most six digits per unit to avoid duration overflow")
+	.refine((duration) => {
+		const units = duration.match(/[ymdh]/g) ?? [];
+		return new Set(units).size === units.length;
+	}, "Use each duration unit only once");
 
 export const retentionPolicySchema = z.object({
 	keepLast: z.number().optional(),

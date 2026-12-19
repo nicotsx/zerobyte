@@ -24,7 +24,7 @@ const optionalNumberInputSchema = (numberSchema: z.ZodNumber = z.number()) =>
 		.transform((value) => (value === "" || value === undefined ? undefined : Number(value)))
 		.pipe(numberSchema.optional());
 
-const optionalRetentionCountSchema = optionalNumberInputSchema();
+const optionalRetentionCountSchema = optionalNumberInputSchema().transform((count) => count || undefined);
 
 const optionalKeepWithinDurationSchema = z
 	.string()
@@ -51,13 +51,15 @@ export const internalFormSchema = z.object({
 	weeklyDay: z.string().optional(),
 	monthlyDays: z.array(z.string()).optional(),
 	cronExpression: z.string().optional(),
-	keepLast: optionalRetentionCountSchema,
-	keepHourly: optionalRetentionCountSchema,
-	keepDaily: optionalRetentionCountSchema,
-	keepWeekly: optionalRetentionCountSchema,
-	keepMonthly: optionalRetentionCountSchema,
-	keepYearly: optionalRetentionCountSchema,
-	keepWithinDuration: optionalKeepWithinDurationSchema,
+	retentionPolicy: z.object({
+		keepLast: optionalRetentionCountSchema,
+		keepHourly: optionalRetentionCountSchema,
+		keepDaily: optionalRetentionCountSchema,
+		keepWeekly: optionalRetentionCountSchema,
+		keepMonthly: optionalRetentionCountSchema,
+		keepYearly: optionalRetentionCountSchema,
+		keepWithinDuration: optionalKeepWithinDurationSchema,
+	}),
 	oneFileSystem: z.boolean().optional(),
 	customResticParamsText: z.string().optional(),
 	compressionMode: z.enum(COMPRESSION_MODES).nullable(),
@@ -85,13 +87,6 @@ export type BackupScheduleFormValues = Omit<
 	| "excludePatternsText"
 	| "excludeIfPresentText"
 	| "includePatterns"
-	| "keepLast"
-	| "keepHourly"
-	| "keepDaily"
-	| "keepWeekly"
-	| "keepMonthly"
-	| "keepYearly"
-	| "keepWithinDuration"
 	| "customResticParamsText"
 	| "preBackupWebhook"
 	| "postBackupWebhook"
@@ -101,11 +96,4 @@ export type BackupScheduleFormValues = Omit<
 	includePatterns?: string[];
 	customResticParams?: string[];
 	backupWebhooks?: BackupWebhooks | null;
-	keepLast?: number;
-	keepHourly?: number;
-	keepDaily?: number;
-	keepWeekly?: number;
-	keepMonthly?: number;
-	keepYearly?: number;
-	keepWithinDuration?: string;
 };

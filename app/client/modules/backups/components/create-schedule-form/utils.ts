@@ -64,12 +64,14 @@ export const backupScheduleToFormValues = (schedule?: BackupSchedule): InternalF
 		maxRetries: schedule.maxRetries?.toString(),
 		retryDelay: schedule.retryDelay?.toString(),
 		...cronValues,
-		keepLast: schedule.retentionPolicy?.keepLast?.toString(),
-		keepHourly: schedule.retentionPolicy?.keepHourly?.toString(),
-		keepDaily: schedule.retentionPolicy?.keepDaily?.toString(),
-		keepWeekly: schedule.retentionPolicy?.keepWeekly?.toString(),
-		keepMonthly: schedule.retentionPolicy?.keepMonthly?.toString(),
-		keepYearly: schedule.retentionPolicy?.keepYearly?.toString(),
-		keepWithinDuration: schedule.retentionPolicy?.keepWithinDuration,
+		retentionPolicy: {
+			keepLast: schedule.retentionPolicy?.keepLast?.toString(),
+			keepHourly: schedule.retentionPolicy?.keepHourly?.toString(),
+			keepDaily: schedule.retentionPolicy?.keepDaily?.toString(),
+			keepWeekly: schedule.retentionPolicy?.keepWeekly?.toString(),
+			keepMonthly: schedule.retentionPolicy?.keepMonthly?.toString(),
+			keepYearly: schedule.retentionPolicy?.keepYearly?.toString(),
+			keepWithinDuration: schedule.retentionPolicy?.keepWithinDuration,
+		},
 	};
 };

@@ -145,6 +145,24 @@ test("preserves a disabled schedule when saving a non-manual frequency", async (
 	});
 });
 
+test("previews and submits only active rules under the retention policy", async () => {
+	const { submittedBody } = renderEditBackupPage({
+		enabled: true,
+		cronExpression: "0 2 * * *",
+		retentionPolicy: { keepLast: 3, keepDaily: 7, keepWithinDuration: "30d" },
+	});
+
+	fireEvent.change(await screen.findByLabelText("Keep daily"), { target: { value: "0" } });
+	fireEvent.change(screen.getByLabelText("Keep within duration"), { target: { value: " 90d " } });
+	expect(await screen.findByText("3 last, within 90d")).toBeTruthy();
+	await userEvent.click(screen.getByRole("button", { name: "Update schedule" }));
+
+	const body = await submittedBody;
+	expect(body.retentionPolicy).toEqual({ keepLast: 3, keepWithinDuration: "90d" });
+	expect(body).not.toHaveProperty("keepLast");
+	expect(body).not.toHaveProperty("keepWithinDuration");
+});
+
 test("submits an empty retention policy when clearing the last keep value", async () => {
 	const { submittedBody } = renderEditBackupPage({
 		enabled: true,

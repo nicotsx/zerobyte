@@ -1,3 +1,4 @@
+import { retentionCounts } from "../../lib/retention";
 import { FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from "~/client/components/ui/form";
 import { Input } from "~/client/components/ui/input";
 import type { UseFormReturn } from "react-hook-form";
@@ -10,141 +11,36 @@ type RetentionSectionProps = {
 export const RetentionSection = ({ form }: RetentionSectionProps) => {
 	return (
 		<>
+			{retentionCounts.map(({ key, period, placeholder }) => (
+				<FormField
+					key={key}
+					control={form.control}
+					name={`retentionPolicy.${key}`}
+					render={({ field }) => (
+						<FormItem>
+							<FormLabel>{key === "keepLast" ? "Keep last N snapshots" : `Keep ${period}`}</FormLabel>
+							<FormControl>
+								<Input
+									{...field}
+									type="number"
+									min={0}
+									placeholder={placeholder}
+									value={field.value ?? ""}
+								/>
+							</FormControl>
+							<FormDescription>
+								{key === "keepLast"
+									? "Keep the N most recent snapshots."
+									: `Keep the last N ${period} snapshots.`}
+							</FormDescription>
+							<FormMessage />
+						</FormItem>
+					)}
+				/>
+			))}
 			<FormField
 				control={form.control}
-				name="keepLast"
-				render={({ field }) => (
-					<FormItem>
-						<FormLabel>Keep last N snapshots</FormLabel>
-						<FormControl>
-							<Input
-								{...field}
-								type="number"
-								min={0}
-								placeholder="Optional"
-								value={field.value ?? ""}
-								onChange={(v) => field.onChange(v.target.value)}
-							/>
-						</FormControl>
-						<FormDescription>Keep the N most recent snapshots.</FormDescription>
-						<FormMessage />
-					</FormItem>
-				)}
-			/>
-
-			<FormField
-				control={form.control}
-				name="keepHourly"
-				render={({ field }) => (
-					<FormItem>
-						<FormLabel>Keep hourly</FormLabel>
-						<FormControl>
-							<Input
-								type="number"
-								min={0}
-								placeholder="Optional"
-								{...field}
-								value={field.value ?? ""}
-								onChange={(v) => field.onChange(v.target.value)}
-							/>
-						</FormControl>
-						<FormDescription>Keep the last N hourly snapshots.</FormDescription>
-						<FormMessage />
-					</FormItem>
-				)}
-			/>
-
-			<FormField
-				control={form.control}
-				name="keepDaily"
-				render={({ field }) => (
-					<FormItem>
-						<FormLabel>Keep daily</FormLabel>
-						<FormControl>
-							<Input
-								type="number"
-								min={0}
-								placeholder="e.g., 7"
-								{...field}
-								value={field.value ?? ""}
-								onChange={(v) => field.onChange(v.target.value)}
-							/>
-						</FormControl>
-						<FormDescription>Keep the last N daily snapshots.</FormDescription>
-						<FormMessage />
-					</FormItem>
-				)}
-			/>
-
-			<FormField
-				control={form.control}
-				name="keepWeekly"
-				render={({ field }) => (
-					<FormItem>
-						<FormLabel>Keep weekly</FormLabel>
-						<FormControl>
-							<Input
-								type="number"
-								min={0}
-								placeholder="e.g., 4"
-								{...field}
-								value={field.value ?? ""}
-								onChange={(v) => field.onChange(v.target.value)}
-							/>
-						</FormControl>
-						<FormDescription>Keep the last N weekly snapshots.</FormDescription>
-						<FormMessage />
-					</FormItem>
-				)}
-			/>
-
-			<FormField
-				control={form.control}
-				name="keepMonthly"
-				render={({ field }) => (
-					<FormItem>
-						<FormLabel>Keep monthly</FormLabel>
-						<FormControl>
-							<Input
-								type="number"
-								min={0}
-								placeholder="e.g., 6"
-								{...field}
-								value={field.value ?? ""}
-								onChange={(v) => field.onChange(v.target.value)}
-							/>
-						</FormControl>
-						<FormDescription>Keep the last N monthly snapshots.</FormDescription>
-						<FormMessage />
-					</FormItem>
-				)}
-			/>
-
-			<FormField
-				control={form.control}
-				name="keepYearly"
-				render={({ field }) => (
-					<FormItem>
-						<FormLabel>Keep yearly</FormLabel>
-						<FormControl>
-							<Input
-								type="number"
-								min={0}
-								placeholder="Optional"
-								{...field}
-								value={field.value ?? ""}
-								onChange={(v) => field.onChange(v.target.value)}
-							/>
-						</FormControl>
-						<FormDescription>Keep the last N yearly snapshots.</FormDescription>
-						<FormMessage />
-					</FormItem>
-				)}
-			/>
-
-			<FormField
-				control={form.control}
-				name="keepWithinDuration"
+				name="retentionPolicy.keepWithinDuration"
 				render={({ field }) => (
 					<FormItem>
 						<FormLabel>Keep within duration</FormLabel>

@@ -1,3 +1,4 @@
+import { getRetentionParts } from "../../lib/retention";
 import type { DeepPartial } from "react-hook-form";
 import { useQuery } from "@tanstack/react-query";
 import { listRepositoriesOptions } from "~/client/api-client/@tanstack/react-query.gen";
@@ -18,18 +19,7 @@ export const SummarySection = ({ volume, frequency, formValues }: SummarySection
 		...listRepositoriesOptions(),
 	});
 
-	const retentionSummary = [
-		["last", formValues.keepLast],
-		["hourly", formValues.keepHourly],
-		["daily", formValues.keepDaily],
-		["weekly", formValues.keepWeekly],
-		["monthly", formValues.keepMonthly],
-		["yearly", formValues.keepYearly],
-	]
-		.filter(([, value]) => Boolean(value))
-		.map(([label, value]) => `${value} ${label}`)
-		.concat(formValues.keepWithinDuration ? `within ${formValues.keepWithinDuration}` : [])
-		.join(", ");
+	const retentionSummary = getRetentionParts(formValues.retentionPolicy).join(", ");
 
 	return (
 		<Card>

@@ -25,7 +25,10 @@ const volume = {
 
 afterEach(cleanup);
 
-test("submits the keep within duration as part of the retention policy", async () => {
+test.each([
+	{ duration: "90d", expected: { keepWithinDuration: "90d" } },
+	{ duration: "   ", expected: undefined },
+])("creates a schedule with duration %j", async ({ duration, expected }) => {
 	const submittedBody = new Promise<Record<string, unknown>>((resolve) => {
 		server.use(
 			http.get("/api/v1/volumes", () => HttpResponse.json([volume])),
@@ -51,9 +54,9 @@ test("submits the keep within duration as part of the retention policy", async (
 	await userEvent.click(await screen.findByRole("option", { name: /Repo 1/ }));
 	await userEvent.click(frequencySelect);
 	await userEvent.click(await screen.findByRole("option", { name: "Manual only" }));
-	await userEvent.type(screen.getByLabelText("Keep within duration"), "90d");
+	await userEvent.type(screen.getByLabelText("Keep within duration"), duration);
 	await userEvent.click(screen.getByRole("button", { name: "Create" }));
 
 	const body = await submittedBody;
-	expect(body.retentionPolicy).toEqual({ keepWithinDuration: "90d" });
+	expect(body.retentionPolicy).toEqual(expected);
 });
