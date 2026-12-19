@@ -28,6 +28,11 @@
 			"import": "./src/backup-hooks/index.ts",
 			"default": "./src/backup-hooks/index.ts"
 		},
+		"./backup-hooks/outcome": {
+			"types": "./src/backup-hooks/outcome.ts",
+			"import": "./src/backup-hooks/outcome.ts",
+			"default": "./src/backup-hooks/outcome.ts"
+		},
 		"./node": {
 			"types": "./src/node/index.ts",
 			"import": "./src/node/index.ts",

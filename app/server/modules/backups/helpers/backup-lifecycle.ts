@@ -5,6 +5,7 @@ import type { ResticBackupOutputDto } from "@zerobyte/core/restic";
 import type { BackupSchedule, Repository, Volume } from "../../../db/schema";
 import { cache, cacheKeys } from "../../../utils/cache";
 import { toErrorDetails, toMessage } from "../../../utils/errors";
+import { getCompletedBackupOutcome } from "@zerobyte/core/backup-hooks/outcome";
 import { notificationsService } from "../../notifications/notifications.service";
 import { getOrganizationId } from "~/server/core/request-context";
 import { mirrorQueries, scheduleQueries } from "../backups.queries";
@@ -164,7 +165,7 @@ export async function finalizeSuccessfulBackup(
 	warningDetails: string | null,
 ) {
 	const scheduleId = ctx.schedule.id;
-	const finalStatus = exitCode === 0 && !warningDetails ? "success" : "warning";
+	const finalStatus = getCompletedBackupOutcome(exitCode, warningDetails);
 
 	cache.delByPrefix(cacheKeys.repository.all(ctx.repository.id));
 
