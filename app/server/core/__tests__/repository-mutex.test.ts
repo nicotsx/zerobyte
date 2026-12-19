@@ -2,7 +2,7 @@ import { Effect } from "effect";
 import { createTestRepository } from "~/test/helpers/repository";
 import { describe, expect, test, vi } from "vitest";
 import { eq } from "drizzle-orm";
-import { db } from "~/server/db/db";
+import { db, sqlite } from "~/server/db/db";
 import { repositoryLocksTable, repositoryLockWaitersTable } from "~/server/db/schema";
 import { repoMutex } from "../repository-mutex";
 
@@ -661,4 +661,44 @@ describe("RepositoryMutex", () => {
 			await db.delete(repositoryLocksTable).where(eq(repositoryLocksTable.repositoryId, repoId));
 		}
 	});
+});
+
+test("a missed lease renewal cannot displace a running operation", async () => {
+	const repoId = "missed-renewal";
+	const release = await repoMutex.acquireShared(repoId, "backup");
+	const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 30_001);
+	try {
+		expect(repoMutex.isLocked(repoId)).toBe(true);
+		const controller = new AbortController();
+		const pending = repoMutex.acquireExclusive(repoId, "maintenance", controller.signal);
+		controller.abort(new Error("still waiting"));
+		await expect(pending).rejects.toThrow("still waiting");
+	} finally {
+		clock.mockRestore();
+		release();
+	}
+	const releaseNext = await acquireWithin(repoMutex.acquireExclusive(repoId, "maintenance"));
+	releaseNext();
+});
+
+test("releases all other locks even if one delete fails", async () => {
+	const release = await repoMutex.acquireMany(
+		["group-a", "group-b"].map((repositoryId) => ({ repositoryId, type: "exclusive", operation: "copy" })),
+	);
+	sqlite.run(
+		"CREATE TEMP TRIGGER fail_release BEFORE DELETE ON repository_locks WHEN OLD.repository_id = 'group-b' BEGIN SELECT RAISE(ABORT, 'failed release'); END",
+	);
+	try {
+		expect(release).toThrow();
+	} finally {
+		sqlite.run("DROP TRIGGER fail_release");
+	}
+	release();
+	expect(repoMutex.isLocked("group-a")).toBe(false);
+	const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 30001);
+	try {
+		expect(repoMutex.isLocked("group-b")).toBe(false);
+	} finally {
+		clock.mockRestore();
+	}
 });

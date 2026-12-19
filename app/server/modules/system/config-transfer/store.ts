@@ -1,5 +1,6 @@
 import { and, eq, gt, inArray, ne } from "drizzle-orm";
 import { ConflictError } from "http-errors-enhanced";
+import { repoMutex } from "~/server/core/repository-mutex";
 import { db } from "~/server/db/db";
 import {
 	agentsTable,
@@ -85,7 +86,7 @@ const assertReplacementIdle = (tx: Transaction, organizationId: string) => {
 	const activeLock = tx
 		.select({ id: repositoryLocksTable.id })
 		.from(repositoryLocksTable)
-		.where(and(inArray(repositoryLocksTable.repositoryId, repositoryIds), gt(repositoryLocksTable.expiresAt, now)))
+		.where(and(inArray(repositoryLocksTable.repositoryId, repositoryIds), repoMutex.activeLockCondition(now)))
 		.get();
 	const activeWaiter = tx
 		.select({ id: repositoryLockWaitersTable.id })
