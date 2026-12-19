@@ -342,15 +342,16 @@ const getScheduleForVolume = async (volumeIdOrShortId: number | string) => {
 	return await presentBackupSchedule(schedule);
 };
 
+const readMirrors = (database: Pick<typeof db, "query">, scheduleId: number) =>
+	database.query.backupScheduleMirrorsTable.findMany({ where: { scheduleId }, with: { repository: true } }).sync();
+
 const getMirrors = async (scheduleIdOrShortId: number | string) => {
 	const schedule = await getScheduleByIdOrShortId(scheduleIdOrShortId);
 
-	const mirrors = await db.query.backupScheduleMirrorsTable.findMany({
-		where: {
-			scheduleId: schedule.id,
-		},
-		with: { repository: true },
-	});
+	return presentMirrors(schedule, readMirrors(db, schedule.id));
+};
+
+const presentMirrors = async (schedule: BackupSchedule, mirrors: ReturnType<typeof readMirrors>) => {
 	const mirrorRepositoryIds = mirrors.map((mirror) => mirror.repository.shortId);
 	const latestTasks = taskStore.findLatestFinishedByResources(
 		{
@@ -413,7 +414,7 @@ const updateMirrors = async (scheduleIdOrShortId: number | string, data: UpdateS
 		throw new BadRequestError("Duplicate mirror repository");
 	}
 
-	db.transaction(
+	const saved = db.transaction(
 		(tx) => {
 			const current = tx
 				.select({ id: backupSchedulesTable.id })
@@ -424,11 +425,12 @@ const updateMirrors = async (scheduleIdOrShortId: number | string, data: UpdateS
 
 			tx.delete(backupScheduleMirrorsTable).where(eq(backupScheduleMirrorsTable.scheduleId, schedule.id)).run();
 			if (normalizedMirrors.length) tx.insert(backupScheduleMirrorsTable).values(normalizedMirrors).run();
+			return readMirrors(tx, schedule.id);
 		},
 		{ behavior: "immediate" },
 	);
 
-	return getMirrors(schedule.id);
+	return presentMirrors(schedule, saved);
 };
 
 const getMirrorCompatibility = async (scheduleIdOrShortId: number | string) => {
