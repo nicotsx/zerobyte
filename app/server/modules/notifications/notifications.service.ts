@@ -259,7 +259,10 @@ const updateScheduleNotifications = async (
 		throw new NotFoundError("Backup schedule not found");
 	}
 
-	const destinationIds = [...new Set(assignments.map((a) => a.destinationId))];
+	const destinationIds = assignments.map((assignment) => assignment.destinationId);
+	if (new Set(destinationIds).size !== destinationIds.length) {
+		throw new BadRequestError("Duplicate notification destination");
+	}
 	if (destinationIds.length > 0) {
 		const destinations = await db.query.notificationDestinationsTable.findMany({
 			where: {

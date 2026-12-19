@@ -1,3 +1,5 @@
+import { createTestBackupSchedule } from "~/test/helpers/backup";
+import { TEST_ORG_ID } from "~/test/helpers/organization";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { db } from "~/server/db/db";
 import { notificationDestinationsTable } from "~/server/db/schema";
@@ -191,5 +193,34 @@ describe("notificationsService.updateDestination", () => {
 				method: "POST",
 			});
 		});
+	});
+});
+
+const notificationAssignment = (destinationId: number) => ({
+	destinationId,
+	notifyOnStart: false,
+	notifyOnSuccess: false,
+	notifyOnWarning: true,
+	notifyOnFailure: true,
+});
+
+const createAssignment = async (name: string) => {
+	const destination = await notificationsService.createDestination(name, {
+		type: "custom",
+		shoutrrrUrl: "discord://token@webhookid",
+	});
+	return notificationAssignment(destination.id);
+};
+
+test("rejects duplicate destinations before replacing notification assignments", async () => {
+	const schedule = await createTestBackupSchedule();
+	await withContext({ organizationId: TEST_ORG_ID }, async () => {
+		const original = await createAssignment("Original");
+		const replacement = await createAssignment("Replacement");
+		const saved = await notificationsService.updateScheduleNotifications(schedule.id, [original]);
+		await expect(
+			notificationsService.updateScheduleNotifications(schedule.id, [replacement, replacement]),
+		).rejects.toThrow("Duplicate notification destination");
+		expect(await notificationsService.getScheduleNotifications(schedule.id)).toEqual(saved);
 	});
 });
