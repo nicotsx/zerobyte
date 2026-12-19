@@ -1,3 +1,4 @@
+import { getRetentionParts } from "../lib/retention";
 import { Check, ChevronDown, Database, Eraser, HardDrive, Pencil, Play, Square, Trash2, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import { OnOff } from "~/client/components/onoff";
@@ -76,16 +77,7 @@ export const ScheduleSummary = (props: Props) => {
 	const summary = useMemo(() => {
 		const scheduleLabel = schedule ? schedule.cronExpression || "Manual only" : "-";
 
-		const retentionParts: string[] = [];
-		if (schedule?.retentionPolicy) {
-			const rp = schedule.retentionPolicy;
-			if (rp.keepLast) retentionParts.push(`${rp.keepLast} last`);
-			if (rp.keepHourly) retentionParts.push(`${rp.keepHourly} hourly`);
-			if (rp.keepDaily) retentionParts.push(`${rp.keepDaily} daily`);
-			if (rp.keepWeekly) retentionParts.push(`${rp.keepWeekly} weekly`);
-			if (rp.keepMonthly) retentionParts.push(`${rp.keepMonthly} monthly`);
-			if (rp.keepYearly) retentionParts.push(`${rp.keepYearly} yearly`);
-		}
+		const retentionParts = getRetentionParts(schedule.retentionPolicy);
 
 		return {
 			vol: schedule.volume.name,

@@ -55,14 +55,6 @@ export function CreateBackupPage() {
 			formValues.cronExpression,
 		);
 
-		const retentionPolicy: Record<string, number> = {};
-		if (formValues.keepLast) retentionPolicy.keepLast = formValues.keepLast;
-		if (formValues.keepHourly) retentionPolicy.keepHourly = formValues.keepHourly;
-		if (formValues.keepDaily) retentionPolicy.keepDaily = formValues.keepDaily;
-		if (formValues.keepWeekly) retentionPolicy.keepWeekly = formValues.keepWeekly;
-		if (formValues.keepMonthly) retentionPolicy.keepMonthly = formValues.keepMonthly;
-		if (formValues.keepYearly) retentionPolicy.keepYearly = formValues.keepYearly;
-
 		createSchedule.mutate({
 			body: {
 				name: formValues.name,
@@ -70,7 +62,9 @@ export function CreateBackupPage() {
 				repositoryId: formValues.repositoryId,
 				enabled: formValues.frequency !== "manual",
 				cronExpression,
-				retentionPolicy: Object.keys(retentionPolicy).length > 0 ? retentionPolicy : undefined,
+				retentionPolicy: Object.values(formValues.retentionPolicy).some(Boolean)
+					? formValues.retentionPolicy
+					: undefined,
 				includePaths: formValues.includePaths,
 				includePatterns: formValues.includePatterns,
 				excludePatterns: formValues.excludePatterns,
