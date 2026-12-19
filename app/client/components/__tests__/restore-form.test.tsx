@@ -171,8 +171,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-	globalThis.EventSource = originalEventSource;
 	cleanup();
+	globalThis.EventSource = originalEventSource;
 	MockEventSource.reset();
 });
 
