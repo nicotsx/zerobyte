@@ -1,6 +1,6 @@
 services:
   rustfs:
-    image: rustfs/rustfs:latest
+    image: rustfs/rustfs:1.1.0
     command: ["/data"]
     environment:
       RUSTFS_ADDRESS: ":9000"
@@ -11,7 +11,7 @@ services:
       - rustfs-data:/data
 
   rustfs-setup:
-    image: rustfs/rc:latest
+    image: rustfs/rc@sha256:3c080aff53f0d3b06554fd08711d05c80be40bd7e56001874d7df5e18d5ec88a # 0.1.38
     depends_on:
       - rustfs
     entrypoint: ["/bin/sh", "-c"]
@@ -24,7 +24,7 @@ services:
           sleep 1
         done
 
-        rc bucket create --ignore-existing --region us-east-1 rustfs/zerobyte-integration
+        rc bucket create --ignore-existing rustfs/zerobyte-integration
 
   sftp:
     build:
