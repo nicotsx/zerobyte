@@ -9,25 +9,36 @@ afterEach(() => {
 	vi.restoreAllMocks();
 });
 
-test.each(["succeeded", "failed"] as const)(
-	"preserves the edited next run when the in-flight backup has %s",
-	async (status) => {
+test.each([
+	{ edit: "cron", status: "succeeded", failureRetryCount: 1 },
+	{ edit: "cron", status: "failed", failureRetryCount: 0 },
+	{ edit: "resume", status: "failed", failureRetryCount: 0 },
+	{ edit: "resume", status: "failed", failureRetryCount: 1 },
+] as const)(
+	"keeps the new schedule after $edit when the old run $status with $failureRetryCount retries",
+	async ({ edit, status, failureRetryCount }) => {
 		const { runBackupMock } = setupBackupExecution();
 		const notify = vi.spyOn(notificationsService, "sendBackupNotification").mockResolvedValue();
 		const schedule = await createTestBackupSchedule({
-			cronExpression: "0 0 * * *",
-			maxRetries: 2,
-			retryDelay: 60000,
+			cronExpression: "0 0 1 * *",
+			maxRetries: 1,
+			retryDelay: 1,
+			failureRetryCount,
 		});
 		let editedNextRun: number | null = null;
 		runBackupMock.mockImplementationOnce(async () => {
-			const edited = await backupsService.updateSchedule(schedule.id, {
-				repositoryId: schedule.repositoryId,
-				cronExpression: "15 * * * *",
-				maxRetries: 2,
-				retryDelay: 60000,
-			});
-			editedNextRun = edited.nextBackupAt;
+			if (edit === "resume") {
+				await backupsService.setScheduleEnabled(schedule.id, false);
+				await backupsService.setScheduleEnabled(schedule.id, true);
+			} else {
+				await backupsService.updateSchedule(schedule.id, {
+					repositoryId: schedule.repositoryId,
+					cronExpression: "15 * * * *",
+					maxRetries: schedule.maxRetries,
+					retryDelay: schedule.retryDelay,
+				});
+			}
+			editedNextRun = (await getScheduleByIdOrShortId(schedule.id)).nextBackupAt;
 			if (status === "failed") return { status: "failed", error: "backup failed" };
 			return { status: "completed", exitCode: 0, warningDetails: null, result: null };
 		});

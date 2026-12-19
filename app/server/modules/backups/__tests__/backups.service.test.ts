@@ -708,6 +708,53 @@ describe("listSchedules", () => {
 	});
 });
 
+test("a queued retry stays with its original primary", async () => {
+	setup();
+	const primary = await createTestRepository();
+	const schedule = await createTestBackupSchedule({
+		cronExpression: "0 2 * * *",
+		failureRetryCount: 1,
+		nextBackupAt: 1234,
+	});
+	const data = {
+		cronExpression: schedule.cronExpression,
+		maxRetries: schedule.maxRetries,
+		retryDelay: schedule.retryDelay,
+	};
+	const original = await getScheduleByIdOrShortId(schedule.id);
+	expect(
+		await backupsService.updateSchedule(schedule.id, { ...data, repositoryId: original.repository.shortId }),
+	).toMatchObject({ nextBackupAt: 1234, failureRetryCount: 1 });
+	const changed = await backupsService.updateSchedule(schedule.id, { ...data, repositoryId: primary.shortId });
+	expect(changed.failureRetryCount).toBe(0);
+	expect(changed.nextBackupAt).toBeGreaterThan(Date.now());
+});
+
+test("keeps a pending retry on unrelated edits and resets it when the timing changes", async () => {
+	setup();
+	const schedule = await createTestBackupSchedule({
+		cronExpression: "0 2 * * *",
+		failureRetryCount: 1,
+		maxRetries: 3,
+		retryDelay: 60000,
+		nextBackupAt: 1234,
+	});
+	const data = {
+		repositoryId: schedule.repositoryId,
+		cronExpression: schedule.cronExpression,
+		maxRetries: 3,
+		retryDelay: 60000,
+	};
+	expect(await backupsService.updateSchedule(schedule.id, { ...data, name: "Renamed schedule" })).toMatchObject({
+		failureRetryCount: 1,
+		nextBackupAt: 1234,
+	});
+	expect(await backupsService.updateSchedule(schedule.id, { ...data, maxRetries: 0 })).toMatchObject({
+		failureRetryCount: 0,
+		nextBackupAt: expect.any(Number),
+	});
+});
+
 describe("setScheduleEnabled", () => {
 	test("pauses and enables a schedule without changing its other settings", async () => {
 		setup();
@@ -747,6 +794,28 @@ describe("setScheduleEnabled", () => {
 
 		const persisted = await db.query.backupSchedulesTable.findFirst({ where: { id: schedule.id } });
 		expect(persisted?.enabled).toBe(false);
+	});
+
+	test("rejects clearing the cron when a concurrent request enabled the schedule", async () => {
+		setup();
+		const schedule = await createTestBackupSchedule({ cronExpression: "0 2 * * *", enabled: false });
+		const [edit, enable] = await Promise.allSettled([
+			backupsService.updateSchedule(schedule.id, {
+				repositoryId: schedule.repositoryId,
+				cronExpression: "",
+				maxRetries: 0,
+				retryDelay: 60000,
+			}),
+			backupsService.setScheduleEnabled(schedule.id, true),
+		]);
+		expect(enable.status).toBe("fulfilled");
+		expect(edit).toMatchObject({ status: "rejected", reason: { statusCode: 409 } });
+
+		expect(await getScheduleByIdOrShortId(schedule.id)).toMatchObject({
+			enabled: true,
+			cronExpression: schedule.cronExpression,
+			nextBackupAt: expect.any(Number),
+		});
 	});
 
 	test("refuses to enable a schedule whose cron was cleared after it was read", async () => {

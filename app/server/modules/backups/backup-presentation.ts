@@ -14,6 +14,7 @@ export const presentBackupSchedules = async (schedules: readonly BackupScheduleW
 	return schedules.map((schedule, index) => {
 		const {
 			organizationId: _organizationId,
+			timingRevision: _timingRevision,
 			volume: _volume,
 			repository: _repository,
 			...publicSchedule
