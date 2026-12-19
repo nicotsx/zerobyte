@@ -19,13 +19,14 @@ function createContext(path: string, body: Record<string, unknown> = {}): AuthMi
 describe("validateSsoProviderId", () => {
 	afterEach(() => {
 		config.googleSso.enabled = false;
+		config.githubSso.enabled = false;
 	});
 
-	test.each(["google"] as const)(
+	test.each(["google", "github"] as const)(
 		"allows unclaimed %s while disabled and reserves it while instance-wide sign-in is enabled",
 		async (provider) => {
 			const ctx = createContext("/sso/register", { providerId: provider });
-			const providerConfig = config.googleSso;
+			const providerConfig = provider === "google" ? config.googleSso : config.githubSso;
 			providerConfig.enabled = false;
 			await expect(validateSsoProviderId(ctx)).resolves.toBeUndefined();
 

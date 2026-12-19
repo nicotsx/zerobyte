@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { config } from "~/server/core/config";
 import { db } from "~/server/db/db";
@@ -12,6 +12,7 @@ import {
 	verification,
 } from "~/server/db/schema";
 import { createUser } from "~/test/helpers/user-org";
+import { http, HttpResponse, server as network } from "~/test/msw/server";
 import { assertInstanceSsoConfiguration, getInstanceSsoConfig, getRecoveryPasswordProviders } from "../instance-sso";
 import { decryptConfigTransferPayload } from "~/server/modules/system/config-transfer/envelope";
 import { parseConfigTransferPayload } from "~/server/modules/system/config-transfer/payload";
@@ -25,19 +26,31 @@ config.googleSso = {
 	clientSecret: "test-client-secret",
 };
 
+config.githubSso = {
+	enabled: true,
+	allowSignup: true,
+	clientId: "test-github-client",
+	clientSecret: "test-client-secret",
+};
+
+network.enable();
+afterAll(() => network.disable());
+
 const { auth } = await import("~/server/lib/auth");
 const { createApp } = await import("~/server/app");
 const app = createApp();
 const context = await auth.$context;
 
-describe.each(["google"] as const)("%s instance sign-in", (provider) => {
+describe.each(["google", "github"] as const)("%s instance sign-in", (provider) => {
 	const providerConfig = getInstanceSsoConfig(provider);
 	const social = context.socialProviders.find((entry) => entry.id === provider)!;
 
 	beforeEach(async () => {
 		config.googleSso.enabled = false;
+		config.githubSso.enabled = false;
 		providerConfig.enabled = true;
 		providerConfig.allowSignup = true;
+		getInstanceSsoConfig(provider === "google" ? "github" : "google").allowSignup = false;
 
 		await db.delete(sessionsTable);
 		await db.delete(account);
@@ -53,6 +66,7 @@ describe.each(["google"] as const)("%s instance sign-in", (provider) => {
 
 	afterEach(() => {
 		vi.restoreAllMocks();
+		network.resetHandlers();
 	});
 
 	async function signInWithSocial(
@@ -60,15 +74,38 @@ describe.each(["google"] as const)("%s instance sign-in", (provider) => {
 		emailVerified = true,
 		{ callbackURL = "/volumes", cookie = "" } = {},
 	) {
-		vi.spyOn(social, "validateAuthorizationCode").mockResolvedValue({
-			accessToken: "test-access-token",
-			scopes: ["openid", "email", "profile"],
-		});
+		if (provider === "google") {
+			vi.spyOn(social, "validateAuthorizationCode").mockResolvedValue({
+				accessToken: "test-access-token",
+				scopes: ["openid", "email", "profile"],
+			});
 
-		vi.spyOn(social, "getUserInfo").mockResolvedValue({
-			user: { name: "Alice", email, emailVerified },
-			data: { sub: email, email, email_verified: emailVerified },
-		});
+			vi.spyOn(social, "getUserInfo").mockResolvedValue({
+				user: { name: "Alice", email, emailVerified },
+				data: { sub: email, email, email_verified: emailVerified },
+			});
+		} else {
+			network.use(
+				http.post("https://github.com/login/oauth/access_token", () =>
+					HttpResponse.json({
+						access_token: "test-access-token",
+						token_type: "bearer",
+						scope: "read:user,user:email",
+					}),
+				),
+				http.get("https://api.github.com/user", () =>
+					HttpResponse.json({
+						id: Array.from(email).reduce((id, character) => id * 31 + character.charCodeAt(0), 0) >>> 0,
+						login: "alice",
+						name: "Alice",
+						email: null,
+					}),
+				),
+				http.get("https://api.github.com/user/emails", () =>
+					HttpResponse.json([{ email, primary: true, verified: emailVerified }]),
+				),
+			);
+		}
 
 		const start = await app.request(`${config.baseUrl}/api/auth/sign-in/social`, {
 			method: "POST",
@@ -305,6 +342,9 @@ describe.each(["google"] as const)("%s instance sign-in", (provider) => {
 
 	test("disabled social provider signup creates no user, account, organization, or session", async () => {
 		providerConfig.allowSignup = false;
+		const otherProviderConfig = getInstanceSsoConfig(provider === "google" ? "github" : "google");
+		otherProviderConfig.enabled = true;
+		otherProviderConfig.allowSignup = true;
 
 		const response = await signInWithSocial();
 
@@ -361,6 +401,33 @@ describe.each(["google"] as const)("%s instance sign-in", (provider) => {
 		expect(await db.query.account.findMany()).toHaveLength(1);
 		expect(await db.query.sessionsTable.findMany()).toHaveLength(0);
 		expect(await db.query.organization.findMany()).toHaveLength(0);
+	});
+
+	test("matching emails do not link Google and GitHub accounts when both providers are enabled", async () => {
+		const otherProvider = provider === "google" ? "github" : "google";
+		getInstanceSsoConfig(otherProvider).enabled = true;
+		const userId = await createUser("alice@example.com");
+		await db.insert(account).values({
+			id: crypto.randomUUID(),
+			userId,
+			providerId: otherProvider,
+			accountId: "existing-social-account",
+		});
+
+		const response = await signInWithSocial();
+
+		expect(response.headers.get("location")).toContain("error=ACCOUNT_LINK_REQUIRED");
+		expect(await db.query.account.findMany()).toHaveLength(1);
+		expect(await db.query.sessionsTable.findMany()).toHaveLength(0);
+		expect(await db.query.organization.findMany()).toHaveLength(0);
+	});
+
+	test("recovery offers only the user's linked provider when both instance providers are enabled", async () => {
+		getInstanceSsoConfig(provider === "google" ? "github" : "google").enabled = true;
+		await signInWithSocial();
+		const user = (await db.query.usersTable.findFirst({ where: { email: "alice@example.com" } }))!;
+
+		expect(await getRecoveryPasswordProviders(user.id)).toEqual([provider]);
 	});
 
 	test("startup rejects an organization provider that would collide with social provider accounts", async () => {

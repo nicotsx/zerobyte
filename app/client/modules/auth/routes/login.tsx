@@ -339,7 +339,7 @@ export function LoginPage({ error }: LoginPageProps = {}) {
 
 			<AlternativeSignInSection
 				hasPasskeySignIn={loginOptions.hasPasskeySignIn}
-				googleSignInEnabled={loginOptions.googleSignInEnabled}
+				socialProviders={loginOptions.socialProviders}
 				onPasskeySignIn={navigateAfterLogin}
 			/>
 

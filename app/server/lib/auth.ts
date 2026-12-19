@@ -25,7 +25,7 @@ import { ensureDefaultOrg } from "./auth/helpers/create-default-org";
 import { ssoIntegration } from "../modules/sso/sso.integration";
 import { authBaseURL } from "./auth/request-base-url";
 import { getPasskeyOrigins } from "./auth/base-url";
-import { validateInstanceSocialUserInfo } from "./auth/instance-sso";
+import { instanceSocialProviders, validateInstanceSocialUserInfo } from "./auth/instance-sso";
 
 export type AuthMiddlewareContext = MiddlewareContext<MiddlewareOptions, AuthContext<BetterAuthOptions>>;
 
@@ -117,16 +117,7 @@ export const auth = betterAuth({
 	emailAndPassword: {
 		enabled: true,
 	},
-	socialProviders: config.googleSso.enabled
-		? {
-				google: {
-					clientId: config.googleSso.clientId,
-					clientSecret: config.googleSso.clientSecret,
-					redirectURI: `${config.baseUrl}/api/auth/callback/google`,
-					requireEmailVerification: true,
-				},
-			}
-		: {},
+	socialProviders: instanceSocialProviders(),
 	account: {
 		accountLinking: {
 			enabled: true,
@@ -136,7 +127,8 @@ export const auth = betterAuth({
 	},
 	user: {
 		modelName: "usersTable",
-		validateUserInfo: config.googleSso.enabled ? validateInstanceSocialUserInfo : undefined,
+		validateUserInfo:
+			config.googleSso.enabled || config.githubSso.enabled ? validateInstanceSocialUserInfo : undefined,
 		additionalFields: {
 			username: {
 				type: "string",

@@ -54,6 +54,10 @@ Zerobyte is configured through environment variables and Docker Compose settings
 | `GOOGLE_SSO_ALLOW_SIGNUP` | Allow Google sign-in to register new users and create personal organizations. Existing Google users can sign in when this is disabled.                            | `false`                |
 | `GOOGLE_CLIENT_ID`        | Google Web application OAuth client ID. Does not enable Google sign-in on its own.                                                                                | (none)                 |
 | `GOOGLE_CLIENT_SECRET`    | Google Web application OAuth client secret.                                                                                                                       | (none)                 |
+| `GITHUB_SSO_ENABLED`      | Enable instance-wide GitHub sign-in in server mode. Requires both GitHub client credentials. See [SSO](/docs/guides/oidc-sso#instance-wide-github-sign-in).       | `false`                |
+| `GITHUB_SSO_ALLOW_SIGNUP` | Allow GitHub sign-in to register new users and create personal organizations. Existing GitHub users can sign in when this is disabled.                            | `false`                |
+| `GITHUB_CLIENT_ID`        | GitHub OAuth app client ID. Does not enable GitHub sign-in on its own.                                                                                            | (none)                 |
+| `GITHUB_CLIENT_SECRET`    | GitHub OAuth app client secret.                                                                                                                                   | (none)                 |
 
 ### Trusted agent filesystem roots
 
