@@ -430,6 +430,13 @@ describe("buildEnv", () => {
 			expect(env._SFTP_SSH_ARGS).toContain("IdentityFile=");
 		});
 
+		test("only uses the stored key and never query ssh-agent", async () => {
+			const env = await buildEnvForTest(baseSftpConfig, "org-1");
+
+			expect(env._SFTP_SSH_ARGS).toContain("-o IdentitiesOnly=yes");
+			expect(env._SFTP_SSH_ARGS).toContain("-o IdentityAgent=none");
+		});
+
 		test("passes key and known-hosts paths with spaces and punctuation to Restic", async () => {
 			await isolateTempDir("Jane O'Doe, Jr-");
 
