@@ -215,6 +215,11 @@ const testDestination = async (id: number) => {
 	return { success: true };
 };
 
+const readAssignments = (database: Pick<typeof db, "query">, scheduleId: number) =>
+	database.query.backupScheduleNotificationsTable
+		.findMany({ where: { scheduleId }, with: { destination: true } })
+		.sync();
+
 const getScheduleNotifications = async (scheduleId: number) => {
 	const organizationId = getOrganizationId();
 	const schedule = await db.query.backupSchedulesTable.findFirst({
@@ -225,13 +230,10 @@ const getScheduleNotifications = async (scheduleId: number) => {
 		throw new NotFoundError("Backup schedule not found");
 	}
 
-	const assignments = await db.query.backupScheduleNotificationsTable.findMany({
-		where: { scheduleId },
-		with: {
-			destination: true,
-		},
-	});
+	return presentAssignments(organizationId, readAssignments(db, scheduleId));
+};
 
+const presentAssignments = (organizationId: string, assignments: ReturnType<typeof readAssignments>) => {
 	const authorizedAssignments = assignments.filter((a) => a.destination.organizationId === organizationId);
 
 	return authorizedAssignments.map((assignment) => ({
@@ -275,20 +277,19 @@ const updateScheduleNotifications = async (
 		}
 	}
 
-	await db
-		.delete(backupScheduleNotificationsTable)
-		.where(eq(backupScheduleNotificationsTable.scheduleId, scheduleId));
+	const saved = db.transaction((tx) => {
+		tx.delete(backupScheduleNotificationsTable)
+			.where(eq(backupScheduleNotificationsTable.scheduleId, scheduleId))
+			.run();
+		if (assignments.length) {
+			tx.insert(backupScheduleNotificationsTable)
+				.values(assignments.map((assignment) => ({ scheduleId, ...assignment })))
+				.run();
+		}
+		return readAssignments(tx, scheduleId);
+	});
 
-	if (assignments.length > 0) {
-		await db.insert(backupScheduleNotificationsTable).values(
-			assignments.map((assignment) => ({
-				scheduleId,
-				...assignment,
-			})),
-		);
-	}
-
-	return getScheduleNotifications(scheduleId);
+	return presentAssignments(organizationId, saved);
 };
 
 const formatBytesText = (bytes: number) => {

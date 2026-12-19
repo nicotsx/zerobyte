@@ -1,3 +1,4 @@
+import { sqlite } from "~/server/db/db";
 import { Effect } from "effect";
 import { resticDeps } from "~/server/core/restic";
 import { agentManager } from "../../agents/agents-manager";
@@ -258,3 +259,40 @@ test.each([
 		}
 	},
 );
+
+test("restores the original mirrors when an insert fails after deletion", async ({ onTestFinished }) => {
+	const { schedule, addMirror } = await setupMachineChange();
+	const replacement = await createTestRepository();
+	await withContext({ organizationId: TEST_ORG_ID }, async () => {
+		const saved = await addMirror();
+		sqlite.run(
+			"CREATE TEMP TRIGGER reject_mirror BEFORE INSERT ON backup_schedule_mirrors_table BEGIN SELECT RAISE(ABORT, 'mirror write failed'); END",
+		);
+		onTestFinished(() => {
+			sqlite.run("DROP TRIGGER reject_mirror");
+		});
+		await expect(
+			backupsService.updateMirrors(schedule.id, {
+				mirrors: [{ repositoryId: replacement.shortId, enabled: true }],
+			}),
+		).rejects.toThrow();
+		expect(await backupsService.getMirrors(schedule.id)).toEqual(saved);
+	});
+});
+
+test("concurrent mirror saves leave one complete replacement list", async () => {
+	const schedule = await createTestBackupSchedule();
+	const a = await createTestRepository();
+	const b = await createTestRepository();
+	await withContext({ organizationId: TEST_ORG_ID }, async () => {
+		const results = await Promise.all(
+			[a, b].map((repo) =>
+				backupsService.updateMirrors(schedule.id, { mirrors: [{ repositoryId: repo.shortId, enabled: true }] }),
+			),
+		);
+		expect(results.map((rows) => rows.map((row) => row.repositoryId))).toEqual([[a.shortId], [b.shortId]]);
+		const saved = await backupsService.getMirrors(schedule.id);
+		expect(saved).toHaveLength(1);
+		expect([a.shortId, b.shortId]).toContain(saved[0].repositoryId);
+	});
+});
