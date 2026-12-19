@@ -1,19 +1,14 @@
 import type { BackupSchedule } from "../../db/schema";
 
-type Timing = Pick<BackupSchedule, "cronExpression" | "enabled" | "maxRetries" | "retryDelay">;
-type SavedTiming = Timing & Pick<BackupSchedule, "failureRetryCount" | "nextBackupAt">;
+type TimingRevision = Pick<BackupSchedule, "timingRevision">;
+type SavedTiming = TimingRevision &
+	Pick<BackupSchedule, "enabled" | "maxRetries" | "retryDelay" | "failureRetryCount" | "nextBackupAt">;
 
 export type BackupTransition =
-	| { status: "in_progress"; schedule: Timing }
-	| { status: "success" | "warning"; schedule: Timing; error: string | null }
-	| { status: "error"; schedule: Timing | undefined; error: string; manual: boolean }
+	| { status: "in_progress"; schedule: TimingRevision }
+	| { status: "success" | "warning"; schedule: TimingRevision; error: string | null }
+	| { status: "error"; schedule: TimingRevision | undefined; error: string; manual: boolean }
 	| { status: "cancelled"; error: string; recordTime: boolean };
-
-export const sameTiming = (left: Timing, right: Timing) =>
-	left.cronExpression === right.cronExpression &&
-	left.enabled === right.enabled &&
-	left.maxRetries === right.maxRetries &&
-	left.retryDelay === right.retryDelay;
 
 export function planBackupTiming(
 	current: SavedTiming,
@@ -26,7 +21,9 @@ export function planBackupTiming(
 	const finished = { nextBackupAt, failureRetryCount: 0, retry: null };
 	if (transition.status === "cancelled") return finished;
 	if (!transition.schedule) return unchanged;
-	if (!sameTiming(current, transition.schedule)) return transition.status === "in_progress" ? unchanged : finished;
+	if (current.timingRevision !== transition.schedule.timingRevision) {
+		return transition.status === "in_progress" ? unchanged : finished;
+	}
 	if (transition.status === "in_progress") return { ...unchanged, nextBackupAt: nextRun };
 	if (transition.status === "error" && transition.manual) return finished;
 	const retryAt = now + current.retryDelay;

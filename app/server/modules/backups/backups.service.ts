@@ -1,3 +1,4 @@
+import { matchSchedulePrimary, saveScheduleEdit, saveScheduleEnabled } from "./schedule-writes";
 import { and, eq, inArray, lt } from "drizzle-orm";
 import { NotFoundError, BadRequestError, ConflictError } from "http-errors-enhanced";
 import { getMirrorIncompatibility } from "~/server/utils/backend-compatibility";
@@ -165,13 +166,6 @@ const createSchedule = async (data: CreateBackupScheduleBody) => {
 	return newSchedule;
 };
 
-const matchSchedulePrimary = ({ id, organizationId, repositoryId }: BackupSchedule) =>
-	and(
-		eq(backupSchedulesTable.id, id),
-		eq(backupSchedulesTable.organizationId, organizationId),
-		eq(backupSchedulesTable.repositoryId, repositoryId),
-	);
-
 const primaryChanged = () => new ConflictError("The primary repository changed. Reload the schedule and try again.");
 
 const assertMirrorCompatible = async (source: Repository, mirror: Repository) => {
@@ -179,10 +173,9 @@ const assertMirrorCompatible = async (source: Repository, mirror: Repository) =>
 	if (reason) throw new BadRequestError(`Cannot mirror to ${mirror.name}: ${reason}`);
 };
 
-const validatePrimaryChange = async (
-	schedule: Awaited<ReturnType<typeof getScheduleByIdOrShortId>>,
-	repository: Repository,
-) => {
+type ScheduleWithRepository = BackupSchedule & { repository: Repository };
+
+const validatePrimaryChange = async (schedule: ScheduleWithRepository, repository: Repository) => {
 	if (repository.id === schedule.repositoryId) return;
 	const mirrors = readMirrors(db, schedule.id);
 	if (mirrors.length && repository.agentId !== schedule.repository.agentId) {
@@ -192,24 +185,8 @@ const validatePrimaryChange = async (
 	return new Set(mirrors.map((mirror) => mirror.id));
 };
 
-const assertMirrorsUnchanged = (
-	tx: Pick<typeof db, "query">,
-	scheduleId: number,
-	validated: Set<number> | undefined,
-) => {
-	if (!validated) return;
-	const current = tx.query.backupScheduleMirrorsTable
-		.findMany({ where: { scheduleId }, columns: { id: true } })
-		.sync();
-	if (current.length !== validated.size || current.some((row) => !validated.has(row.id))) {
-		throw new ConflictError("The mirrors changed. Reload the schedule and try again.");
-	}
-};
-
-const updateSchedule = async (scheduleIdOrShortId: number | string, data: UpdateBackupScheduleBody) => {
-	const organizationId = getOrganizationId();
-	const schedule = await getScheduleByIdOrShortId(scheduleIdOrShortId);
-
+const prepareScheduleEdit = async (schedule: ScheduleWithRepository, data: UpdateBackupScheduleBody) => {
+	const { organizationId } = schedule;
 	const enabled = data.enabled ?? schedule.enabled;
 
 	const error = validateScheduleTiming({
@@ -244,86 +221,27 @@ const updateSchedule = async (scheduleIdOrShortId: number | string, data: Update
 	}
 
 	const validatedMirrors = await validatePrimaryChange(schedule, repository);
-	const cronExpression = data.cronExpression ?? schedule.cronExpression;
-	let nextBackupAt = schedule.nextBackupAt;
-
-	if (data.cronExpression === "") {
-		nextBackupAt = null;
-	} else if (data.cronExpression) {
-		nextBackupAt = calculateNextRun(cronExpression);
-	}
-
-	const { retentionPolicy: requestedRetentionPolicy, ...updateData } = data;
-	const retentionPolicy = normalizeRetentionPolicy(requestedRetentionPolicy);
-
-	const updateValues = {
-		...updateData,
-		repositoryId: repository.id,
-		backupWebhooks: data.backupWebhooks,
-		nextBackupAt,
-		updatedAt: Date.now(),
-	};
-
-	if (data.backupWebhooks === undefined) {
-		updateValues.backupWebhooks = schedule.backupWebhooks;
-	}
-
-	if (retentionPolicy !== undefined) {
-		Object.assign(updateValues, { retentionPolicy });
-	}
-
-	return db.transaction(
-		(tx) => {
-			const volume = tx.query.volumesTable
-				.findFirst({
-					where: { id: schedule.volumeId, organizationId },
-					columns: { agentId: true },
-				})
-				.sync();
-			if (!volume) throw new NotFoundError("Volume not found");
-			assertBackupRepositoryCompatibility(volume, repository);
-
-			assertMirrorsUnchanged(tx, schedule.id, validatedMirrors);
-
-			const updated = tx
-				.update(backupSchedulesTable)
-				.set(updateValues)
-				.where(matchSchedulePrimary(schedule))
-				.returning()
-				.get();
-			if (!updated) throw primaryChanged();
-			return updated;
+	return {
+		repository,
+		validatedMirrors,
+		values: {
+			...data,
+			retentionPolicy: normalizeRetentionPolicy(data.retentionPolicy),
 		},
-		{ behavior: "immediate" },
-	);
+	};
+};
+
+const updateSchedule = async (scheduleIdOrShortId: number | string, data: UpdateBackupScheduleBody) => {
+	const schedule = await getScheduleByIdOrShortId(scheduleIdOrShortId);
+	const edit = await prepareScheduleEdit(schedule, data);
+	return saveScheduleEdit(schedule, edit);
 };
 
 const setScheduleEnabled = async (scheduleIdOrShortId: number | string, enabled: boolean) => {
-	const organizationId = getOrganizationId();
 	const schedule = await getScheduleByIdOrShortId(scheduleIdOrShortId);
-
 	const error = validateScheduleTiming({ cronExpression: schedule.cronExpression, enabled });
-	if (error) {
-		throw new BadRequestError(error);
-	}
-
-	const nextBackupAt = schedule.cronExpression ? calculateNextRun(schedule.cronExpression) : null;
-
-	const updated = await db
-		.update(backupSchedulesTable)
-		.set({ enabled, nextBackupAt, updatedAt: Date.now() })
-		.where(
-			and(
-				eq(backupSchedulesTable.id, schedule.id),
-				eq(backupSchedulesTable.organizationId, organizationId),
-				eq(backupSchedulesTable.cronExpression, schedule.cronExpression),
-			),
-		)
-		.returning({ id: backupSchedulesTable.id });
-
-	if (updated.length === 0) {
-		throw new ConflictError("The backup schedule changed while it was being updated. Reload and try again.");
-	}
+	if (error) throw new BadRequestError(error);
+	saveScheduleEnabled(schedule, enabled);
 };
 
 const deleteSchedule = async (scheduleIdOrShortId: number | string) => {

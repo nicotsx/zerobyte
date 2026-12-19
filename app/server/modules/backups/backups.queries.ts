@@ -51,6 +51,7 @@ export const scheduleQueries = {
 					.findFirst({
 						where: { id: scheduleId, organizationId },
 						columns: {
+							timingRevision: true,
 							cronExpression: true,
 							enabled: true,
 							maxRetries: true,
