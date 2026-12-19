@@ -102,12 +102,9 @@ const mount = async (config: BackendConfig, mountPath: string) => {
 			options.push("cifsacl", "idsfromsid", "modefromsid");
 		}
 
-		if (config.guest) {
-			options.push("username=guest", "password=");
-		} else {
-			const safePassword = (config.password ?? "").replace(/\\/g, "\\\\").replace(/,/g, "\\,");
-			options.push(`username=${config.username ?? "user"}`, `password=${safePassword}`);
-		}
+		const username = config.guest ? "guest" : (config.username ?? "user");
+		const password = config.guest ? "" : (config.password ?? "");
+		options.push(`username=${username}`);
 
 		if (config.domain) options.push(`domain=${config.domain}`);
 		if (config.vers && config.vers !== "auto") options.push(`vers=${config.vers}`);
@@ -120,7 +117,7 @@ const mount = async (config: BackendConfig, mountPath: string) => {
 		logger.info(`Executing SMB mount for ${source} at ${mountPath}`);
 
 		try {
-			await executeMount(args);
+			await executeMount(args, { PASSWD: password });
 		} catch (error) {
 			const message = toSmbMountError(error, usingContainerMapping);
 			logger.error(`SMB mount failed: ${message}`);
