@@ -22,8 +22,6 @@ const getSchemeTarget = (url: URL, scheme: string, defaultHost?: string) => {
 
 const fixedProviderShoutrrrSchemes = new Set([
 	"discord",
-	"googlechat",
-	"hangouts",
 	"ifttt",
 	"join",
 	"logger",
@@ -37,10 +35,52 @@ const fixedProviderShoutrrrSchemes = new Set([
 	"wecom",
 ]);
 
+const getGoogleChatTarget = (url: URL) => {
+	if (!url.host) {
+		return null;
+	}
+
+	const target = getHttpTarget(url, false);
+	return getComparableTarget(target) === "https://chat.googleapis.com" ? null : target;
+};
+
+const getSignalTarget = (url: URL) => {
+	if (!url.hostname || url.port === "0") {
+		throw new BadRequestError("Invalid Signal notification target");
+	}
+
+	let disableTls: boolean | undefined;
+	for (const [key, value] of url.searchParams) {
+		const name = key.toLowerCase();
+		if (name === "host" || name === "port") {
+			throw new BadRequestError("Specify the Signal host and port in the URL, not in query parameters.");
+		}
+		if (name !== "disabletls") continue;
+		if (disableTls !== undefined) {
+			throw new BadRequestError("Specify Signal DisableTLS only once.");
+		}
+
+		const setting = value.toLowerCase();
+		if (["true", "1", "yes", "y"].includes(setting)) {
+			disableTls = true;
+		} else if (["false", "0", "no", "n"].includes(setting)) {
+			disableTls = false;
+		} else {
+			throw new BadRequestError("Invalid Signal DisableTLS value.");
+		}
+	}
+
+	// Shoutrrr uses port 8080 for both HTTP and HTTPS when the port is omitted.
+	const scheme = disableTls ? "http" : "https";
+	return `${scheme}://${url.hostname}:${url.port || "8080"}`;
+};
+
 const customShoutrrrTargets: Record<string, ShoutrrrTargetGetter> = {
 	bark: (url) => getHttpTarget(url, getSearchParam(url, "scheme") === "http"),
 	generic: (url) => getHttpTarget(url, getSearchParam(url, "disabletls") === "yes"),
+	googlechat: getGoogleChatTarget,
 	gotify: (url) => getHttpTarget(url, getSearchParam(url, "DisableTLS") === "true"),
+	hangouts: getGoogleChatTarget,
 	lark: (url) => getHttpTarget(url, false),
 	matrix: (url) => getHttpTarget(url, getSearchParam(url, "disableTLS") === "yes"),
 	mattermost: (url) => getHttpTarget(url, getSearchParam(url, "disabletls") === "yes"),
@@ -56,7 +96,7 @@ const customShoutrrrTargets: Record<string, ShoutrrrTargetGetter> = {
 	opsgenie: (url) => getHttpTarget(url, false),
 	pagerduty: (url) => getHttpTarget(url, false),
 	rocketchat: (url) => getHttpTarget(url, false),
-	signal: (url) => getHttpTarget(url, getSearchParam(url, "disabletls") === "yes"),
+	signal: getSignalTarget,
 	smtp: (url) => getSchemeTarget(url, "smtp"),
 	zulip: (url) => getHttpTarget(url, false),
 };
