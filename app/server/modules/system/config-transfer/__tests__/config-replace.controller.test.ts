@@ -830,3 +830,19 @@ test("failed repository initialization releases its lease after deleting the fai
 	expect(await db.query.repositoryLocksTable.findMany()).toEqual(originalLocks);
 	expect((await replace(target)).status).toBe(200);
 });
+
+test("replacement rejects a held lock even after its heartbeat expires", async () => {
+	const target = await seedTarget();
+	const repository = await db.query.repositoriesTable.findFirst({ where: { organizationId: target.organizationId } });
+	if (!repository) throw new Error("Missing repository");
+	const release = await repoMutex.acquireShared(repository.id, "active read");
+	try {
+		db.update(repositoryLocksTable)
+			.set({ expiresAt: 0 })
+			.where(eq(repositoryLocksTable.repositoryId, repository.id))
+			.run();
+		expect((await replace(target)).status).toBe(409);
+	} finally {
+		release();
+	}
+});
