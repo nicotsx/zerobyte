@@ -13,7 +13,7 @@ vi.mock("@tanstack/react-router", async (importOriginal) => {
 
 import { CreateBackupPage } from "../create-backup";
 
-const repository = { shortId: "repo-1", name: "Repo 1", type: "local" };
+const repository = { shortId: "repo-1", name: "Repo 1", type: "local", agentId: "local" };
 const volume = {
 	id: "volume-1",
 	shortId: "vol-1",
