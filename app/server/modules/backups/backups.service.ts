@@ -409,6 +409,10 @@ const updateMirrors = async (scheduleIdOrShortId: number | string, data: UpdateS
 		}),
 	);
 
+	if (new Set(normalizedMirrors.map((mirror) => mirror.repositoryId)).size !== normalizedMirrors.length) {
+		throw new BadRequestError("Duplicate mirror repository");
+	}
+
 	db.transaction(
 		(tx) => {
 			const current = tx

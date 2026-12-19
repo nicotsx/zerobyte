@@ -73,7 +73,7 @@ test("rejects a mirror if the primary changed during validation", async ({ onTes
 	});
 });
 
-test("keeps the original mirrors if saving the replacement list fails", async () => {
+test("rejects duplicate mirrors identified by full and short IDs without replacing the original list", async () => {
 	const { schedule, addMirror } = await setupMachineChange();
 	const next = await createTestRepository();
 	await withContext({ organizationId: TEST_ORG_ID }, async () => {
@@ -85,7 +85,7 @@ test("keeps the original mirrors if saving the replacement list fails", async ()
 					{ repositoryId: next.shortId, enabled: true },
 				],
 			}),
-		).rejects.toThrow();
+		).rejects.toThrow("Duplicate mirror repository");
 		expect(await backupsService.getMirrors(schedule.id)).toEqual(original);
 	});
 });
