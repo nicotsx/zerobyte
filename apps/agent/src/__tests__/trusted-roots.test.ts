@@ -1,8 +1,11 @@
 import * as fs from "node:fs";
+import * as promises from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { fromPartial } from "@total-typescript/shoehorn";
+import { listFiles, resolveRealPath } from "@zerobyte/core/filesystem";
+import { resolveBackupTargets } from "@zerobyte/core/restic/server";
 import { LOCAL_FILESYSTEM_ROOT_ID } from "@zerobyte/contracts/volumes";
 import { MAX_AGENT_TRUSTED_ROOTS } from "@zerobyte/contracts/agent-protocol";
 import {
@@ -11,11 +14,14 @@ import {
 	normalizeTrustedRelativePath,
 	parseConfiguredRoots,
 	resolveFilesystemSource,
+	resolveRepositoryConfig,
+	resolveRestoreDestination,
 } from "../trusted-roots";
 
 const temporaryDirectories: string[] = [];
 
 vi.mock("node:fs", async (original) => ({ ...(await original<typeof fs>()) }));
+vi.mock("node:fs/promises", async (original) => ({ ...(await original<typeof promises>()) }));
 vi.mock("node:path", async (original) => ({ ...(await original<typeof path>()) }));
 
 const createTemporaryDirectory = () => {
@@ -255,5 +261,99 @@ describe("trusted source resolution", () => {
 		await expect(resolveFilesystemSource(registry, { rootId: "data", relativePath: "escape" })).rejects.toThrow(
 			"through a symlink",
 		);
+	});
+});
+
+describe("Windows virtual drives", () => {
+	const failNativeResolution = (code: string) => {
+		const error = Object.assign(new Error(code), { code });
+		vi.spyOn(fs.realpathSync, "native").mockImplementation(() => {
+			throw error;
+		});
+		vi.spyOn(promises, "realpath").mockRejectedValue(error);
+		return error;
+	};
+
+	test("resolves, lists and selects files when WinFsp rejects native path lookups", async () => {
+		const rootPath = createTemporaryDirectory();
+		const photos = path.join(rootPath, "photos");
+		fs.mkdirSync(photos);
+		fs.writeFileSync(path.join(photos, "picture.txt"), "hello");
+		const canonicalRoot = fs.realpathSync(rootPath);
+		vi.stubGlobal("process", { ...process, platform: "win32" });
+		failNativeResolution("EUNKNOWN");
+
+		vi.spyOn(fs, "existsSync").mockImplementation((drive) => drive === "O:\\");
+		const resolve = path.resolve;
+		vi.spyOn(path, "resolve").mockImplementation((...paths) =>
+			paths[0] === "O:\\" ? rootPath : resolve(...paths),
+		);
+
+		const registry = createTrustedRootRegistry({ builtinLocal: true });
+		const source = { rootId: "local-filesystem-o", relativePath: "photos" };
+		const browse = await resolveFilesystemSource(registry, source, "browse");
+		expect(browse.canonicalPath).toBe(path.join(canonicalRoot, "photos"));
+		expect((await listFiles(browse.canonicalPath)).files).toMatchObject([{ name: "picture.txt" }]);
+		const backup = await resolveFilesystemSource(registry, source, "backup");
+		await expect(
+			resolveBackupTargets(
+				{ includePaths: ["picture.txt"] },
+				backup.canonicalPath,
+				backup.containmentRootPath,
+				new AbortController().signal,
+			),
+		).resolves.toEqual([path.join(backup.canonicalPath, "picture.txt")]);
+	});
+
+	test("resolves a new repository inside a configured WinFsp root", async () => {
+		const rootPath = createTemporaryDirectory();
+		const canonicalRoot = fs.realpathSync(rootPath);
+		vi.stubGlobal("process", { ...process, platform: "win32" });
+		failNativeResolution("EUNKNOWN");
+		const registry = createTrustedRootRegistry({
+			roots: [{ id: "disk", label: "Disk", path: rootPath, allowBackup: false, allowRepository: true }],
+		});
+
+		await expect(
+			resolveRepositoryConfig(registry, { backend: "local", trustedRootId: "disk", path: "repo" }),
+		).resolves.toEqual({ backend: "local", path: path.join(canonicalRoot, "repo") });
+	});
+
+	test("keeps protected folders off limits when restoring to a WinFsp root", async () => {
+		const rootPath = createTemporaryDirectory();
+		vi.stubGlobal("process", { ...process, platform: "win32" });
+		failNativeResolution("EUNKNOWN");
+		const registry = createTrustedRootRegistry({
+			roots: [{ id: "disk", label: "Disk", path: rootPath, allowBackup: false, allowRestore: true }],
+		});
+
+		await expect(
+			resolveRestoreDestination(registry, [path.join(rootPath, "protected")], {
+				rootId: "disk",
+				relativePath: "protected/restore",
+			}),
+		).rejects.toThrow("overlaps a protected location");
+	});
+
+	test("rejects symlink escapes even when native resolution fails", async () => {
+		const rootPath = createTemporaryDirectory();
+		fs.symlinkSync(createTemporaryDirectory(), path.join(rootPath, "escape"), "junction");
+		vi.stubGlobal("process", { ...process, platform: "win32" });
+		failNativeResolution("EUNKNOWN");
+		const registry = createTrustedRootRegistry({ roots: createRoots(1, rootPath) });
+		await expect(resolveFilesystemSource(registry, { rootId: "root-0", relativePath: "escape" })).rejects.toThrow(
+			"through a symlink",
+		);
+	});
+
+	test.each([
+		["win32", "EACCES"],
+		["linux", "EUNKNOWN"],
+	])("preserves %s errors with code %s", async (platform, code) => {
+		const rootPath = createTemporaryDirectory();
+		vi.stubGlobal("process", { ...process, platform });
+		const error = failNativeResolution(code);
+		expect(() => createTrustedRootRegistry({ roots: createRoots(1, rootPath) })).toThrow(code);
+		await expect(resolveRealPath(rootPath)).rejects.toBe(error);
 	});
 });

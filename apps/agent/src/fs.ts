@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
+import { resolveRealPath } from "@zerobyte/core/filesystem";
 import { toMessage } from "@zerobyte/core/utils";
 import { Data, Effect } from "effect";
 
@@ -21,7 +22,7 @@ export const copy = (from: string, to: string) => attempt(`copy ${from} to ${to}
 
 export const move = (from: string, to: string) => attempt(`replace ${to}`, () => fs.rename(from, to));
 
-export const realPath = (path: string) => attempt(`resolve ${path}`, () => fs.realpath(path));
+export const realPath = (path: string) => attempt(`resolve ${path}`, () => resolveRealPath(path));
 
 export const isDirectory = (path: string) =>
 	attempt(`inspect ${path}`, async () => (await fs.stat(path)).isDirectory());

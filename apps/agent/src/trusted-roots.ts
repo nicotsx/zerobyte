@@ -1,6 +1,7 @@
 import type { RepositoryConfig } from "@zerobyte/core/restic";
 import * as fs from "node:fs";
-import { lstat, realpath } from "node:fs/promises";
+import { lstat } from "node:fs/promises";
+import { resolveRealPath, resolveRealPathSync } from "@zerobyte/core/filesystem";
 import { logger } from "@zerobyte/core/node";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -104,7 +105,7 @@ const canonicalizeRoot = (root: ConfiguredRoot): TrustedRoot => {
 	let canonicalPath: string;
 
 	try {
-		canonicalPath = fs.realpathSync.native(absolutePath);
+		canonicalPath = resolveRealPathSync(absolutePath);
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
 		throw new Error(`Trusted root "${root.id}" cannot be resolved: ${message}`);
@@ -219,7 +220,7 @@ export const resolveFilesystemSource = async (
 	let canonicalPath: string;
 
 	try {
-		canonicalPath = await realpath(unresolvedPath);
+		canonicalPath = await resolveRealPath(unresolvedPath);
 	} catch (error) {
 		throw new Error(reportSourceError(error, "Trusted source path cannot be resolved"));
 	}
@@ -242,7 +243,7 @@ const resolvePath = async (absolutePath: string) => {
 		let existingPath: string;
 
 		try {
-			existingPath = await realpath(candidate);
+			existingPath = await resolveRealPath(candidate);
 		} catch (error) {
 			const parent = path.dirname(candidate);
 			const isMissing = error instanceof Error && "code" in error && error.code === "ENOENT";

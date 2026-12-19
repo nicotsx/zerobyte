@@ -1,5 +1,6 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { resolveRealPath } from "../filesystem/realpath.js";
 import { hasPathListSeparator } from "../utils/index.js";
 
 type PatternToken =
@@ -263,7 +264,7 @@ const resolveExistingAncestor = async (targetPath: string, signal: AbortSignal) 
 	while (true) {
 		signal.throwIfAborted();
 		try {
-			const resolvedPath = await fs.realpath(candidatePath);
+			const resolvedPath = await resolveRealPath(candidatePath);
 			signal.throwIfAborted();
 			return resolvedPath;
 		} catch (error) {
