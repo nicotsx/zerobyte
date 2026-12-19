@@ -4,8 +4,8 @@ import { asShortId } from "~/server/utils/branded";
 import { db } from "../../db/db";
 import { backupSchedulesTable } from "../../db/schema";
 import { readVolume } from "../../db/volume";
-
-type BackupStatusType = "in_progress" | "success" | "warning" | "error";
+import { calculateNextRun } from "./backup.helpers";
+import { type BackupTransition, planBackupTiming } from "./backup-timing";
 
 export const scheduleQueries = {
 	assertExists: (organizationId: string, scheduleId: number, shortId: string) => {
@@ -44,24 +44,47 @@ export const scheduleQueries = {
 		return schedules.filter((s) => !s.nextBackupAt || s.nextBackupAt <= now).map((s) => s.id);
 	},
 
-	updateStatus: async (
-		scheduleId: number,
-		organizationId: string,
-		status: {
-			lastBackupStatus?: BackupStatusType;
-			lastBackupAt?: number;
-			lastBackupError?: string | null;
-			nextBackupAt?: number | null;
-			failureRetryCount?: number;
-		},
-	) => {
-		return db
-			.update(backupSchedulesTable)
-			.set({ ...status, updatedAt: Date.now() })
-			.where(
-				and(eq(backupSchedulesTable.id, scheduleId), eq(backupSchedulesTable.organizationId, organizationId)),
-			);
-	},
+	updateStatus: async (scheduleId: number, organizationId: string, transition: BackupTransition) =>
+		db.transaction(
+			(tx) => {
+				const current = tx.query.backupSchedulesTable
+					.findFirst({
+						where: { id: scheduleId, organizationId },
+						columns: {
+							cronExpression: true,
+							enabled: true,
+							maxRetries: true,
+							retryDelay: true,
+							nextBackupAt: true,
+							failureRetryCount: true,
+						},
+					})
+					.sync();
+				if (!current) return null;
+				const now = Date.now();
+				const nextRun = current.cronExpression ? calculateNextRun(current.cronExpression, now) : null;
+				const { retry, ...timing } = planBackupTiming(current, transition, now, nextRun);
+				const recordTime =
+					transition.status !== "in_progress" && (transition.status !== "cancelled" || transition.recordTime);
+				tx.update(backupSchedulesTable)
+					.set({
+						...timing,
+						lastBackupAt: recordTime ? now : undefined,
+						lastBackupStatus: transition.status === "cancelled" ? "warning" : transition.status,
+						lastBackupError: transition.status === "in_progress" ? null : transition.error,
+						updatedAt: now,
+					})
+					.where(
+						and(
+							eq(backupSchedulesTable.id, scheduleId),
+							eq(backupSchedulesTable.organizationId, organizationId),
+						),
+					)
+					.run();
+				return retry;
+			},
+			{ behavior: "immediate" },
+		),
 };
 
 export const mirrorQueries = {

@@ -2,16 +2,16 @@ import { CronExpressionParser } from "cron-parser";
 import { toMessage } from "~/server/utils/errors";
 import { logger } from "@zerobyte/core/node";
 
-export const calculateNextRun = (cronExpression: string) => {
+export const calculateNextRun = (cronExpression: string, now = Date.now()) => {
 	try {
 		const interval = CronExpressionParser.parse(cronExpression, {
-			currentDate: new Date(),
+			currentDate: new Date(now),
 			tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
 		});
 		return interval.next().getTime();
 	} catch (error) {
 		logger.error(`Failed to parse cron expression "${cronExpression}": ${toMessage(error)}`);
-		const fallback = new Date();
+		const fallback = new Date(now);
 		fallback.setMinutes(fallback.getMinutes() + 1);
 		return fallback.getTime();
 	}
