@@ -1,3 +1,4 @@
+import { logger } from "@zerobyte/core/node";
 import { createTestBackupSchedule } from "~/test/helpers/backup";
 import { TEST_ORG_ID } from "~/test/helpers/organization";
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -17,6 +18,25 @@ afterEach(() => {
 });
 
 describe("notificationsService.testDestination", () => {
+	test("keeps decrypted notification credentials out of debug logs", async () => {
+		const { organizationId, user } = await createTestSession();
+
+		await withContext({ organizationId, userId: user.id }, async () => {
+			const shoutrrrUrl = "discord://private-test-token@webhookid";
+			const destination = await notificationsService.createDestination("Discord", {
+				type: "custom",
+				shoutrrrUrl,
+			});
+			const send = vi.spyOn(shoutrrr, "sendNotification").mockResolvedValue({ success: true });
+			const debug = vi.spyOn(logger, "debug").mockImplementation(() => {});
+
+			await notificationsService.testDestination(destination.id);
+
+			expect(send).toHaveBeenCalledWith(expect.objectContaining({ shoutrrrUrl }));
+			expect(JSON.stringify(debug.mock.calls)).not.toContain("private-test-token");
+		});
+	});
+
 	test("marks the destination as error when delivery fails", async () => {
 		const { organizationId, user } = await createTestSession();
 

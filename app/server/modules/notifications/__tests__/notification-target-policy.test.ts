@@ -28,6 +28,44 @@ describe("assertNotificationTargetAllowed", () => {
 		).not.toThrow();
 	});
 
+	test.each(["googlechat", "hangouts"])("only exempts the official %s origin", (scheme) => {
+		const check = (host: string, allowed: string[] = []) =>
+			assertNotificationTargetAllowed(
+				{ type: "custom", shoutrrrUrl: `${scheme}://${host}/v1/spaces/test` },
+				allowed,
+			);
+
+		expect(() => check("")).not.toThrow();
+		expect(() => check("chat.googleapis.com")).not.toThrow();
+		expect(() => check("chat.googleapis.com:8443")).toThrow("WEBHOOK_ALLOWED_ORIGINS");
+		expect(() => check("chat.example.com")).toThrow("WEBHOOK_ALLOWED_ORIGINS");
+		expect(() => check("chat.example.com", ["https://chat.example.com"])).not.toThrow();
+	});
+
+	test.each(["host=other.example.com", "Port=9000", "disabletls=yes&DisableTLS=no"])(
+		"rejects Signal destination overrides and ambiguous settings (%s)",
+		(query) => {
+			const shoutrrrUrl = `signal://signal.example.com:8080/send?${query}`;
+			expect(() =>
+				assertNotificationTargetAllowed({ type: "custom", shoutrrrUrl }, ["https://signal.example.com:8080"]),
+			).toThrow("Signal");
+		},
+	);
+
+	test("checks Signal's effective scheme and default port", () => {
+		const target = { type: "custom" as const, shoutrrrUrl: "signal://signal.example.com/send" };
+		expect(() => assertNotificationTargetAllowed(target, ["https://signal.example.com"])).toThrow(
+			"WEBHOOK_ALLOWED_ORIGINS",
+		);
+		expect(() => assertNotificationTargetAllowed(target, ["https://signal.example.com:8080"])).not.toThrow();
+
+		const plain = { ...target, shoutrrrUrl: "signal://signal.example.com:9000/send?DisableTLS=Yes" };
+		expect(() => assertNotificationTargetAllowed(plain, ["https://signal.example.com:9000"])).toThrow(
+			"WEBHOOK_ALLOWED_ORIGINS",
+		);
+		expect(() => assertNotificationTargetAllowed(plain, ["http://signal.example.com:9000"])).not.toThrow();
+	});
+
 	test("requires custom generic targets to match the allowlist", () => {
 		expect(() =>
 			assertNotificationTargetAllowed({ type: "custom", shoutrrrUrl: "generic://hooks.example.com/path" }, []),

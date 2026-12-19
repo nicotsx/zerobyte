@@ -194,8 +194,6 @@ const testDestination = async (id: number) => {
 
 		const shoutrrrUrl = buildShoutrrrUrl(decryptedConfig);
 
-		logger.debug("Testing notification with Shoutrrr URL:", shoutrrrUrl);
-
 		result = await sendNotification({
 			shoutrrrUrl,
 			title: "Zerobyte Test Notification",
