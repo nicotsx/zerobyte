@@ -15,7 +15,7 @@
 		"typecheck": "bun check --no-script"
 	},
 	"dependencies": {
-		"@base-ui/react": "^1.9.0",
+		"@base-ui/react": "^1.10.0",
 		"@fontsource-variable/geist": "^5.3.1",
 		"@fontsource-variable/jetbrains-mono": "^5.3.1",
 		"@phosphor-icons/react": "^2.1.10",
@@ -51,7 +51,7 @@
 		"@types/react": "^19.3.4",
 		"@types/react-dom": "^19.3.0",
 		"@vitejs/plugin-react": "^6.3.1",
-		"cf": "1.1.0",
+		"cf": "1.2.0",
 		"jsdom": "^31.3.0",
 		"typescript": "^7.1.2",
 		"vite": "^8.4.4",
