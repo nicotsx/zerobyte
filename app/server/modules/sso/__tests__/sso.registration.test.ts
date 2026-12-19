@@ -46,6 +46,7 @@ function buildRegisterBody(organizationId: string, suffix: string) {
 describe("SSO provider registration authorization", () => {
 	afterEach(() => {
 		config.runtime = "server";
+		config.googleSso.enabled = false;
 	});
 
 	beforeEach(async () => {
@@ -87,6 +88,130 @@ describe("SSO provider registration authorization", () => {
 			clientSecret: provider.oidcConfig.clientSecret,
 		});
 	});
+
+	test.each([
+		{ provider: "google" as const, providerId: "google" },
+		{ provider: "google" as const, providerId: "GOOGLE" },
+		{ provider: "google" as const, providerId: " google " },
+	])(
+		"rejects claiming $providerId after instance sign-in is disabled and retains accounts and sessions",
+		async ({ provider, providerId }) => {
+			const providerConfig = config.googleSso;
+			const owner = await createTestSession();
+			const socialUser = await createTestSession();
+			providerConfig.enabled = true;
+
+			await db.insert(account).values({
+				id: Bun.randomUUIDv7(),
+				accountId: `${provider}-subject`,
+				providerId: provider,
+				userId: socialUser.user.id,
+			});
+
+			providerConfig.enabled = false;
+
+			const response = await app.request(ssoRegisterUrl, {
+				method: "POST",
+				headers: {
+					...owner.headers,
+					"Content-Type": "application/json",
+				},
+				body: JSON.stringify({ ...buildRegisterBody(owner.organizationId, provider), providerId }),
+			});
+
+			expect(response.status).toBe(400);
+			await expect(response.json()).resolves.toMatchObject({
+				message: expect.stringContaining("reserved"),
+			});
+			expect(await ssoService.deleteSsoProvider(provider, owner.organizationId)).toBe(false);
+
+			const organizationProvider = await db.query.ssoProvider.findFirst({ where: { providerId: provider } });
+			const retainedAccount = await db.query.account.findFirst({
+				where: { providerId: provider, userId: socialUser.user.id },
+			});
+			const retainedSession = await db.query.sessionsTable.findFirst({
+				where: { token: socialUser.session.token },
+			});
+
+			expect(organizationProvider).toBeUndefined();
+			expect(retainedAccount).toBeDefined();
+			expect(retainedSession).toBeDefined();
+		},
+	);
+
+	test.each(["google"] as const)(
+		"allows the legacy organization %s provider lifecycle while instance sign-in is disabled",
+		async (provider) => {
+			const providerConfig = config.googleSso;
+			const owner = await createTestSession();
+			const socialUser = await createTestSession();
+			providerConfig.enabled = false;
+
+			const response = await app.request(ssoRegisterUrl, {
+				method: "POST",
+				headers: {
+					...owner.headers,
+					"Content-Type": "application/json",
+				},
+				body: JSON.stringify({
+					...buildRegisterBody(owner.organizationId, `legacy-${provider}`),
+					providerId: provider,
+				}),
+			});
+
+			expect(response.status).toBe(200);
+
+			await db.insert(account).values({
+				id: Bun.randomUUIDv7(),
+				accountId: `organization-${provider}-subject`,
+				providerId: provider,
+				userId: socialUser.user.id,
+			});
+
+			const duplicateRegistration = await app.request(ssoRegisterUrl, {
+				method: "POST",
+				headers: {
+					...owner.headers,
+					"Content-Type": "application/json",
+				},
+				body: JSON.stringify({
+					...buildRegisterBody(owner.organizationId, `legacy-${provider}`),
+					providerId: provider,
+				}),
+			});
+
+			expect(duplicateRegistration.status).toBe(422);
+			await expect(duplicateRegistration.json()).resolves.toMatchObject({
+				message: "SSO provider with this providerId already exists",
+			});
+
+			expect(await ssoService.deleteSsoProvider(provider, owner.organizationId)).toBe(true);
+
+			const organizationProvider = await db.query.ssoProvider.findFirst({ where: { providerId: provider } });
+			const linkedAccount = await db.query.account.findFirst({ where: { providerId: provider } });
+			const revokedSession = await db.query.sessionsTable.findFirst({
+				where: { token: socialUser.session.token },
+			});
+
+			expect(organizationProvider).toBeUndefined();
+			expect(linkedAccount).toBeUndefined();
+			expect(revokedSession).toBeUndefined();
+
+			const registrationAfterDeletion = await app.request(ssoRegisterUrl, {
+				method: "POST",
+				headers: {
+					...owner.headers,
+					"Content-Type": "application/json",
+				},
+				body: JSON.stringify({
+					...buildRegisterBody(owner.organizationId, `legacy-${provider}`),
+					providerId: provider,
+				}),
+			});
+
+			expect(registrationAfterDeletion.status).toBe(200);
+		},
+	);
 
 	test("rejects org admins for registration when they are not owners", async () => {
 		const { headers, organizationId } = await createTestSessionWithOrgAdmin();

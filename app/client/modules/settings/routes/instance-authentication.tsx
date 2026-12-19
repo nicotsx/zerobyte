@@ -70,7 +70,7 @@ function RegistrationSetting() {
 		<SettingRow
 			label="New user registrations"
 			htmlFor="enable-registrations"
-			description="When enabled, anyone who can reach this instance can sign up for an account."
+			description="When enabled, anyone who can reach this instance can sign up with a password."
 		>
 			<Switch
 				id="enable-registrations"

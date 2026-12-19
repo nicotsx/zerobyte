@@ -4,12 +4,14 @@ import { agentsService } from "../agents/agents.service";
 import { runMigrations } from "./migrations";
 import { prepareStartup, activateScheduledJobs } from "./startup";
 import { Scheduler } from "../../core/scheduler";
+import { assertInstanceSsoConfiguration } from "~/server/lib/auth/instance-sso";
 
 export const bootstrapApplication = async () => {
 	const bootstrapStartedAt = Date.now();
 
 	await runDbMigrations();
 	await runMigrations();
+	await assertInstanceSsoConfiguration();
 	await agentsService.ensureLocalAgent();
 	await agentsService.markStaleRemoteAgentsOffline();
 

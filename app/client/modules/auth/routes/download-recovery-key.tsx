@@ -4,6 +4,7 @@ import { AlertTriangle, ArrowRight, CheckCircle2, Download, Upload } from "lucid
 import { useState } from "react";
 import { toast } from "sonner";
 import { downloadResticPasswordMutation } from "~/client/api-client/@tanstack/react-query.gen";
+import { enrollRecoveryPassword } from "~/client/api-client/sdk.gen";
 import { AuthLayout } from "~/client/components/auth-layout";
 import { Alert, AlertDescription, AlertTitle } from "~/client/components/ui/alert";
 import { Button } from "~/client/components/ui/button";
@@ -11,11 +12,15 @@ import { Input } from "~/client/components/ui/input";
 import { Label } from "~/client/components/ui/label";
 import { downloadFile } from "~/client/lib/download";
 import { ConfigImportForm } from "~/client/modules/auth/components/config-import-form";
+import { SocialSignInButton } from "~/client/modules/auth/components/social-sign-in-button";
+import { INSTANCE_SOCIAL_PROVIDER_NAMES, type InstanceSocialProvider } from "~/lib/instance-social-providers";
 import { parseError } from "~/client/lib/errors";
 import {
 	RECOVERY_KEY_DOWNLOAD_SKIPPED_COOKIE_MAX_AGE,
 	RECOVERY_KEY_DOWNLOAD_SKIPPED_COOKIE_NAME,
 } from "~/lib/recovery-key-skip";
+
+class SignInRequiredError extends Error {}
 
 const RECOVERY_KEY_PASSWORD_REQUIRED_MESSAGE =
 	"Downloading the recovery key requires a local password. Ask an operator to run `docker exec -it zerobyte bun run cli reset-password` for your user, then sign in with that password and try again.";
@@ -23,16 +28,29 @@ const RECOVERY_KEY_PASSWORD_REQUIRED_MESSAGE =
 type Props = {
 	passwordAuthSupported: boolean;
 	hasPassword: boolean;
+	recoveryProviders: InstanceSocialProvider[];
 	userId: string | null;
 	runtime: "server" | "desktop";
 };
 
-export function DownloadRecoveryKeyPage({ passwordAuthSupported, hasPassword, userId, runtime }: Props) {
+export function DownloadRecoveryKeyPage({
+	passwordAuthSupported,
+	hasPassword,
+	recoveryProviders,
+	userId,
+	runtime,
+}: Props) {
 	const navigate = useNavigate();
+
 	const [password, setPassword] = useState("");
+	const [passwordEnrolled, setPasswordEnrolled] = useState(false);
 	const [blockedMessage, setBlockedMessage] = useState<string | null>(null);
 	const [importWarnings, setImportWarnings] = useState<string[] | null>(null);
+
 	const isDesktopRuntime = runtime === "desktop";
+	const needsEnrollment = recoveryProviders.length > 0 && !hasPassword && !passwordEnrolled;
+	const passwordAvailable = hasPassword || passwordEnrolled;
+
 	const goToVolumes = () => {
 		void navigate({ to: "/volumes", replace: true });
 	};
@@ -57,8 +75,31 @@ export function DownloadRecoveryKeyPage({ passwordAuthSupported, hasPassword, us
 		},
 	});
 
+	const enrollPassword = useMutation({
+		mutationFn: async (password: string) => {
+			const { response, error } = await enrollRecoveryPassword({ body: { password } });
+			if (response?.status === 401) throw new SignInRequiredError();
+			if (error) throw error;
+		},
+		onSuccess: () => {
+			setPasswordEnrolled(true);
+			downloadResticPassword.mutate({ body: { password } });
+		},
+		onError: (error) => {
+			if (error instanceof SignInRequiredError) return;
+
+			const message = parseError(error)?.message;
+
+			toast.error("Failed to set recovery password", { description: message });
+		},
+	});
+
+	const isPending = downloadResticPassword.isPending || enrollPassword.isPending;
+	const requiresSignIn = needsEnrollment && enrollPassword.error instanceof SignInRequiredError;
+
 	const handleSubmit = (event: React.SubmitEvent) => {
 		event.preventDefault();
+		if (requiresSignIn) return;
 
 		if (passwordAuthSupported && !password) {
 			toast.error("Password is required");
@@ -66,7 +107,13 @@ export function DownloadRecoveryKeyPage({ passwordAuthSupported, hasPassword, us
 		}
 
 		setBlockedMessage(null);
+		if (needsEnrollment) {
+			enrollPassword.mutate(password);
+			return;
+		}
+
 		const accountPassword = passwordAuthSupported ? password : "";
+
 		downloadResticPassword.mutate({
 			body: { password: accountPassword },
 		});
@@ -150,7 +197,7 @@ export function DownloadRecoveryKeyPage({ passwordAuthSupported, hasPassword, us
 			</Alert>
 
 			<form onSubmit={handleSubmit} className="space-y-4">
-				{passwordAuthSupported && (!hasPassword || blockedMessage) && (
+				{passwordAuthSupported && ((!passwordAvailable && !needsEnrollment) || blockedMessage) && (
 					<Alert variant="warning">
 						<AlertTriangle className="size-5" />
 						<AlertTitle>Local password required</AlertTitle>
@@ -158,9 +205,11 @@ export function DownloadRecoveryKeyPage({ passwordAuthSupported, hasPassword, us
 					</Alert>
 				)}
 
-				{passwordAuthSupported && hasPassword && (
+				{passwordAuthSupported && (passwordAvailable || needsEnrollment) && (
 					<div className="space-y-2">
-						<Label htmlFor="password">Confirm Your Password</Label>
+						<Label htmlFor="password">
+							{needsEnrollment ? "Create Your Recovery Password" : "Confirm Your Password"}
+						</Label>
 						<Input
 							id="password"
 							type="password"
@@ -168,28 +217,48 @@ export function DownloadRecoveryKeyPage({ passwordAuthSupported, hasPassword, us
 							onChange={(event) => setPassword(event.target.value)}
 							placeholder="Enter your password"
 							required
-							disabled={downloadResticPassword.isPending}
+							minLength={needsEnrollment ? 8 : undefined}
+							maxLength={needsEnrollment ? 128 : undefined}
+							autoComplete={needsEnrollment ? "new-password" : "current-password"}
+							disabled={isPending}
 						/>
 						<p className="text-xs text-muted-foreground">
-							Enter your account password to download the recovery key
+							{needsEnrollment
+								? "Choose a local password to authorize recovery key downloads and encrypted configuration exports. Keep it in your password manager."
+								: "Enter your account password to download the recovery key"}
 						</p>
 					</div>
 				)}
 
+				{requiresSignIn && (
+					<Alert variant="warning">
+						<AlertTriangle className="size-5" />
+						<AlertTitle>Sign in again to continue</AlertTitle>
+						<AlertDescription className="space-y-3">
+							<p>
+								For your security, setting a recovery password requires a recent sign-in. Sign in again,
+								then return here to create your password and download your recovery key.
+							</p>
+							{recoveryProviders.map((provider) => (
+								<SocialSignInButton
+									key={provider}
+									provider={provider}
+									callbackURL="/download-recovery-key"
+									label={`Sign in with ${INSTANCE_SOCIAL_PROVIDER_NAMES[provider]} again`}
+								/>
+							))}
+						</AlertDescription>
+					</Alert>
+				)}
+
 				<div className="flex flex-col gap-2">
-					{(!passwordAuthSupported || hasPassword) && (
-						<Button type="submit" loading={downloadResticPassword.isPending} className="w-full">
+					{(!passwordAuthSupported || passwordAvailable || needsEnrollment) && (
+						<Button type="submit" loading={isPending} disabled={requiresSignIn} className="w-full">
 							<Download size={16} className="mr-2" />
-							Download Recovery Key
+							{needsEnrollment ? "Set Password & Download Recovery Key" : "Download Recovery Key"}
 						</Button>
 					)}
-					<Button
-						type="button"
-						variant="ghost"
-						onClick={handleSkip}
-						disabled={downloadResticPassword.isPending}
-						className="w-full"
-					>
+					<Button type="button" variant="ghost" onClick={handleSkip} disabled={isPending} className="w-full">
 						Skip
 					</Button>
 				</div>

@@ -1,6 +1,6 @@
 import { APIError } from "better-auth/api";
 import type { AuthMiddlewareContext } from "~/server/lib/auth";
-import { isReservedSsoProviderId } from "~/server/modules/sso/utils/sso-provider-id";
+import { isReservedSsoProviderIdForRegistration } from "~/server/modules/sso/utils/sso-provider-id";
 
 export const validateSsoProviderId = async (ctx: AuthMiddlewareContext) => {
 	if (ctx.path !== "/sso/register") {
@@ -17,7 +17,7 @@ export const validateSsoProviderId = async (ctx: AuthMiddlewareContext) => {
 		return;
 	}
 
-	if (isReservedSsoProviderId(providerId)) {
+	if (await isReservedSsoProviderIdForRegistration(providerId)) {
 		throw new APIError("BAD_REQUEST", {
 			message: `Invalid providerId. '${providerId}' is reserved and cannot be used for SSO providers.`,
 		});

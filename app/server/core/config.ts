@@ -27,6 +27,10 @@ const envSchema = z
 		APP_SECRET: z.preprocess((value) => (value === "" ? undefined : value), z.string().min(32).max(256).optional()),
 		APP_SECRET_FILE: z.string().optional(),
 		BASE_URL: z.string(),
+		GOOGLE_SSO_ENABLED: z.enum(["true", "false"]).default("false"),
+		GOOGLE_SSO_ALLOW_SIGNUP: z.enum(["true", "false"]).default("false"),
+		GOOGLE_CLIENT_ID: z.string().trim().optional(),
+		GOOGLE_CLIENT_SECRET: z.string().trim().optional(),
 		ENABLE_DEV_PANEL: z.string().default("false"),
 		ENABLE_REMOTE_AGENTS: z.string().default("false"),
 		ZEROBYTE_AGENT_ALLOW_INSECURE_HTTP: z.string().default("false"),
@@ -46,6 +50,13 @@ const envSchema = z
 		),
 	})
 	.transform((s, ctx) => {
+		if (s.GOOGLE_SSO_ENABLED === "true" && (!s.GOOGLE_CLIENT_ID || !s.GOOGLE_CLIENT_SECRET)) {
+			ctx.addIssue({
+				code: "custom",
+				message: "GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are required when GOOGLE_SSO_ENABLED is true.",
+			});
+		}
+
 		let baseUrl = unquote(s.BASE_URL);
 		const trustedOrigins = s.TRUSTED_ORIGINS?.split(",").map(unquote).filter(Boolean) ?? [];
 
@@ -145,6 +156,12 @@ const envSchema = z
 			appSecret: appSecret ?? "",
 			baseUrl,
 			isSecure: baseUrl.startsWith("https://"),
+			googleSso: {
+				enabled: s.GOOGLE_SSO_ENABLED === "true" && s.ZEROBYTE_RUNTIME === "server",
+				allowSignup: s.GOOGLE_SSO_ALLOW_SIGNUP === "true",
+				clientId: s.GOOGLE_CLIENT_ID ?? "",
+				clientSecret: s.GOOGLE_CLIENT_SECRET ?? "",
+			},
 			flags: {
 				disableRateLimiting: s.DISABLE_RATE_LIMITING === "true" || s.NODE_ENV === "test",
 				enableDevPanel: s.ENABLE_DEV_PANEL === "true",

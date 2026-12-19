@@ -118,6 +118,14 @@ const getUpdates = async (): Promise<UpdateInfoDto> => {
 	}
 };
 
+const canRegisterPublicUser = async () => {
+	if (await isRegistrationEnabled()) return true;
+
+	const existingUser = await db.query.usersTable.findFirst({ columns: { id: true } });
+
+	return !existingUser;
+};
+
 const isRegistrationEnabled = async () => {
 	const result = await db.query.appMetadataTable.findFirst({
 		where: { key: REGISTRATION_ENABLED_KEY },
@@ -163,6 +171,7 @@ const isDevPanelEnabled = () => config.flags.enableDevPanel;
 export const systemService = {
 	getSystemInfo,
 	getUpdates,
+	canRegisterPublicUser,
 	isRegistrationEnabled,
 	setRegistrationEnabled,
 	isPasswordLoginDisabled,
