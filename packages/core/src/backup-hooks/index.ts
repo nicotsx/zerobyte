@@ -1,3 +1,4 @@
+import { getCompletedBackupOutcome } from "./outcome.js";
 import http from "node:http";
 import https from "node:https";
 import { Data, Effect } from "effect";
@@ -97,7 +98,7 @@ const getCompletedStatus = (
 		return "cancelled";
 	}
 
-	return exitCode === 0 && !warningDetails ? "success" : "warning";
+	return getCompletedBackupOutcome(exitCode, warningDetails);
 };
 
 const createAbortController = (timeoutMs: number, signal?: AbortSignal) => {

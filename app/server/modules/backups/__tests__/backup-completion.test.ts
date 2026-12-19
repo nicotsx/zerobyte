@@ -3,7 +3,7 @@ import { backupsService } from "../backups.service";
 import { createTestBackupSchedule } from "~/test/helpers/backup";
 import { notificationsService } from "~/server/modules/notifications/notifications.service";
 import { getScheduleByIdOrShortId } from "../helpers/backup-schedule-lookups";
-import { setupBackupExecution, waitForBackupTaskStatus } from "./backup-execution-setup";
+import { getBackupTaskForSchedule, setupBackupExecution, waitForBackupTaskStatus } from "./backup-execution-setup";
 
 afterEach(() => {
 	vi.restoreAllMocks();
@@ -57,3 +57,15 @@ test.each([
 		);
 	},
 );
+
+test("empty agent warning text keeps task, schedule and notification outcomes consistent", async () => {
+	const { runBackupMock } = setupBackupExecution();
+	const notify = vi.spyOn(notificationsService, "sendBackupNotification").mockResolvedValue();
+	const schedule = await createTestBackupSchedule();
+	runBackupMock.mockResolvedValueOnce({ status: "completed", exitCode: 0, warningDetails: "", result: null });
+	await backupsService.executeBackup(schedule.id);
+	await waitForBackupTaskStatus(schedule.id, "succeeded");
+	expect((await getBackupTaskForSchedule(schedule.id))?.outcome).toBe("success");
+	expect((await getScheduleByIdOrShortId(schedule.id)).lastBackupStatus).toBe("success");
+	expect(notify).toHaveBeenCalledWith(schedule.id, "success", expect.anything());
+});

@@ -169,7 +169,10 @@ test("sends warning details to the post-backup webhook for a non-zero completed 
 	});
 });
 
-test("sends warning details to the post-backup webhook for a zero-exit completed backup with warnings", async () => {
+test.each([
+	{ details: "Backup was stopped by the user", status: "warning" },
+	{ details: "", status: "success" },
+])("reports $status to the webhook for zero exit with details '$details'", async ({ details, status }) => {
 	let postBody: WebhookBody | undefined;
 
 	useWebhookHandlers(
@@ -184,15 +187,15 @@ test("sends warning details to the post-backup webhook for a zero-exit completed
 			pre: null,
 			post: { url: webhookUrl("/post") },
 		},
-		runBackup: () => completedBackup("snapshot-1", 0, "Backup was stopped by the user"),
+		runBackup: () => completedBackup("snapshot-1", 0, details),
 	});
 
-	expect(postBody).toMatchObject({ status: "warning", error: "Backup was stopped by the user" });
+	expect(postBody).toMatchObject({ status, error: details });
 	expect(result).toEqual({
 		status: "completed",
 		exitCode: 0,
 		result: "snapshot-1",
-		warningDetails: "Backup was stopped by the user",
+		warningDetails: details || null,
 	});
 });
 
