@@ -892,3 +892,29 @@ describe("cleanupOrphanedSchedules", () => {
 		expect(orphanMirrors).toHaveLength(0);
 	});
 });
+
+test.each(["create", "rename"])("serializes concurrent schedule names on %s", async (operation) => {
+	setup();
+	const first = await createTestBackupSchedule();
+	const second = await createTestBackupSchedule();
+	const name = faker.string.uuid();
+	const results = await Promise.allSettled(
+		[first, second].map((schedule) => {
+			const data = {
+				name,
+				repositoryId: schedule.repositoryId,
+				cronExpression: schedule.cronExpression,
+				maxRetries: 0,
+				retryDelay: 60000,
+			};
+			return operation === "create"
+				? backupsService.createSchedule({ ...data, enabled: true, volumeId: schedule.volumeId })
+				: backupsService.updateSchedule(schedule.id, data);
+		}),
+	);
+	expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+	expect(results.find((result) => result.status === "rejected")?.reason).toMatchObject({ statusCode: 409 });
+	expect(await db.query.backupSchedulesTable.findMany({ where: { name, organizationId: TEST_ORG_ID } })).toHaveLength(
+		1,
+	);
+});
