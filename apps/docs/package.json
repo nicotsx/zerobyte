@@ -29,7 +29,7 @@
 		"@types/mdx": "^2.0.14",
 		"class-variance-authority": "^0.7.1",
 		"clsx": "^2.1.1",
-		"fumadocs-core": "^16.20.4",
+		"fumadocs-core": "^17.0.2",
 		"fumadocs-mdx": "^16.1.1",
 		"fumadocs-ui": "^16.20.4",
 		"lucide-react": "^1.90.0",
