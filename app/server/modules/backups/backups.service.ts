@@ -1,4 +1,4 @@
-import { matchSchedulePrimary, saveScheduleEdit, saveScheduleEnabled } from "./schedule-writes";
+import { insertSchedule, matchSchedulePrimary, saveScheduleEdit, saveScheduleEnabled } from "./schedule-writes";
 import { and, eq, inArray, lt } from "drizzle-orm";
 import { NotFoundError, BadRequestError, ConflictError } from "http-errors-enhanced";
 import { getMirrorIncompatibility } from "~/server/utils/backend-compatibility";
@@ -95,16 +95,6 @@ const createSchedule = async (data: CreateBackupScheduleBody) => {
 		throw new BadRequestError(error);
 	}
 
-	const existingName = await db.query.backupSchedulesTable.findFirst({
-		where: {
-			AND: [{ name: data.name }, { organizationId }],
-		},
-	});
-
-	if (existingName) {
-		throw new ConflictError("A backup schedule with this name already exists");
-	}
-
 	const volume = await db.query.volumesTable.findFirst({
 		where: {
 			AND: [
@@ -134,36 +124,28 @@ const createSchedule = async (data: CreateBackupScheduleBody) => {
 	const nextBackupAt = data.cronExpression ? calculateNextRun(data.cronExpression) : null;
 	const retentionPolicy = normalizeRetentionPolicy(data.retentionPolicy);
 
-	const [newSchedule] = await db
-		.insert(backupSchedulesTable)
-		.values({
-			name: data.name,
-			volumeId: volume.id,
-			repositoryId: repository.id,
-			enabled: data.enabled,
-			cronExpression: data.cronExpression,
-			retentionPolicy: retentionPolicy ?? null,
-			excludePatterns: data.excludePatterns ?? [],
-			excludeIfPresent: data.excludeIfPresent ?? [],
-			includePaths: data.includePaths ?? [],
-			includePatterns: data.includePatterns ?? [],
-			oneFileSystem: data.oneFileSystem,
-			customResticParams: data.customResticParams ?? [],
-			compressionMode: data.compressionMode ?? null,
-			backupWebhooks: data.backupWebhooks ?? null,
-			nextBackupAt: nextBackupAt,
-			shortId: generateShortId(),
-			maxRetries: data.maxRetries,
-			retryDelay: data.retryDelay,
-			organizationId,
-		})
-		.returning();
-
-	if (!newSchedule) {
-		throw new Error("Failed to create backup schedule");
-	}
-
-	return newSchedule;
+	const values = {
+		name: data.name,
+		volumeId: volume.id,
+		repositoryId: repository.id,
+		enabled: data.enabled,
+		cronExpression: data.cronExpression,
+		retentionPolicy: retentionPolicy ?? null,
+		excludePatterns: data.excludePatterns ?? [],
+		excludeIfPresent: data.excludeIfPresent ?? [],
+		includePaths: data.includePaths ?? [],
+		includePatterns: data.includePatterns ?? [],
+		oneFileSystem: data.oneFileSystem,
+		customResticParams: data.customResticParams ?? [],
+		compressionMode: data.compressionMode ?? null,
+		backupWebhooks: data.backupWebhooks ?? null,
+		nextBackupAt,
+		shortId: generateShortId(),
+		maxRetries: data.maxRetries,
+		retryDelay: data.retryDelay,
+		organizationId,
+	};
+	return insertSchedule(values);
 };
 
 const primaryChanged = () => new ConflictError("The primary repository changed. Reload the schedule and try again.");
@@ -201,18 +183,6 @@ const prepareScheduleEdit = async (schedule: ScheduleWithRepository, data: Updat
 	if (data.customResticParams && data.customResticParams.length > 0) {
 		const paramError = validateCustomResticParams(data.customResticParams);
 		if (paramError) throw new BadRequestError(paramError);
-	}
-
-	if (data.name) {
-		const existingName = await db.query.backupSchedulesTable.findFirst({
-			where: {
-				AND: [{ name: data.name }, { NOT: { id: schedule.id } }, { organizationId }],
-			},
-		});
-
-		if (existingName) {
-			throw new ConflictError("A backup schedule with this name already exists");
-		}
 	}
 
 	const repository = await repositoryQueries.findByIdOrShortId(data.repositoryId, organizationId);

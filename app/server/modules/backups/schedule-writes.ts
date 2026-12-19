@@ -1,10 +1,41 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
 import { ConflictError, NotFoundError } from "http-errors-enhanced";
 import { db } from "../../db/db";
-import { backupSchedulesTable, type BackupSchedule, type Repository } from "../../db/schema";
+import { backupSchedulesTable, type BackupSchedule, type BackupScheduleInsert, type Repository } from "../../db/schema";
 import type { UpdateBackupScheduleBody } from "./backups.dto";
 import { calculateNextRun } from "./backup.helpers";
 import { assertBackupRepositoryCompatibility } from "./backup-context";
+
+const assertScheduleNameAvailable = (
+	tx: Pick<typeof db, "select">,
+	organizationId: string,
+	name: string,
+	exceptId?: number,
+) => {
+	const existing = tx
+		.select({ id: backupSchedulesTable.id })
+		.from(backupSchedulesTable)
+		.where(
+			and(
+				eq(backupSchedulesTable.organizationId, organizationId),
+				eq(backupSchedulesTable.name, name),
+				exceptId === undefined ? undefined : ne(backupSchedulesTable.id, exceptId),
+			),
+		)
+		.get();
+	if (existing) throw new ConflictError("A backup schedule with this name already exists");
+};
+
+export const insertSchedule = (values: BackupScheduleInsert) =>
+	db.transaction(
+		(tx) => {
+			assertScheduleNameAvailable(tx, values.organizationId, values.name);
+			const created = tx.insert(backupSchedulesTable).values(values).returning().get();
+			if (!created) throw new Error("Failed to create backup schedule");
+			return created;
+		},
+		{ behavior: "immediate" },
+	);
 
 export const matchSchedulePrimary = ({ id, organizationId, repositoryId }: BackupSchedule) =>
 	and(
@@ -67,6 +98,7 @@ export const saveScheduleEdit = (schedule: BackupSchedule, { repository, validat
 	db.transaction(
 		(tx) => {
 			const { organizationId } = schedule;
+			if (values.name !== undefined) assertScheduleNameAvailable(tx, organizationId, values.name, schedule.id);
 			const volume = tx.query.volumesTable
 				.findFirst({
 					where: { id: schedule.volumeId, organizationId },
