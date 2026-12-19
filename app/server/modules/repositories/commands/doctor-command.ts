@@ -1,10 +1,10 @@
+import { repositoryRestic } from "~/server/modules/repositories/repository-restic";
 import { logger } from "@zerobyte/core/node";
-import { type DoctorResult, type DoctorStep, type RepositoryConfig } from "@zerobyte/core/restic";
+import { type DoctorResult, type DoctorStep } from "@zerobyte/core/restic";
 import { safeJsonParse } from "@zerobyte/core/utils";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { repoMutex } from "../../../core/repository-mutex";
-import { restic } from "../../../core/restic";
 import { db } from "../../../db/db";
 import type { Repository } from "../../../db/schema";
 import { repositoriesTable } from "../../../db/schema";
@@ -19,8 +19,8 @@ type DoctorCommandParams = {
 
 type DoctorTaskResult = Extract<TaskResult, { kind: "doctor" }>;
 
-const runUnlockStep = async (config: RepositoryConfig, organizationId: string, signal: AbortSignal) => {
-	const result = await runEffectPromise(restic.unlock(config, { signal, organizationId })).then(
+const runUnlockStep = async (repository: Repository, signal: AbortSignal) => {
+	const result = await runEffectPromise(repositoryRestic(repository).unlock(signal)).then(
 		(result) => ({ success: true, output: result.message, error: null }),
 		(error) => ({ success: false, output: null, error: toMessage(error) }),
 	);
@@ -33,8 +33,8 @@ const runUnlockStep = async (config: RepositoryConfig, organizationId: string, s
 	} satisfies DoctorStep;
 };
 
-const runCheckStep = async (config: RepositoryConfig, organizationId: string, signal: AbortSignal) => {
-	const result = await runEffectPromise(restic.check(config, { readData: false, signal, organizationId })).then(
+const runCheckStep = async (repository: Repository, signal: AbortSignal) => {
+	const result = await runEffectPromise(repositoryRestic(repository).check(signal)).then(
 		(result) => result,
 		(error) => ({ success: false, output: null, error: toMessage(error), hasErrors: true }),
 	);
@@ -47,8 +47,8 @@ const runCheckStep = async (config: RepositoryConfig, organizationId: string, si
 	} satisfies DoctorStep;
 };
 
-const runRepairIndexStep = async (config: RepositoryConfig, organizationId: string, signal: AbortSignal) => {
-	const result = await runEffectPromise(restic.repairIndex(config, { signal, organizationId })).then(
+const runRepairIndexStep = async (repository: Repository, signal: AbortSignal) => {
+	const result = await runEffectPromise(repositoryRestic(repository).repairIndex(signal)).then(
 		(result) => ({ success: true, output: result.output, error: null }),
 		(error) => ({ success: false, output: null, error: toMessage(error) }),
 	);
@@ -140,25 +140,26 @@ const executeDoctor = async (repository: Repository, signal: AbortSignal): Promi
 	const steps: DoctorStep[] = [];
 
 	try {
-		const releaseLock = await repoMutex.acquireExclusive(repository.id, "doctor", signal);
-
-		try {
-			const unlockStep = await runUnlockStep(repository.config, repository.organizationId, signal);
-			steps.push(unlockStep);
-			checkAbortSignal(signal);
-
-			const checkStep = await runCheckStep(repository.config, repository.organizationId, signal);
-			steps.push(checkStep);
-			checkAbortSignal(signal);
-
-			if (parseCheckOutput(checkStep.output)?.suggest_repair_index) {
-				const repairStep = await runRepairIndexStep(repository.config, repository.organizationId, signal);
-				steps.push(repairStep);
+		await repoMutex.withExclusive(
+			repository,
+			"doctor",
+			async () => {
+				const unlockStep = await runUnlockStep(repository, signal);
+				steps.push(unlockStep);
 				checkAbortSignal(signal);
-			}
-		} finally {
-			releaseLock();
-		}
+
+				const checkStep = await runCheckStep(repository, signal);
+				steps.push(checkStep);
+				checkAbortSignal(signal);
+
+				if (parseCheckOutput(checkStep.output)?.suggest_repair_index) {
+					const repairStep = await runRepairIndexStep(repository, signal);
+					steps.push(repairStep);
+					checkAbortSignal(signal);
+				}
+			},
+			signal,
+		);
 
 		const completedAt = Date.now();
 		const doctorResult = createDoctorResult(steps, completedAt);

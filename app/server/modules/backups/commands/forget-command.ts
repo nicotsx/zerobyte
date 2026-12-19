@@ -1,8 +1,9 @@
+import { scheduleQueries } from "../backups.queries";
 import { ConflictError } from "http-errors-enhanced";
 import { logger } from "@zerobyte/core/node";
 import type { RetentionPolicy } from "@zerobyte/core/restic";
 import type { TaskResult } from "~/schemas/tasks";
-import { repoMutex } from "~/server/core/repository-mutex";
+import { assertRepositoryExists, repoMutex } from "~/server/core/repository-mutex";
 import type { Repository } from "~/server/db/schema";
 import { refreshStoredRepositoryStats } from "~/server/modules/repositories/helpers/repository-stats";
 import { requestTaskCancel, runTaskLifecycle, TaskCancelledError } from "../../tasks/tasks.lifecycle";
@@ -63,7 +64,6 @@ const executeRetention = async (
 			repository: params.repository,
 			retentionPolicy,
 			tag: params.scheduleShortId,
-			organizationId: params.organizationId,
 			signal,
 		});
 		signal.throwIfAborted();
@@ -148,6 +148,10 @@ export function createForgetCommand(params: ManualForgetCommandParams | PostBack
 			}
 
 			const refreshStats = () => refreshRepositoryStats(params);
+
+			scheduleQueries.assertExists(params.organizationId, params.scheduleId, params.scheduleShortId);
+			assertRepositoryExists(params.repository);
+
 			const task = taskStore.create({
 				organizationId: params.organizationId,
 				resourceType: taskResource.resourceType,
@@ -168,8 +172,8 @@ export function createForgetCommand(params: ManualForgetCommandParams | PostBack
 				taskId: task.id,
 				label: "retention task",
 				cancellable: true,
-				prepare: (signal) =>
-					repoMutex.acquireExclusive(params.repository.id, `forget:${params.scheduleShortId}`, signal),
+				withResources: (signal, run) =>
+					repoMutex.withExclusive(params.repository, `forget:${params.scheduleShortId}`, run, signal),
 				run: (signal) => executeRetention(params, task.id, signal),
 				onSucceeded: refreshStats,
 				beforeFail: refreshStats,

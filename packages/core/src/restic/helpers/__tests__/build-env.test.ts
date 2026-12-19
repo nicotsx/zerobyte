@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { addCommonArgs } from "../add-common-args";
 import { buildEnv } from "../build-env";
+import { s3RepositoryConfigSchema } from "../../schemas";
 import type { ResticDeps } from "../../types";
 
 const RESTIC_CACHE_DIR = "/tmp/restic-cache";
@@ -39,11 +40,16 @@ const buildEnvForTest = async (
 	return env;
 };
 
-const listResticTempDirs = async () => {
-	return new Set((await fs.readdir(os.tmpdir())).filter((name) => name.startsWith("zerobyte-restic-")));
+const isolateTempDir = async (prefix = "build-env-") => {
+	const root = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
+	tempDirs.add(root);
+	vi.spyOn(os, "tmpdir").mockReturnValue(root);
+
+	return root;
 };
 
 afterEach(async () => {
+	vi.restoreAllMocks();
 	await Promise.all([...tempDirs].map((dir) => fs.rm(dir, { recursive: true, force: true })));
 	tempDirs.clear();
 });
@@ -114,17 +120,19 @@ describe("buildEnv", () => {
 					throw new Error("Organization non-existent-org not found");
 				},
 			});
-			const before = await listResticTempDirs();
+
+			const root = await isolateTempDir();
 
 			await expect(
 				buildEnv({ backend: "local" as const, path: "/tmp/repo" }, "non-existent-org", deps),
 			).rejects.toThrow("Organization non-existent-org not found");
 
-			expect(await listResticTempDirs()).toEqual(before);
+			expect(await fs.readdir(root)).toEqual([]);
 		});
 
 		test("cleans the temp directory when setup fails after creating one", async () => {
-			const before = await listResticTempDirs();
+			const root = await isolateTempDir();
+
 			const deps = makeDeps({
 				resolveSecret: async (secret) => {
 					if (secret === "my-access-key") throw new Error("failed to resolve access key");
@@ -146,7 +154,7 @@ describe("buildEnv", () => {
 				),
 			).rejects.toThrow("failed to resolve access key");
 
-			expect(await listResticTempDirs()).toEqual(before);
+			expect(await fs.readdir(root)).toEqual([]);
 		});
 
 		test("throws when getOrganizationResticPassword throws (no password configured)", async () => {
@@ -176,6 +184,18 @@ describe("buildEnv", () => {
 
 			expect(env.AWS_ACCESS_KEY_ID).toBe("my-access-key");
 			expect(env.AWS_SECRET_ACCESS_KEY).toBe("my-secret-key");
+		});
+
+		test.each([
+			[" eu-central-1 ", "eu-central-1"],
+			["provider:west", "provider:west"],
+			["  ", undefined],
+			[undefined, undefined],
+		])("uses the signing region %j when set", async (region, expected) => {
+			const config = s3RepositoryConfigSchema.parse({ ...base, region });
+			const env = await buildEnvForTest(config, "org-1");
+
+			expect(env.AWS_DEFAULT_REGION).toBe(expected);
 		});
 
 		test("sets AWS_S3_BUCKET_LOOKUP=dns for Huawei Cloud endpoints", async () => {
@@ -410,33 +430,34 @@ describe("buildEnv", () => {
 			expect(env._SFTP_SSH_ARGS).toContain("IdentityFile=");
 		});
 
+		test("only uses the stored key and never query ssh-agent", async () => {
+			const env = await buildEnvForTest(baseSftpConfig, "org-1");
+
+			expect(env._SFTP_SSH_ARGS).toContain("-o IdentitiesOnly=yes");
+			expect(env._SFTP_SSH_ARGS).toContain("-o IdentityAgent=none");
+		});
+
 		test("passes key and known-hosts paths with spaces and punctuation to Restic", async () => {
-			const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "Jane O'Doe, Jr-"));
-			tempDirs.add(tempDir);
-			const tmpdir = vi.spyOn(os, "tmpdir").mockReturnValue(tempDir);
+			await isolateTempDir("Jane O'Doe, Jr-");
 
-			try {
-				const env = await buildEnv(
-					{
-						...baseSftpConfig,
-						skipHostKeyCheck: false,
-						knownHosts: "backup.example.com ssh-rsa AAAAB3NzaC1...",
-					},
-					"org-1",
-					makeDeps(),
-				);
-				const args: string[] = [];
-				addCommonArgs(args, env);
+			const env = await buildEnv(
+				{
+					...baseSftpConfig,
+					skipHostKeyCheck: false,
+					knownHosts: "backup.example.com ssh-rsa AAAAB3NzaC1...",
+				},
+				"org-1",
+				makeDeps(),
+			);
+			const args: string[] = [];
+			addCommonArgs(args, env);
 
-				const keyPath = env._SFTP_KEY_PATH?.split(path.sep).join("/").replaceAll("'", "\\'");
-				const knownHostsPath = env._SFTP_KNOWN_HOSTS_PATH?.split(path.sep).join("/").replaceAll("'", "\\'");
+			const keyPath = env._SFTP_KEY_PATH?.split(path.sep).join("/").replaceAll("'", "\\'");
+			const knownHostsPath = env._SFTP_KNOWN_HOSTS_PATH?.split(path.sep).join("/").replaceAll("'", "\\'");
 
-				expect(args).toEqual(["--json", "-o", expect.stringMatching(/^"sftp\.args=.*"$/)]);
-				expect(args[2]).toContain(`-o 'IdentityFile=""${keyPath}""'`);
-				expect(args[2]).toContain(`-o 'UserKnownHostsFile=""${knownHostsPath}""'`);
-			} finally {
-				tmpdir.mockRestore();
-			}
+			expect(args).toEqual(["--json", "-o", expect.stringMatching(/^"sftp\.args=.*"$/)]);
+			expect(args[2]).toContain(`-o 'IdentityFile=""${keyPath}""'`);
+			expect(args[2]).toContain(`-o 'UserKnownHostsFile=""${knownHostsPath}""'`);
 		});
 	});
 

@@ -1,4 +1,6 @@
+import { NotFoundError } from "http-errors-enhanced";
 import { and, eq } from "drizzle-orm";
+import { asShortId } from "~/server/utils/branded";
 import { db } from "../../db/db";
 import { backupSchedulesTable } from "../../db/schema";
 import { readVolume } from "../../db/volume";
@@ -6,6 +8,17 @@ import { readVolume } from "../../db/volume";
 type BackupStatusType = "in_progress" | "success" | "warning" | "error";
 
 export const scheduleQueries = {
+	assertExists: (organizationId: string, scheduleId: number, shortId: string) => {
+		const schedule = db.query.backupSchedulesTable
+			.findFirst({
+				where: { organizationId, id: scheduleId, shortId: asShortId(shortId) },
+				columns: { id: true },
+			})
+			.sync();
+
+		if (!schedule) throw new NotFoundError("Backup schedule not found");
+	},
+
 	findById: async (scheduleId: number, organizationId: string) => {
 		const schedule = await db.query.backupSchedulesTable.findFirst({
 			where: { AND: [{ id: scheduleId }, { organizationId }] },
@@ -68,6 +81,11 @@ export const mirrorQueries = {
 };
 
 export const repositoryQueries = {
+	findByIdOrShortId: (id: string, organizationId: string) =>
+		db.query.repositoriesTable.findFirst({
+			where: { AND: [{ organizationId }, { OR: [{ id }, { shortId: { eq: asShortId(id) } }] }] },
+		}),
+
 	findById: async (repositoryId: string, organizationId: string) => {
 		return db.query.repositoriesTable.findFirst({
 			where: { AND: [{ id: repositoryId }, { organizationId }] },

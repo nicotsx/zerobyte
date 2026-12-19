@@ -24,17 +24,31 @@ export const requestConfigImport = (
 	headers: Record<string, string>,
 	encryptedConfig: string,
 	exportPassphrase = fixturePassphrase,
+	replaceExisting = false,
+	expectedOrganizationId?: string,
 ) => {
 	return app.request("/api/v1/system/config-import", {
 		method: "POST",
 		headers: { ...headers, "Content-Type": "application/json" },
-		body: JSON.stringify({ encryptedConfig, exportPassphrase }),
+		body: JSON.stringify({ encryptedConfig, exportPassphrase, replaceExisting, expectedOrganizationId }),
 	});
 };
 
 export const loadPayload = async () => {
 	return JSON.parse(
 		await readFile(new URL("../../__fixtures__/config-transfer/v1-full.payload.json", import.meta.url), "utf8"),
+	);
+};
+
+export const loadV2Payload = async () => {
+	return JSON.parse(
+		await readFile(new URL("../../__fixtures__/config-transfer/v2-full.payload.json", import.meta.url), "utf8"),
+	);
+};
+
+export const loadV3Payload = async () => {
+	return JSON.parse(
+		await readFile(new URL("../../__fixtures__/config-transfer/v3-full.payload.json", import.meta.url), "utf8"),
 	);
 };
 

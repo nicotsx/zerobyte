@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { Effect } from "effect";
-import * as cleanupModule from "../../helpers/cleanup-temporary-keys";
+import fs from "node:fs/promises";
+import path from "node:path";
 import * as spawnModule from "../../../node/spawn";
 import { ResticError } from "../../error";
 import { backup } from "../backup";
@@ -56,16 +57,11 @@ type SetupOptions = {
 	onSpawnCall?: (params: SafeSpawnParams) => void | Promise<void>;
 };
 
-/**
- * Sets up mocks for safeSpawn and cleanupTemporaryKeys, captures spawn args,
- * and returns helpers to inspect what was passed to restic.
- */
 const setup = ({ spawnResult = {}, onSpawnCall }: SetupOptions = {}) => {
 	let capturedArgs: string[] = [];
 	let capturedEnv: SafeSpawnParams["env"];
 	let capturedPriority: SafeSpawnParams["priority"];
 
-	vi.spyOn(cleanupModule, "cleanupTemporaryKeys").mockImplementation(() => Promise.resolve());
 	vi.spyOn(spawnModule, "safeSpawn").mockImplementation((params: SafeSpawnParams) => {
 		capturedArgs = params.args;
 		capturedEnv = params.env;
@@ -440,6 +436,87 @@ describe("backup command", () => {
 			);
 
 			expect(progressUpdates).toHaveLength(0);
+		});
+	});
+
+	describe("temporary backup files", () => {
+		const options = {
+			organizationId: "org-1",
+			includePaths: ["/mnt/data/a"],
+			exclude: ["*.tmp"],
+		};
+
+		const getFiles = (params: SafeSpawnParams) => [
+			params.args[params.args.indexOf("--files-from-raw") + 1]!,
+			params.args[params.args.indexOf("--exclude-file") + 1]!,
+			params.env!.RESTIC_PASSWORD_FILE!,
+		];
+
+		const expectRemoved = async (files: string[]) => {
+			expect(files).toHaveLength(3);
+			for (const file of files) {
+				await expect(fs.stat(path.dirname(file))).rejects.toMatchObject({ code: "ENOENT" });
+			}
+		};
+
+		test("removes the directory when writing the selection file fails", async () => {
+			setup();
+			const write = vi.spyOn(fs, "writeFile").mockRejectedValueOnce(new Error("write failed"));
+
+			const error = await runBackupError(config, "/mnt/data", options, mockDeps);
+
+			expect(error.message).toBe("write failed");
+			const file = write.mock.calls[0]![0] as string;
+			expect(path.basename(file)).toBe("include.raw");
+			await expect(fs.stat(path.dirname(file))).rejects.toMatchObject({ code: "ENOENT" });
+		});
+
+		test.each(["success", "spawn failure"])(
+			"removes selection and password directories after %s",
+			async (outcome) => {
+				let files: string[] = [];
+				setup({
+					onSpawnCall: async (params) => {
+						files = getFiles(params);
+						await Promise.all(files.map((file) => fs.access(file)));
+						if (outcome === "spawn failure") throw new Error("spawn failed");
+					},
+				});
+
+				const result = runBackup(config, "/mnt/data", options, mockDeps);
+				if (outcome === "spawn failure") {
+					await expect(result).rejects.toThrow("spawn failed");
+				} else {
+					await expect(result).resolves.toMatchObject({ exitCode: 0 });
+				}
+				await expectRemoved(files);
+			},
+		);
+
+		test("waits for the interrupted process to close before removing its files", async () => {
+			const controller = new AbortController();
+			let files: string[] = [];
+			let filesAvailableAtExit = false;
+			setup({
+				onSpawnCall: async (params) => {
+					files = getFiles(params);
+					const aborted = new Promise<void>((resolve) => {
+						params.signal!.addEventListener("abort", () => resolve(), { once: true });
+					});
+					controller.abort();
+					await aborted;
+					await Promise.all(files.map((file) => fs.access(file)));
+					filesAvailableAtExit = true;
+				},
+			});
+
+			await expect(
+				Effect.runPromise(backup(config, "/mnt/data", options, mockDeps), {
+					signal: controller.signal,
+				}),
+			).rejects.toThrow();
+			expect(filesAvailableAtExit).toBe(true);
+			await expectRemoved(files);
 		});
 	});
 });

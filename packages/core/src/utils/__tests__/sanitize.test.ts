@@ -49,6 +49,42 @@ describe("sanitizeSensitiveData", () => {
 			expected: "request failed for https://alice:***@example.com/hook",
 			secret: "supersecret",
 		},
+		{
+			name: "URL basic auth with @ in password",
+			input: "request failed for https://alice:p@ssw0rd@example.com/hook",
+			expected: "request failed for https://alice:***@example.com/hook",
+			secret: "p@ssw0rd",
+		},
+		{
+			name: "URL basic auth before an @ in the query",
+			input: "request failed for https://alice:p@ss@example.com?email=bob@example.org",
+			expected: "request failed for https://alice:***@example.com?email=bob@example.org",
+			secret: "p@ss",
+		},
+		{
+			name: "URL basic auth before an @ in the fragment",
+			input: "request failed for https://alice:p@ss@example.com#bob@example.org",
+			expected: "request failed for https://alice:***@example.com#bob@example.org",
+			secret: "p@ss",
+		},
+		{
+			name: "malformed REST URL with an unescaped slash in the password",
+			input: "Initializing restic repository at rest:https://alice:pa/s@s@example.com/team@repo...",
+			expected: "Initializing restic repository at rest:https://alice:***@example.com/team@repo...",
+			secret: "pa/s@s",
+		},
+		{
+			name: "Gotify token with : and @ in the path",
+			input: "sending to gotify://example.test:8080/custom/path/username:secret@target?priority=7",
+			expected: "sending to gotify://example.test:8080/custom/path/***?priority=7",
+			secret: "username:secret@target",
+		},
+		{
+			name: "Gotify token with @ before : in a structured log",
+			input: '{"url":"gotify://example.test/username@target:secret"}',
+			expected: '{"url":"gotify://example.test/***"}',
+			secret: "username@target:secret",
+		},
 	])("redacts $name", ({ input, expected, secret }) => {
 		withNodeEnv("production", () => {
 			const sanitized = sanitizeSensitiveData(input);
@@ -61,6 +97,10 @@ describe("sanitizeSensitiveData", () => {
 	test.each([
 		"fetch https://example.test/data failed: ENOENT",
 		"Error: request https://example.test/data\n    at download (/app/download.ts:12:3)",
+		"fetch https://example.test:8080/bob@example.org",
+		"fetch https://[::1]/bob@example.org",
+		"fetch https://example.test:8080?email=bob@example.org",
+		"sending to gotify://example.test/abc123?priority=7",
 	])("preserves URL-bearing diagnostics: %s", (input) => {
 		withNodeEnv("production", () => expect(sanitizeSensitiveData(input)).toBe(input));
 	});

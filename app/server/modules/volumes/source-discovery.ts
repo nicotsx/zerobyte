@@ -1,6 +1,12 @@
-import type { SourceMachine } from "@zerobyte/contracts/volumes";
+import {
+	normalizeTrustedSourceRelativePath,
+	trustedRootAllows,
+	type SourceMachine,
+	type TrustedRootPurpose,
+} from "@zerobyte/contracts/volumes";
 import { BadRequestError, NotFoundError, ServiceUnavailableError } from "http-errors-enhanced";
 import { getSafeMachinePresentationLabel } from "~/lib/safe-presentation-label";
+import { toMessage } from "../../utils/errors";
 import { db } from "~/server/db/db";
 import { LOCAL_AGENT_ID } from "../agents/constants";
 import { serverHasRuntimeFeature } from "~/server/lib/permission-service";
@@ -25,28 +31,52 @@ export const listSourceMachines = async (organizationId: string): Promise<Source
 	}));
 };
 
-export const validateTrustedRoot = async (agentId: string, rootId: string, organizationId: string) => {
+export const normalizeRelativePath = (rawPath: string) => {
+	try {
+		return normalizeTrustedSourceRelativePath(rawPath);
+	} catch (error) {
+		throw new BadRequestError(toMessage(error));
+	}
+};
+
+const purposeRejections: Record<TrustedRootPurpose, string> = {
+	backup: "Trusted root does not allow backups",
+	repository:
+		'This location does not allow repositories ("allowRepository": true in ZEROBYTE_AGENT_ROOTS on the machine)',
+	browse: "Trusted root does not allow backups or repositories",
+};
+
+export const validateTrustedRoot = async (
+	agentId: string,
+	rootId: string | undefined,
+	organizationId: string,
+	purpose: TrustedRootPurpose = "backup",
+) => {
 	const local = agentId === LOCAL_AGENT_ID;
 	if (!local && !serverHasRuntimeFeature("remoteAgents"))
 		throw new ServiceUnavailableError("Remote agents are disabled on this instance.");
 
-	let agent;
-	if (local) {
-		agent = await db.query.agentsTable.findFirst({
-			where: { AND: [{ id: LOCAL_AGENT_ID }, { kind: "local" }, { organizationId: { isNull: true } }] },
-		});
-	} else {
-		agent = await db.query.agentsTable.findFirst({
-			where: { AND: [{ id: agentId }, { kind: "remote" }, { organizationId }] },
-		});
-	}
+	const agent = await db.query.agentsTable.findFirst({
+		where: local
+			? { id: LOCAL_AGENT_ID, kind: "local", organizationId: { isNull: true } }
+			: { id: agentId, kind: "remote", organizationId },
+		columns: { revokedAt: true, capabilities: true },
+	});
 
-	if (!agent) throw new NotFoundError("Source machine not found");
-	if (agent.revokedAt !== null) throw new BadRequestError("Source machine is revoked");
+	const machine = purpose === "repository" ? "Machine" : "Source machine";
+	if (!agent) throw new NotFoundError(`${machine} not found`);
+	if (agent.revokedAt !== null) throw new BadRequestError(`${machine} is revoked`);
+	if (rootId === undefined) throw new BadRequestError("Choose a location on the machine that allows repositories.");
 
 	const root = agent.capabilities.trustedRoots?.find((candidate) => candidate.id === rootId);
-	if (!root) throw new BadRequestError(`Trusted root "${rootId}" is not advertised by the source machine`);
-	if (!root.canBackup) throw new BadRequestError("Trusted root does not allow backups");
+	if (!root) {
+		throw new BadRequestError(
+			purpose === "repository"
+				? `Location "${rootId}" is not advertised by the machine`
+				: `Trusted root "${rootId}" is not advertised by the source machine`,
+		);
+	}
+	if (!trustedRootAllows(root, purpose)) throw new BadRequestError(purposeRejections[purpose]);
 
 	return root;
 };

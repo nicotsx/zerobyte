@@ -1,5 +1,6 @@
-import { eq } from "drizzle-orm";
+import { and, eq, gt, inArray, ne } from "drizzle-orm";
 import { ConflictError } from "http-errors-enhanced";
+import { repoMutex } from "~/server/core/repository-mutex";
 import { db } from "~/server/db/db";
 import {
 	agentsTable,
@@ -10,6 +11,9 @@ import {
 	organization,
 	organizationSecretsTable,
 	repositoriesTable,
+	repositoryLocksTable,
+	repositoryLockWaitersTable,
+	tasksTable,
 	usersTable,
 	volumesTable,
 } from "~/server/db/schema";
@@ -18,6 +22,8 @@ import { calculateNextRun } from "~/server/modules/backups/backup.helpers";
 import { bandwidthFields } from "~/server/modules/repositories/repository-bandwidth-fields";
 import { asShortId } from "~/server/utils/branded";
 import { generateShortId } from "~/server/utils/id";
+import { activeTaskStatuses } from "~/schemas/tasks";
+import { hasActiveVolumeOperations } from "~/server/modules/volumes/volume-activity";
 import type { PreparedImport } from "./prepare-import";
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -32,7 +38,7 @@ const getRequiredId = <T>(ids: Map<string, T>, ref: string, label: string) => {
 	return id;
 };
 
-const assertAllowed = (tx: Transaction, organizationId: string, userId: string) => {
+const assertAllowed = (tx: Transaction, organizationId: string, userId: string, replaceExisting: boolean) => {
 	const user = tx.query.usersTable
 		.findFirst({ where: { id: userId }, columns: { hasDownloadedResticPassword: true } })
 		.sync();
@@ -40,6 +46,11 @@ const assertAllowed = (tx: Transaction, organizationId: string, userId: string) 
 	if (!user) {
 		throw new Error("User not found");
 	}
+	if (replaceExisting) {
+		assertReplacementIdle(tx, organizationId);
+		return;
+	}
+
 	if (user.hasDownloadedResticPassword) {
 		throw new ConflictError("Configuration import is only available during onboarding");
 	}
@@ -56,11 +67,92 @@ const assertAllowed = (tx: Transaction, organizationId: string, userId: string) 
 	}
 };
 
-export const assertImportAllowed = (organizationId: string, userId: string) => {
-	db.transaction((tx) => assertAllowed(tx, organizationId, userId));
+const organizationRepositoryIds = (tx: Transaction, organizationId: string) =>
+	tx
+		.select({ id: repositoriesTable.id })
+		.from(repositoriesTable)
+		.where(eq(repositoriesTable.organizationId, organizationId));
+
+const assertReplacementIdle = (tx: Transaction, organizationId: string) => {
+	const activeTask = tx
+		.select({ id: tasksTable.id })
+		.from(tasksTable)
+		.where(and(eq(tasksTable.organizationId, organizationId), inArray(tasksTable.status, activeTaskStatuses)))
+		.get();
+
+	const repositoryIds = organizationRepositoryIds(tx, organizationId);
+
+	const now = Date.now();
+	const activeLock = tx
+		.select({ id: repositoryLocksTable.id })
+		.from(repositoryLocksTable)
+		.where(and(inArray(repositoryLocksTable.repositoryId, repositoryIds), repoMutex.activeLockCondition(now)))
+		.get();
+	const activeWaiter = tx
+		.select({ id: repositoryLockWaitersTable.id })
+		.from(repositoryLockWaitersTable)
+		.where(
+			and(
+				inArray(repositoryLockWaitersTable.repositoryId, repositoryIds),
+				gt(repositoryLockWaitersTable.expiresAt, now),
+			),
+		)
+		.get();
+
+	if (activeTask || activeLock || activeWaiter || hasActiveVolumeOperations(organizationId)) {
+		throw new ConflictError("Stop active tasks and repository or volume operations before replacing configuration");
+	}
+
+	const attachedVolume = tx
+		.select({ id: volumesTable.id })
+		.from(volumesTable)
+		.where(
+			and(
+				eq(volumesTable.organizationId, organizationId),
+				eq(volumesTable.sourceKind, "managed"),
+				ne(volumesTable.type, "directory"),
+				ne(volumesTable.status, "unmounted"),
+			),
+		)
+		.get();
+
+	if (attachedVolume) {
+		throw new ConflictError(
+			"Unmount all network volumes before replacing configuration. Retry unmounting volumes with errors until they are unmounted.",
+		);
+	}
 };
 
-const importRepositories = (tx: Transaction, organizationId: string, repositories: PreparedImport["repositories"]) => {
+export const assertImportAllowed = (organizationId: string, userId: string, replaceExisting = false) => {
+	db.transaction((tx) => assertAllowed(tx, organizationId, userId, replaceExisting));
+};
+
+const eraseConfiguration = (tx: Transaction, organizationId: string) => {
+	const repositoryIds = organizationRepositoryIds(tx, organizationId);
+
+	tx.delete(repositoryLocksTable).where(inArray(repositoryLocksTable.repositoryId, repositoryIds)).run();
+	tx.delete(repositoryLockWaitersTable).where(inArray(repositoryLockWaitersTable.repositoryId, repositoryIds)).run();
+	tx.delete(tasksTable).where(eq(tasksTable.organizationId, organizationId)).run();
+	tx.delete(backupSchedulesTable).where(eq(backupSchedulesTable.organizationId, organizationId)).run();
+	tx.delete(notificationDestinationsTable)
+		.where(eq(notificationDestinationsTable.organizationId, organizationId))
+		.run();
+	tx.delete(volumesTable).where(eq(volumesTable.organizationId, organizationId)).run();
+	tx.delete(repositoriesTable).where(eq(repositoriesTable.organizationId, organizationId)).run();
+
+	return tx
+		.delete(agentsTable)
+		.where(and(eq(agentsTable.organizationId, organizationId), eq(agentsTable.kind, "remote")))
+		.returning({ id: agentsTable.id })
+		.all();
+};
+
+const importRepositories = (
+	tx: Transaction,
+	organizationId: string,
+	repositories: PreparedImport["repositories"],
+	machineIds: Map<string, string>,
+) => {
 	const ids = new Map<string, string>();
 
 	for (const repository of repositories) {
@@ -78,6 +170,10 @@ const importRepositories = (tx: Transaction, organizationId: string, repositorie
 				autoCheckEnabled: repository.autoCheckEnabled,
 				...bandwidth,
 				organizationId,
+				agentId:
+					repository.machineRef === null
+						? LOCAL_AGENT_ID
+						: getRequiredId(machineIds, repository.machineRef, "machine"),
 			})
 			.run();
 		ids.set(repository.ref, id);
@@ -228,17 +324,24 @@ const importDestinations = (
 	return ids;
 };
 
-export const storeImport = (organizationId: string, userId: string, prepared: PreparedImport) => {
-	db.transaction((tx) => {
-		assertAllowed(tx, organizationId, userId);
+export const storeImport = (
+	organizationId: string,
+	userId: string,
+	prepared: PreparedImport,
+	replaceExisting = false,
+) => {
+	const removedMachines = db.transaction((tx) => {
+		assertAllowed(tx, organizationId, userId, replaceExisting);
 		const org = tx.query.organization.findFirst({ where: { id: organizationId }, columns: { id: true } }).sync();
 
 		if (!org) {
 			throw new Error("Organization not found");
 		}
 
-		const repositoryIds = importRepositories(tx, organizationId, prepared.repositories);
+		const removed = replaceExisting ? eraseConfiguration(tx, organizationId) : [];
+
 		const machineIds = importMachines(tx, organizationId, prepared.machines);
+		const repositoryIds = importRepositories(tx, organizationId, prepared.repositories, machineIds);
 		const volumeIds = importVolumes(tx, organizationId, prepared.volumes, machineIds);
 		const scheduleIds = importSchedules(tx, organizationId, prepared.backupSchedules, volumeIds, repositoryIds);
 		const destinationIds = importDestinations(tx, organizationId, prepared.notificationDestinations);
@@ -280,9 +383,12 @@ export const storeImport = (organizationId: string, userId: string, prepared: Pr
 			.run();
 		tx.update(organization).set({ recoveryKeyExportedAt }).where(eq(organization.id, organizationId)).run();
 		tx.update(usersTable).set({ hasDownloadedResticPassword: true }).where(eq(usersTable.id, userId)).run();
+
+		return removed;
 	});
 
 	return {
+		removedMachines,
 		repositories: prepared.repositories.length,
 		volumes: prepared.volumes.length,
 		backupSchedules: prepared.backupSchedules.length,

@@ -6,6 +6,7 @@ import { volumesTable } from "../../db/schema";
 import { runEffectPromise, toMessage } from "../../utils/errors";
 import { generateShortId } from "../../utils/id";
 import type { StatFs } from "@zerobyte/core/filesystem";
+import { getBackupRepositoryCompatibility } from "@zerobyte/contracts/backup-context";
 import { LOCAL_AGENT_ID } from "../agents/constants";
 import { testVolumeConnection } from "./volume-host/operations";
 import { Effect } from "effect";
@@ -15,17 +16,18 @@ import { findVolume } from "./volume-queries";
 import { volumeLifecycle, runVolumeBackendOperation } from "./volume-lifecycle";
 import { serverEvents } from "../../core/events";
 import type { Volume } from "../../db/schema";
-import {
-	normalizeTrustedSourceRelativePath,
-	volumeConfigSchema,
-	type BackendConfig,
-} from "@zerobyte/contracts/volumes";
+import { volumeConfigSchema, type BackendConfig } from "@zerobyte/contracts/volumes";
 import { getOrganizationId } from "~/server/core/request-context";
 import { type ShortId } from "~/server/utils/branded";
 import { normalizeRequiredName } from "~/server/utils/names";
+import { withVolumeOperation } from "./volume-activity";
 import { decryptVolumeConfig, encryptVolumeConfig, prepareVolumeConfigUpdate } from "./volume-config-secrets";
 import { assembleVolumeExecutionSource, probeSource, runFilesystemCommand } from "./volume-execution-source";
-import { listSourceMachines as querySourceMachines, validateTrustedRoot } from "./source-discovery";
+import {
+	listSourceMachines as querySourceMachines,
+	normalizeRelativePath,
+	validateTrustedRoot,
+} from "./source-discovery";
 
 const { mountVolume, unmountVolume, checkHealth, ensureHealthyVolume } = volumeLifecycle;
 
@@ -37,14 +39,6 @@ const listVolumes = async () => {
 	});
 
 	return volumes;
-};
-
-const normalizeRelativePath = (rawPath: string) => {
-	try {
-		return normalizeTrustedSourceRelativePath(rawPath);
-	} catch (error) {
-		throw new BadRequestError(toMessage(error));
-	}
 };
 
 const preflightTrustedFilesystemSource = async (
@@ -203,6 +197,22 @@ const updateFilesystemVolume = async (
 		await preflightTrustedFilesystemSource(agentId, trustedRootId, relativePath, existing.organizationId, signal);
 	}
 
+	if (agentId !== existing.agentId) {
+		const schedules = await db.query.backupSchedulesTable.findMany({
+			where: { organizationId: existing.organizationId, volumeId: existing.id },
+			columns: { name: true },
+			with: { repository: { columns: { agentId: true, type: true } } },
+		});
+		const incompatible = schedules.filter(
+			({ repository }) => !getBackupRepositoryCompatibility({ agentId }, repository).compatible,
+		);
+		if (incompatible.length) {
+			throw new BadRequestError(
+				`Choose compatible repositories for these backup jobs before moving the source: ${incompatible.map(({ name }) => name).join(", ")}.`,
+			);
+		}
+	}
+
 	const updatedAt = Date.now();
 	const [updated] = await db
 		.update(volumesTable)
@@ -337,7 +347,7 @@ const listFiles = async (
 const browseFilesystem = async (agentId: string, rootId: string, browsePath: string, signal?: AbortSignal) => {
 	const organizationId = getOrganizationId();
 
-	await validateTrustedRoot(agentId, rootId, organizationId);
+	await validateTrustedRoot(agentId, rootId, organizationId, "browse");
 
 	const relativePath = normalizeRelativePath(browsePath);
 	const reference = { rootId, relativePath };
@@ -355,17 +365,21 @@ const listSourceMachines = async () => {
 	return querySourceMachines(organizationId);
 };
 
+const trackVolumeOperation = <Args extends unknown[], Result>(operation: (...args: Args) => Promise<Result>) => {
+	return (...args: Args) => withVolumeOperation(getOrganizationId(), () => operation(...args));
+};
+
 export const volumeService = {
 	listVolumes,
-	createVolume,
-	mountVolume,
-	deleteVolume,
+	createVolume: trackVolumeOperation(createVolume),
+	mountVolume: trackVolumeOperation(mountVolume),
+	deleteVolume: trackVolumeOperation(deleteVolume),
 	getVolume,
-	updateVolume,
+	updateVolume: trackVolumeOperation(updateVolume),
 	testConnection,
-	unmountVolume,
-	checkHealth,
-	ensureHealthyVolume,
+	unmountVolume: trackVolumeOperation(unmountVolume),
+	checkHealth: trackVolumeOperation(checkHealth),
+	ensureHealthyVolume: trackVolumeOperation(ensureHealthyVolume),
 	listFiles,
 	browseFilesystem,
 	listSourceMachines,

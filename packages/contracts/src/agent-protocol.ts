@@ -1,8 +1,10 @@
+import { isAgentMirrorBackend } from "./backup-context";
 import { z } from "zod";
 import { backupWebhooksSchema } from "@zerobyte/core/backup-hooks";
 import { safeJsonParse } from "@zerobyte/core/utils";
 import {
 	repositoryConfigSchema,
+	retentionPolicySchema,
 	resticBackupOutputSchema,
 	resticBackupProgressSchema,
 	resticRestoreOutputSchema,
@@ -22,7 +24,7 @@ export const agentProtocolVersionSchema = z.int().nonnegative();
 
 const compressionModeSchema = z.enum(["off", "auto", "max"]) satisfies z.ZodType<CompressionMode>;
 
-export const AGENT_PROTOCOL_VERSION = 2;
+export const AGENT_PROTOCOL_VERSION = 3;
 export const SUPPORTED_AGENT_PROTOCOL_MIN_VERSION = AGENT_PROTOCOL_VERSION;
 export const SUPPORTED_AGENT_PROTOCOL_MAX_VERSION = AGENT_PROTOCOL_VERSION;
 export const MAX_AGENT_TRUSTED_ROOTS = 100;
@@ -78,6 +80,7 @@ const backupCancelSchema = z.object({
 });
 
 const filesystemCommandSchema = z.discriminatedUnion("name", [
+	z.object({ name: z.literal("filesystem.checkRestore"), paths: z.array(z.string()).min(1) }),
 	z.object({ name: z.literal("filesystem.statfs"), source: filesystemSourceSchema }),
 	z.object({
 		name: z.literal("filesystem.listFiles"),
@@ -95,6 +98,7 @@ const filesystemCommandRequestSchema = z.object({
 });
 
 const filesystemCommandResultSchema = z.discriminatedUnion("name", [
+	z.object({ name: z.literal("filesystem.checkRestore"), result: z.boolean() }),
 	z.object({ name: z.literal("filesystem.statfs"), result: statfsSchema }),
 	z.object({ name: z.literal("filesystem.listFiles"), result: listVolumeFilesResponseSchema }),
 	z.object({ name: z.literal("filesystem.browse"), result: browseFilesystemResponseSchema }),
@@ -105,6 +109,93 @@ const filesystemCommandResponseSchema = z.object({
 	payload: z.discriminatedUnion("status", [
 		z.object({ commandId: z.string(), status: z.literal("success"), command: filesystemCommandResultSchema }),
 		z.object({ commandId: z.string(), status: z.literal("error"), error: z.string() }),
+	]),
+});
+
+/**
+ * Measured in UTF-16 code units. Serialized inside a wire message, a character can take up to 3 bytes (escaped quotes
+ * and backslashes take 2, non-ASCII text up to 3), so one chunk stays below 384 KiB on the wire.
+ */
+export const RESTIC_COMMAND_RESULT_CHUNK_SIZE = 128 * 1024;
+
+const resticCommandSchema = z.discriminatedUnion("name", [
+	z.object({ name: z.literal("restic.init") }),
+	z.object({ name: z.literal("restic.snapshots"), tags: z.array(z.string()).optional() }),
+	z.object({
+		name: z.literal("restic.ls"),
+		snapshotId: z.string(),
+		path: z.string().optional(),
+		offset: z.number().optional(),
+		limit: z.number().optional(),
+	}),
+	z.object({ name: z.literal("restic.check") }),
+	z.object({
+		name: z.literal("restic.forget"),
+		retentionPolicy: retentionPolicySchema,
+		tag: z.string(),
+		dryRun: z.boolean().optional(),
+	}),
+	z.object({ name: z.literal("restic.deleteSnapshots"), snapshotIds: z.array(z.string()) }),
+	z.object({
+		name: z.literal("restic.tagSnapshots"),
+		snapshotIds: z.array(z.string()),
+		tags: z.object({
+			add: z.array(z.string()).optional(),
+			remove: z.array(z.string()).optional(),
+			set: z.array(z.string()).optional(),
+		}),
+	}),
+	z.object({ name: z.literal("restic.unlock") }),
+	z.object({ name: z.literal("restic.repairIndex") }),
+	z.object({ name: z.literal("restic.stats") }),
+	z
+		.object({
+			name: z.literal("restic.copy"),
+			destinationConfig: repositoryConfigSchema.refine((config) => isAgentMirrorBackend(config.backend)),
+			tag: z.string().min(1),
+			snapshotIds: z.array(z.string().min(1)).min(1).optional(),
+		})
+		.strict(),
+]);
+
+const resticCommandRequestSchema = z.object({
+	type: z.literal("restic.command"),
+	payload: z.object({
+		commandId: z.string(),
+		organizationId: z.string(),
+		repositoryConfig: repositoryConfigSchema,
+		runtime: commandRuntimeSchema,
+		command: resticCommandSchema,
+	}),
+});
+
+const resticCommandCancelSchema = z.object({
+	type: z.literal("restic.cancel"),
+	payload: z.object({ commandId: z.string() }),
+});
+
+const resticCommandResultAckSchema = z.object({
+	type: z.literal("restic.resultAck"),
+	payload: z.object({ commandId: z.string() }),
+});
+
+/**
+ * Results are JSON-encoded and split into ordered chunks of at most RESTIC_COMMAND_RESULT_CHUNK_SIZE characters.
+ * "chunk" messages are followed by exactly one terminal "success" (carrying the last chunk) or "error" message. The
+ * controller answers each "chunk" with "restic.resultAck", and the agent sends the next piece only after that ack, so
+ * a large result never piles up in the controller's bounded inbound queue.
+ */
+const resticCommandResponseSchema = z.object({
+	type: z.literal("restic.commandResult"),
+	payload: z.discriminatedUnion("status", [
+		z.object({ commandId: z.string(), status: z.literal("chunk"), data: z.string() }),
+		z.object({ commandId: z.string(), status: z.literal("success"), data: z.string() }),
+		z.object({
+			commandId: z.string(),
+			status: z.literal("error"),
+			error: z.string(),
+			resticExitCode: z.number().optional(),
+		}),
 	]),
 });
 
@@ -119,6 +210,7 @@ const restoreRunSchema = z.object({
 	type: z.literal("restore.run"),
 	payload: restoreIdentitySchema.extend({
 		target: z.string(),
+		targetRootId: filesystemSourceSchema.shape.rootId.optional(),
 		repositoryConfig: repositoryConfigSchema,
 		runtime: commandRuntimeSchema,
 		options: z.object({
@@ -178,6 +270,31 @@ const heartbeatPingSchema = z.object({
 	payload: z.object({ sentAt: z.number() }),
 });
 
+export const agentTrustedRootSchema = trustedRootDescriptorSchema.extend({ canRestore: z.boolean().optional() });
+export type AgentTrustedRoot = z.infer<typeof agentTrustedRootSchema>;
+
+export const restoreSandboxIssues = {
+	unsupported: "Remote restores require a Linux agent.",
+	missing: "Bubblewrap is unavailable. Check the agent installation.",
+	execution: "Permission to run Bubblewrap was denied. Check executable permissions and mount options.",
+	namespaces:
+		"Bubblewrap could not create Linux namespaces. Check host and container restrictions on namespace creation.",
+	denied: "The system denied a Bubblewrap operation. Check host and container security policies.",
+	timeout: "The Bubblewrap check timed out. Check machine load and retry.",
+	failed: "Bubblewrap could not start the restore sandbox.",
+};
+
+export const restoreSandboxIssueSchema = z.enum([
+	"unsupported",
+	"missing",
+	"execution",
+	"namespaces",
+	"denied",
+	"timeout",
+	"failed",
+]);
+export type RestoreSandboxIssue = z.infer<typeof restoreSandboxIssueSchema>;
+
 export const agentCapabilitiesSchema = z
 	.object({
 		hostname: z.string().optional(),
@@ -185,12 +302,16 @@ export const agentCapabilitiesSchema = z
 		agentVersion: z.string().optional(),
 		resticVersion: z.string().optional(),
 		restore: z.boolean().optional(),
+		repositoryMirror: z.literal(true).optional().catch(undefined),
+		checkRestore: z.literal(true).optional().catch(undefined),
+		restoreSandboxIssue: restoreSandboxIssueSchema.optional().catch(undefined),
+		restoreSandbox: z.enum(["bubblewrap", "container"]).optional().catch(undefined),
 		selfUpdate: agentSelfUpdateSchema.optional().catch(undefined),
 		updateTrial: z
 			.object({ requestId: z.uuid(), attemptId: z.uuid(), locallyAccepted: z.literal(true).optional() })
 			.optional()
 			.catch(undefined),
-		trustedRoots: z.array(trustedRootDescriptorSchema).max(MAX_AGENT_TRUSTED_ROOTS).optional(),
+		trustedRoots: z.array(agentTrustedRootSchema).max(MAX_AGENT_TRUSTED_ROOTS).optional(),
 	})
 	.catchall(z.unknown());
 
@@ -281,6 +402,9 @@ const controllerMessageSchema = z.discriminatedUnion("type", [
 	restoreRunSchema,
 	restoreCancelSchema,
 	heartbeatPingSchema,
+	resticCommandRequestSchema,
+	resticCommandCancelSchema,
+	resticCommandResultAckSchema,
 ]);
 const agentMessageSchema = z.discriminatedUnion("type", [
 	agentReadySchema,
@@ -296,6 +420,8 @@ const agentMessageSchema = z.discriminatedUnion("type", [
 	restoreFailedSchema,
 	restoreCancelledSchema,
 	heartbeatPongSchema,
+
+	resticCommandResponseSchema,
 ]);
 
 export type BackupRunPayload = z.infer<typeof backupRunSchema>["payload"];
@@ -309,6 +435,12 @@ export type FilesystemCommandPayload = z.infer<typeof filesystemCommandRequestSc
 export type FilesystemCommand = z.infer<typeof filesystemCommandSchema>;
 export type FilesystemCommandResult = z.infer<typeof filesystemCommandResultSchema>;
 export type FilesystemCommandResponsePayload = z.infer<typeof filesystemCommandResponseSchema>["payload"];
+export type ResticCommand = z.infer<typeof resticCommandSchema>;
+export type ResticCommandPayload = z.infer<typeof resticCommandRequestSchema>["payload"];
+export type ResticCommandCancelPayload = z.infer<typeof resticCommandCancelSchema>["payload"];
+export type ResticCommandResultAckPayload = z.infer<typeof resticCommandResultAckSchema>["payload"];
+
+export type ResticCommandResponsePayload = z.infer<typeof resticCommandResponseSchema>["payload"];
 export type RestoreRunPayload = z.infer<typeof restoreRunSchema>["payload"];
 export type RestoreCancelPayload = z.infer<typeof restoreCancelSchema>["payload"];
 export type RestoreStartedPayload = z.infer<typeof restoreStartedSchema>["payload"];

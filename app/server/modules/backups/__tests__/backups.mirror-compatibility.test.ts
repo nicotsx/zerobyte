@@ -1,13 +1,95 @@
+import { sqlite } from "~/server/db/db";
+import { Effect } from "effect";
+import { resticDeps } from "~/server/core/restic";
+import { agentManager } from "../../agents/agents-manager";
+import { repositoryRestic } from "../../repositories/repository-restic";
 import type { RepositoryConfig } from "@zerobyte/core/restic";
 import { expect, test, vi } from "vitest";
 import { backupsService } from "../backups.service";
 import { withContext } from "~/server/core/request-context";
+import * as backendCompatibility from "~/server/utils/backend-compatibility";
 import { cryptoUtils } from "~/server/utils/crypto";
 import { createTestBackupSchedule } from "~/test/helpers/backup";
 import { TEST_ORG_ID } from "~/test/helpers/organization";
 import { createTestRepository } from "~/test/helpers/repository";
+import { createTestVolume } from "~/test/helpers/volume";
 
 vi.unmock("~/server/utils/crypto");
+
+const setupMachineChange = async () => {
+	const volume = await createTestVolume({
+		agentId: "nas",
+		sourceKind: "filesystem",
+		type: null,
+		trustedRootId: "files",
+		relativePath: "",
+		config: null,
+	});
+	const primary = await createTestRepository({
+		type: "rest",
+		config: { backend: "rest", url: "https://archive.test" },
+	});
+	const mirror = await createTestRepository();
+	const disk = await createTestRepository({
+		agentId: "nas",
+		config: { backend: "local", trustedRootId: "disk", path: "snapshots" },
+	});
+	const schedule = await createTestBackupSchedule({ volumeId: volume.id, repositoryId: primary.id });
+	const changePrimary = () =>
+		backupsService.updateSchedule(schedule.id, {
+			repositoryId: disk.shortId,
+			cronExpression: schedule.cronExpression,
+			enabled: true,
+			retryDelay: 0,
+			maxRetries: 0,
+		});
+	const addMirror = () =>
+		backupsService.updateMirrors(schedule.shortId, {
+			mirrors: [{ repositoryId: mirror.shortId, enabled: true }],
+		});
+	return { schedule, changePrimary, addMirror };
+};
+
+test("requires removing existing mirrors before switching to an agent repository", async () => {
+	const { schedule, changePrimary, addMirror } = await setupMachineChange();
+	await withContext({ organizationId: TEST_ORG_ID }, async () => {
+		await addMirror();
+		await expect(changePrimary()).rejects.toThrow("Remove the mirrors");
+		await backupsService.updateMirrors(schedule.shortId, { mirrors: [] });
+		await changePrimary();
+	});
+});
+
+test("rejects a mirror if the primary changed during validation", async ({ onTestFinished }) => {
+	const { schedule, changePrimary, addMirror } = await setupMachineChange();
+	const check = vi.spyOn(backendCompatibility, "getMirrorIncompatibility").mockImplementationOnce(async () => {
+		await changePrimary();
+		return null;
+	});
+	onTestFinished(() => check.mockRestore());
+
+	await withContext({ organizationId: TEST_ORG_ID }, async () => {
+		await expect(addMirror()).rejects.toThrow("primary repository changed");
+		expect(await backupsService.getMirrors(schedule.id)).toEqual([]);
+	});
+});
+
+test("rejects duplicate mirrors identified by full and short IDs without replacing the original list", async () => {
+	const { schedule, addMirror } = await setupMachineChange();
+	const next = await createTestRepository();
+	await withContext({ organizationId: TEST_ORG_ID }, async () => {
+		const original = await addMirror();
+		await expect(
+			backupsService.updateMirrors(schedule.id, {
+				mirrors: [
+					{ repositoryId: next.id, enabled: true },
+					{ repositoryId: next.shortId, enabled: true },
+				],
+			}),
+		).rejects.toThrow("Duplicate mirror repository");
+		expect(await backupsService.getMirrors(schedule.id)).toEqual(original);
+	});
+});
 
 test("lists and saves compatible SFTP mirrors and consistently explains rejected SSH settings", async () => {
 	const config: RepositoryConfig = {
@@ -58,5 +140,159 @@ test("lists and saves compatible SFTP mirrors and consistently explains rejected
 			}),
 		).rejects.toThrow(rejected!.reason!);
 		expect(await backupsService.getMirrors(schedule.shortId)).toMatchObject([{ repositoryId: mirror.shortId }]);
+	});
+});
+
+const agentDisk = () =>
+	createTestRepository({ agentId: "nas", config: { backend: "local", trustedRootId: "disk", path: "snapshots" } });
+
+test("only offers network mirrors for an agent disk and requires explicit reassignment when switching machines", async () => {
+	const source = await agentDisk();
+	const volume = await createTestVolume({
+		agentId: "nas",
+		sourceKind: "filesystem",
+		type: null,
+		trustedRootId: "files",
+		relativePath: "",
+		config: null,
+	});
+	const schedule = await createTestBackupSchedule({ volumeId: volume.id, repositoryId: source.id });
+	const network = await createTestRepository({
+		type: "rest",
+		config: { backend: "rest", url: "https://mirror.test" },
+	});
+	const server = await createTestRepository();
+	const other = await agentDisk();
+	await withContext({ organizationId: TEST_ORG_ID }, async () => {
+		const choices = await backupsService.getMirrorCompatibility(schedule.shortId);
+		for (const repo of [other, server]) {
+			expect(choices).toContainEqual(expect.objectContaining({ repositoryId: repo.shortId, compatible: false }));
+			await expect(
+				backupsService.updateMirrors(schedule.shortId, {
+					mirrors: [{ repositoryId: repo.shortId, enabled: true }],
+				}),
+			).rejects.toThrow();
+		}
+		expect(choices).toContainEqual({ repositoryId: network.shortId, compatible: true, reason: null });
+		await backupsService.updateMirrors(schedule.shortId, {
+			mirrors: [{ repositoryId: network.shortId, enabled: true }],
+		});
+		await expect(
+			backupsService.updateSchedule(schedule.id, {
+				repositoryId: network.shortId,
+				cronExpression: schedule.cronExpression,
+				enabled: true,
+				retryDelay: 0,
+				maxRetries: 0,
+			}),
+		).rejects.toThrow("Remove the mirrors");
+	});
+});
+
+test.each([
+	{ custom: true, snapshotIds: ["snapshot"], expected: ["snapshot"] },
+	{ custom: false, snapshotIds: ["snapshot"], expected: ["snapshot"] },
+	{ custom: false, snapshotIds: [], expected: undefined },
+])(
+	"prepares mirror credentials and selectors with custom password $custom and snapshots $snapshotIds",
+	async ({ custom, snapshotIds, expected }) => {
+		const source = await agentDisk();
+		source.config = {
+			...source.config,
+			isExistingRepository: true,
+			customPassword: await cryptoUtils.sealSecret("source"),
+		};
+		const destination = await createTestRepository({
+			type: "rest",
+			config: {
+				backend: "rest",
+				url: "https://mirror.test",
+				username: "user",
+				password: await cryptoUtils.sealSecret("auth"),
+				isExistingRepository: custom,
+				customPassword: custom ? await cryptoUtils.sealSecret("destination") : undefined,
+			},
+		});
+		const password = vi
+			.spyOn(resticDeps, "getOrganizationResticPassword")
+			.mockResolvedValue(await cryptoUtils.sealSecret("default"));
+		const dispatch = vi.spyOn(agentManager, "runResticCommand").mockReturnValue(Effect.succeed({ success: true }));
+		try {
+			await Effect.runPromise(
+				repositoryRestic(source).copy(destination, {
+					tag: "daily",
+					customResticParams: ["--no-lock"],
+					snapshotIds,
+				}),
+			);
+			expect(password).toHaveBeenCalledTimes(custom ? 0 : 1);
+			expect(dispatch).toHaveBeenCalledWith(
+				"nas",
+				expect.objectContaining({
+					organizationId: TEST_ORG_ID,
+					runtime: { password: "source" },
+					command: {
+						name: "restic.copy",
+						tag: "daily",
+						snapshotIds: expected,
+						destinationConfig: expect.objectContaining({
+							backend: "rest",
+							password: "auth",
+							isExistingRepository: true,
+							customPassword: custom ? "destination" : "default",
+						}),
+					},
+				}),
+			);
+			await expect(
+				Effect.runPromise(
+					repositoryRestic(source).copy({ ...destination, organizationId: "other" }, { tag: "daily" }),
+				),
+			).rejects.toThrow("same organization");
+			await expect(
+				Effect.runPromise(repositoryRestic(source).copy(await agentDisk(), { tag: "daily" })),
+			).rejects.toThrow("cannot receive mirrors");
+			expect(dispatch).toHaveBeenCalledTimes(1);
+		} finally {
+			dispatch.mockRestore();
+			password.mockRestore();
+		}
+	},
+);
+
+test("restores the original mirrors when an insert fails after deletion", async ({ onTestFinished }) => {
+	const { schedule, addMirror } = await setupMachineChange();
+	const replacement = await createTestRepository();
+	await withContext({ organizationId: TEST_ORG_ID }, async () => {
+		const saved = await addMirror();
+		sqlite.run(
+			"CREATE TEMP TRIGGER reject_mirror BEFORE INSERT ON backup_schedule_mirrors_table BEGIN SELECT RAISE(ABORT, 'mirror write failed'); END",
+		);
+		onTestFinished(() => {
+			sqlite.run("DROP TRIGGER reject_mirror");
+		});
+		await expect(
+			backupsService.updateMirrors(schedule.id, {
+				mirrors: [{ repositoryId: replacement.shortId, enabled: true }],
+			}),
+		).rejects.toThrow();
+		expect(await backupsService.getMirrors(schedule.id)).toEqual(saved);
+	});
+});
+
+test("concurrent mirror saves leave one complete replacement list", async () => {
+	const schedule = await createTestBackupSchedule();
+	const a = await createTestRepository();
+	const b = await createTestRepository();
+	await withContext({ organizationId: TEST_ORG_ID }, async () => {
+		const results = await Promise.all(
+			[a, b].map((repo) =>
+				backupsService.updateMirrors(schedule.id, { mirrors: [{ repositoryId: repo.shortId, enabled: true }] }),
+			),
+		);
+		expect(results.map((rows) => rows.map((row) => row.repositoryId))).toEqual([[a.shortId], [b.shortId]]);
+		const saved = await backupsService.getMirrors(schedule.id);
+		expect(saved).toHaveLength(1);
+		expect([a.shortId, b.shortId]).toContain(saved[0].repositoryId);
 	});
 });

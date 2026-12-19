@@ -10,7 +10,7 @@ import { confirmUpdateTrial, runSelfUpdate } from "./self-update";
 import { getLocalUpdateTrial, readLocalUpdateState } from "./local-update-state";
 import { canUpdateSystemd, notifySystemdReady, type ManagedSystemd } from "./systemd-update";
 import { maintenanceUrl } from "./maintenance-client";
-import type { ResticRuntime } from "./restic/prerequisites";
+import type { ResticRuntime, ToolRuntime } from "./restic/prerequisites";
 import { SERVICE_CONFIG } from "./service-paths";
 
 const INITIAL_RECONNECT_DELAY = Duration.seconds(1);
@@ -21,6 +21,7 @@ class ConnectionFailed extends Data.TaggedError("ConnectionFailed") {}
 export type AgentOptions = {
 	configuration: LoadedConfiguration;
 	restic: ResticRuntime;
+	bubblewrap?: ToolRuntime;
 	builtinLocal: boolean;
 	managedService?: ManagedSystemd & { startupStartedAt: bigint };
 };
@@ -45,7 +46,7 @@ const afterSessionEnded = announced(Schedule.spaced(INITIAL_RECONNECT_DELAY).pip
  * failures lets backoff restart from its initial delay once a connection has been accepted.
  */
 const connectOnce = (
-	{ configuration, restic, builtinLocal, managedService }: AgentOptions,
+	{ configuration, restic, bubblewrap, builtinLocal, managedService }: AgentOptions,
 	trustedRoots: TrustedRootRegistry,
 	updateJobs?: UpdateJobs,
 	updateTrial?: AgentCapabilities["updateTrial"],
@@ -59,12 +60,18 @@ const connectOnce = (
 		const session = createControllerSession(ws, {
 			resticVersion: restic.version,
 			resticCommand: restic.command,
+			bubblewrapCommand: bubblewrap?.command,
 			trustedRoots,
 			builtinLocal,
 			updateJobs,
 			updateTrial,
 			excludedPaths: [
-				...new Set([configuration.configPath, managedService?.directory, restic.bundledDirectory]),
+				...new Set([
+					configuration.configPath,
+					managedService?.directory,
+					restic.bundledDirectory,
+					bubblewrap?.bundledDirectory,
+				]),
 			].filter((path): path is string => path !== undefined),
 		});
 		let opened = false;

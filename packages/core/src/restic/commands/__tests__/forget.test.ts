@@ -11,7 +11,12 @@ afterEach(() => {
 test("passes the retention window to Restic's forget command", async () => {
 	const exec = vi.spyOn(nodeModule, "safeExec").mockResolvedValue({
 		exitCode: 0,
-		stdout: "[]",
+		stdout: JSON.stringify([
+			{
+				keep: [{ paths: ["/data"] }],
+				reasons: [{ snapshot: { short_id: "snapshot", paths: ["/data"] }, matches: ["daily snapshot"] }],
+			},
+		]),
 		stderr: "",
 		timedOut: false,
 	});
@@ -25,7 +30,7 @@ test("passes the retention window to Restic's forget command", async () => {
 		rcloneConfigFile: "/tmp/rclone.conf",
 	};
 
-	await Effect.runPromise(
+	const result = await Effect.runPromise(
 		forget(
 			{ backend: "local", path: "/tmp/restic-repo" },
 			{ keepWithinDuration: "7d" },
@@ -34,6 +39,7 @@ test("passes the retention window to Restic's forget command", async () => {
 		),
 	);
 
+	expect(result.data).toEqual([{ reasons: [{ snapshot: { short_id: "snapshot" }, matches: ["daily snapshot"] }] }]);
 	const args = exec.mock.calls[0]?.[0].args ?? [];
 	const flagIndex = args.indexOf("--keep-within");
 

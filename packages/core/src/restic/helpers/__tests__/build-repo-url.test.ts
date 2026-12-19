@@ -62,9 +62,16 @@ describe("buildRepoUrl", () => {
 		});
 	});
 
-	describe("other backends", () => {
-		test("builds local repository URL", () => {
-			expect(buildRepoUrl({ backend: "local", path: "/path/to/repo" })).toBe("/path/to/repo");
+	describe("local", () => {
+		test.each([
+			["/path/to/repo", "local:/path/to/repo"],
+			["../backups", "local:../backups"],
+			["/backups/daily:01", "local:/backups/daily:01"],
+			["local:/backups", "local:/backups"],
+			["rclone:remote:repo", "local:rclone:remote:repo"],
+			["sftp:host:/repo", "local:sftp:host:/repo"],
+		])("keeps %s on the local backend", (path, expected) => {
+			expect(buildRepoUrl({ backend: "local", path })).toBe(expected);
 		});
 	});
 });

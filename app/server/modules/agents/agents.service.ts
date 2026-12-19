@@ -4,7 +4,7 @@ import type { SQLiteUpdateSetSource } from "drizzle-orm/sqlite-core";
 import { ConflictError, NotFoundError, UnauthorizedError } from "http-errors-enhanced";
 import { toAgentConnectionUrl } from "@zerobyte/contracts/agent-connection";
 import { db } from "../../db/db";
-import { agentsTable, volumesTable, type Agent, type AgentCapabilities } from "../../db/schema";
+import { agentsTable, repositoriesTable, volumesTable, type Agent, type AgentCapabilities } from "../../db/schema";
 import { config } from "../../core/config";
 import { LOCAL_AGENT_CAPABILITIES, LOCAL_AGENT_ID, LOCAL_AGENT_KIND, LOCAL_AGENT_NAME } from "./constants";
 import { createAgentToken, hashAgentToken, parseAgentToken, type AgentIdentity } from "./helpers/tokens";
@@ -190,6 +190,14 @@ const deleteRemoteAgent = (organizationId: string, agentId: string) =>
 
 		if (source) throw new ConflictError("Delete this machine's sources before deleting the machine.");
 
+		const repository = tx
+			.select({ id: repositoriesTable.id })
+			.from(repositoriesTable)
+			.where(and(eq(repositoriesTable.agentId, agentId), eq(repositoriesTable.organizationId, organizationId)))
+			.get();
+
+		if (repository) throw new ConflictError("Delete this machine's repositories before deleting the machine.");
+
 		const deleted = tx
 			.delete(agentsTable)
 			.where(
@@ -295,7 +303,11 @@ const markAgentProtocolRejected = async (
 		(tx) => {
 			const scope = and(eq(agentsTable.id, agentId), eq(agentsTable.credentialVersion, credentialVersion));
 			const agent = tx.select().from(agentsTable).where(scope).get();
-			if (!agent) return;
+			if (!agent) return false;
+
+			const alreadyRejected =
+				agent.capabilities.protocolCompatible === false &&
+				agent.capabilities.protocolVersion === metadata.protocolVersion;
 
 			const now = Date.now();
 			const capabilities = { ...agent.capabilities, ...metadata, protocolCompatible: false };
@@ -305,6 +317,8 @@ const markAgentProtocolRejected = async (
 				.set({ capabilities, updateRequest, lastSeenAt: now, updatedAt: now })
 				.where(scope)
 				.run();
+
+			return !alreadyRejected;
 		},
 		{ behavior: "immediate" },
 	);
@@ -351,7 +365,7 @@ export const agentsService = {
 	revokeRemoteAgentToken,
 	markAgentConnecting,
 	markAgentOnline,
-	isBackupDispatchFenced: (agentId: string) => agentUpdates.isBackupDispatchFenced(agentId),
+	isJobDispatchFenced: (agentId: string) => agentUpdates.isJobDispatchFenced(agentId),
 	markAgentProtocolRejected,
 	markAgentSeen,
 	markAgentOffline,

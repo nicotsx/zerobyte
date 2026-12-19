@@ -16,7 +16,7 @@ class ResticSnapshotsCommandError extends Data.TaggedError("ResticSnapshotsComma
 	message: string;
 }> {}
 
-const snapshotInfoSchema = z.object({
+export const snapshotInfoSchema = z.object({
 	gid: z.number().optional(),
 	hostname: z.string(),
 	id: z.string(),

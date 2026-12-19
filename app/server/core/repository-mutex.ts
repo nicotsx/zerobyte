@@ -1,13 +1,32 @@
-import { and, eq, lte } from "drizzle-orm";
+import { and, eq, gt, inArray, lte, not, or } from "drizzle-orm";
 import { logger } from "@zerobyte/core/node";
+import { NotFoundError } from "http-errors-enhanced";
+import { runEffectPromise } from "../utils/errors";
 import { db } from "../db/db";
 import {
 	repositoryLocksTable,
 	repositoryLockWaitersTable,
+	type Repository,
 	type RepositoryLock,
 	type RepositoryLockWaiter,
 } from "../db/schema";
-import { Effect, Exit, Fiber, Schedule, Scope } from "effect";
+import { getProcessSingleton } from "../utils/process-singleton";
+import { Cause, Effect, Exit, Schedule, Scope } from "effect";
+
+type RepositoryIdentity = Pick<Repository, "id" | "shortId" | "organizationId">;
+
+type LockedOperation<A> = () => Promise<A> | Effect.Effect<A, unknown>;
+
+export const assertRepositoryExists = ({ id, shortId, organizationId }: RepositoryIdentity) => {
+	const existing = db.query.repositoriesTable
+		.findFirst({
+			where: { id, shortId, organizationId },
+			columns: { id: true },
+		})
+		.sync();
+
+	if (!existing) throw new NotFoundError("Repository not found");
+};
 
 type LockType = "shared" | "exclusive";
 
@@ -17,14 +36,7 @@ interface LockRequest {
 	operation: string;
 }
 
-interface AcquiredLock {
-	id: string;
-	repositoryId: string;
-	type: LockType;
-	operation: string;
-	acquiredAt: number;
-}
-
+type AcquiredLock = Pick<RepositoryLock, "id">;
 type RepositoryMutexTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type HeartbeatTarget = "lock" | "waiter";
 type QueueAttempt = { status: "acquired"; lock: AcquiredLock } | { status: "waiting" } | { status: "missing" };
@@ -34,32 +46,27 @@ const LOCK_HEARTBEAT_MS = 5_000;
 const LOCK_POLL_MS = 250;
 const LOCK_POLL_CLEANUP_MS = 5_000;
 
-const REPOSITORY_MUTEX_INSTANCE = Symbol.for("zerobyte.repositoryMutex.instance");
-function getRepositoryMutex() {
-	const globalObject = globalThis as typeof globalThis & Record<symbol, RepositoryMutex | undefined>;
-	const mutex = globalObject[REPOSITORY_MUTEX_INSTANCE];
-
-	if (mutex) return mutex;
-
-	const newMutex = new RepositoryMutex();
-	globalObject[REPOSITORY_MUTEX_INSTANCE] = newMutex;
-	return newMutex;
-}
+const writeLocks = <A>(run: Parameters<typeof db.transaction<A>>[0]) =>
+	db.transaction<A>(run, { behavior: "immediate" });
 
 class RepositoryMutex {
-	private ownerId = `owner_${Bun.randomUUIDv7()}`;
+	private readonly ownerId = Bun.randomUUIDv7();
+	private readonly held = new Set<string>();
 	private nextPollCleanupAt = 0;
 
 	private generateLockId(): string {
 		return `lock_${Bun.randomUUIDv7()}`;
 	}
 
-	private abortReason(signal: AbortSignal): Error {
-		return signal.reason || new Error("Operation aborted");
+	activeLockCondition(now: number) {
+		const lease = gt(repositoryLocksTable.expiresAt, now);
+		return or(lease, inArray(repositoryLocksTable.id, [...this.held])) ?? lease;
 	}
 
 	private cleanupExpired(tx: RepositoryMutexTransaction, now: number) {
-		tx.delete(repositoryLocksTable).where(lte(repositoryLocksTable.expiresAt, now)).run();
+		tx.delete(repositoryLocksTable)
+			.where(not(this.activeLockCondition(now)))
+			.run();
 		tx.delete(repositoryLockWaitersTable).where(lte(repositoryLockWaitersTable.expiresAt, now)).run();
 	}
 
@@ -71,12 +78,11 @@ class RepositoryMutex {
 	}
 
 	private getActiveLocks(tx: RepositoryMutexTransaction, repositoryId: string, now: number) {
-		return tx.query.repositoryLocksTable
-			.findMany({
-				where: { AND: [{ repositoryId: { eq: repositoryId } }, { expiresAt: { gt: now } }] },
-				orderBy: { acquiredAt: "asc", id: "asc" },
-			})
-			.sync();
+		return tx
+			.select()
+			.from(repositoryLocksTable)
+			.where(and(eq(repositoryLocksTable.repositoryId, repositoryId), this.activeLockCondition(now)))
+			.all();
 	}
 
 	private getWaiters(tx: RepositoryMutexTransaction, repositoryId: string, now: number) {
@@ -89,9 +95,11 @@ class RepositoryMutex {
 	}
 
 	private getActiveLockById(tx: RepositoryMutexTransaction, lockId: string, now: number) {
-		return tx.query.repositoryLocksTable
-			.findFirst({ where: { AND: [{ id: { eq: lockId } }, { expiresAt: { gt: now } }] } })
-			.sync();
+		return tx
+			.select({ id: repositoryLocksTable.id })
+			.from(repositoryLocksTable)
+			.where(and(eq(repositoryLocksTable.id, lockId), this.activeLockCondition(now)))
+			.get();
 	}
 
 	private getWaiterById(tx: RepositoryMutexTransaction, waiterId: string, now: number) {
@@ -135,7 +143,7 @@ class RepositoryMutex {
 	private tryAcquireManyRows(requests: LockRequest[]) {
 		const now = Date.now();
 
-		return db.transaction((tx) => {
+		return writeLocks((tx) => {
 			this.cleanupExpired(tx, now);
 
 			for (const request of requests) {
@@ -153,20 +161,10 @@ class RepositoryMutex {
 		});
 	}
 
-	private tryAcquireImmediately(request: LockRequest) {
-		return Effect.gen({ self: this }, function* () {
-			const locks = this.tryAcquireManyRows([request]);
-			if (!locks || locks.length === 0) return null;
-
-			const [lock] = locks;
-			return yield* this.createRelease(lock);
-		});
-	}
-
 	private createWaiter(request: LockRequest, waiterId: string) {
 		return Effect.sync(() => {
 			const now = Date.now();
-			db.transaction((tx) => {
+			writeLocks((tx) => {
 				this.cleanupExpired(tx, now);
 				tx.insert(repositoryLockWaitersTable)
 					.values({
@@ -221,7 +219,7 @@ class RepositoryMutex {
 	private tryPromoteWaiter(waiterId: string): QueueAttempt {
 		const now = Date.now();
 
-		return db.transaction((tx) => {
+		return writeLocks((tx) => {
 			this.cleanupExpiredDuringPolling(tx, now);
 
 			const activeLock = this.getActiveLockById(tx, waiterId, now);
@@ -283,7 +281,6 @@ class RepositoryMutex {
 				if (attempt.status === "missing") {
 					return Effect.gen({ self: this }, function* () {
 						yield* this.createWaiter(request, waiterId);
-						yield* this.startHeartbeat("waiter", waiterId);
 
 						return yield* Effect.fail("retry");
 					});
@@ -300,18 +297,11 @@ class RepositoryMutex {
 
 		return Effect.scoped(
 			Effect.gen({ self: this }, function* () {
-				const lock = yield* attempt.pipe(
+				yield* this.heartbeat("waiter", waiterId).pipe(Effect.forkScoped);
+				return yield* attempt.pipe(
 					Effect.retry(Schedule.spaced(LOCK_POLL_MS)),
-					Effect.onExit((exit) => {
-						if (Exit.isSuccess(exit)) {
-							return Effect.void;
-						}
-
-						return cleanupAbandonedWaiter;
-					}),
+					Effect.onExit((exit) => (Exit.isSuccess(exit) ? Effect.void : cleanupAbandonedWaiter)),
 				);
-
-				return yield* this.createRelease(lock);
 			}),
 		);
 	}
@@ -319,156 +309,52 @@ class RepositoryMutex {
 	isLocked(repositoryId: string) {
 		const now = Date.now();
 
-		return db.transaction((tx) => {
+		return writeLocks((tx) => {
 			this.cleanupExpired(tx, now);
 			return this.getActiveLocks(tx, repositoryId, now).length > 0;
 		});
 	}
 
-	private createReleaseMany(locks: AcquiredLock[]) {
-		return Effect.gen({ self: this }, function* () {
-			const releases = yield* Effect.all(locks.map((lock) => this.createRelease(lock)));
-			let released = false;
-
-			return () => {
-				if (released) return;
-
-				released = true;
-				for (const release of releases.toReversed()) {
-					release();
-				}
-			};
+	private release(lock: AcquiredLock) {
+		return Effect.sync(() => {
+			this.held.delete(lock.id);
+			db.delete(repositoryLocksTable)
+				.where(and(eq(repositoryLocksTable.id, lock.id), eq(repositoryLocksTable.ownerId, this.ownerId)))
+				.run();
 		});
 	}
 
-	private createRelease(lock: AcquiredLock) {
-		return Effect.gen({ self: this }, function* () {
-			const heartbeatFiber = yield* this.startHeartbeat("lock", lock.id);
-			let released = false;
-
-			return () => {
-				if (released) return;
-
-				released = true;
-				Effect.runFork(Fiber.interrupt(heartbeatFiber));
-				Effect.runSync(this.release(lock));
-			};
-		});
-	}
-
-	private release(lock: Pick<AcquiredLock, "id">) {
-		return Effect.gen({ self: this }, function* () {
-			const releasedLock = yield* Effect.sync(() =>
-				db.transaction((tx) => {
-					const row = tx.query.repositoryLocksTable
-						.findFirst({ where: { AND: [{ id: { eq: lock.id } }, { ownerId: { eq: this.ownerId } }] } })
-						.sync();
-
-					if (!row) return null;
-
-					tx.delete(repositoryLocksTable)
-						.where(
-							and(eq(repositoryLocksTable.id, lock.id), eq(repositoryLocksTable.ownerId, this.ownerId)),
-						)
-						.run();
-
-					return row;
-				}),
-			);
-
-			if (!releasedLock) return;
-
-			const duration = Date.now() - releasedLock.acquiredAt;
-
-			yield* logger.effect.debug(
-				`[Mutex] Released ${releasedLock.type} lock for repo ${releasedLock.repositoryId}: ${releasedLock.operation} (held for ${duration}ms)`,
-			);
-		});
-	}
-
-	private startHeartbeat(
-		target: "waiter",
-		lockId: string,
-	): Effect.Effect<Fiber.Fiber<void, never>, never, Scope.Scope>;
-	private startHeartbeat(target: "lock", lockId: string): Effect.Effect<Fiber.Fiber<void, never>, never, never>;
-	private startHeartbeat(
-		target: HeartbeatTarget,
-		lockId: string,
-	): Effect.Effect<Fiber.Fiber<unknown, never>, never, Scope.Scope> {
-		const heartbeat = Effect.gen({ self: this }, function* () {
+	private heartbeat(target: HeartbeatTarget, id: string) {
+		const table = target === "lock" ? repositoryLocksTable : repositoryLockWaitersTable;
+		return Effect.try(() => {
 			const now = Date.now();
-			const values = { heartbeatAt: now, expiresAt: now + LOCK_LEASE_MS };
-
-			if (target === "lock") {
-				yield* Effect.try(() => {
-					db.update(repositoryLocksTable)
-						.set(values)
-						.where(and(eq(repositoryLocksTable.id, lockId), eq(repositoryLocksTable.ownerId, this.ownerId)))
-						.run();
-				});
-			} else {
-				yield* Effect.try(() => {
-					db.update(repositoryLockWaitersTable)
-						.set(values)
-						.where(
-							and(
-								eq(repositoryLockWaitersTable.id, lockId),
-								eq(repositoryLockWaitersTable.ownerId, this.ownerId),
-							),
-						)
-						.run();
-				});
-			}
+			db.update(table)
+				.set({ heartbeatAt: now, expiresAt: now + LOCK_LEASE_MS })
+				.where(and(eq(table.id, id), eq(table.ownerId, this.ownerId)))
+				.run();
 		}).pipe(
 			Effect.catch((error) =>
-				logger.effect.warn(`[Mutex] Failed to heartbeat ${target} ${lockId}: ${String(error)}`),
+				logger.effect.warn(`[Mutex] Failed to heartbeat ${target} ${id}: ${String(error)}`),
 			),
+			Effect.repeat(Schedule.spaced(LOCK_HEARTBEAT_MS)),
 		);
-
-		const repeat = heartbeat.pipe(Effect.repeat(Schedule.spaced(LOCK_HEARTBEAT_MS)));
-
-		if (target === "waiter") {
-			// For waiters, we can stop heartbeating when the releaser is dropped, so we use a scoped fiber
-			return repeat.pipe(Effect.forkScoped);
-		}
-
-		// For locks, the heartbeat must outlive the acquire scope.
-		// It is interrupted manually by the returned release function.
-		// TODO: max lifetime for lock heartbeats to prevent leaks if the releaser is never called?
-		return repeat.pipe(Effect.forkDetach);
 	}
 
-	private acquireSharedEffect(repositoryId: string, operation: string) {
+	private acquireOne(request: LockRequest) {
 		return Effect.gen({ self: this }, function* () {
-			const request: LockRequest = { repositoryId, type: "shared", operation };
-			const releaseLock = yield* this.tryAcquireImmediately(request);
-			if (releaseLock) return releaseLock;
-
-			yield* logger.effect.debug(`[Mutex] Waiting for shared lock on repo ${repositoryId}: ${operation}`);
-			return yield* this.waitForQueuedLock(request);
-		});
-	}
-
-	private acquireExclusiveEffect(repositoryId: string, operation: string) {
-		return Effect.gen({ self: this }, function* () {
-			const request: LockRequest = { repositoryId, type: "exclusive", operation };
-			const releaseLock = yield* this.tryAcquireImmediately(request);
-			if (releaseLock) {
-				yield* logger.effect.debug(`[Mutex] Acquired exclusive lock for repo ${repositoryId}: ${operation}`);
-				return releaseLock;
-			}
-
-			yield* logger.effect.debug(`[Mutex] Waiting for exclusive lock on repo ${repositoryId}: ${operation}`);
-			const queuedReleaseLock = yield* this.waitForQueuedLock(request);
-			yield* logger.effect.debug(`[Mutex] Acquired exclusive lock for repo ${repositoryId}: ${operation}`);
-			return queuedReleaseLock;
+			const locks = this.tryAcquireManyRows([request]);
+			if (locks) return locks;
+			yield* logger.effect.debug(
+				`[Mutex] Waiting for ${request.type} lock on repo ${request.repositoryId}: ${request.operation}`,
+			);
+			return [yield* this.waitForQueuedLock(request)];
 		});
 	}
 
 	private acquireManyEffect(requests: LockRequest[]) {
 		return Effect.gen({ self: this }, function* () {
 			if (requests.length === 0) {
-				return () => {};
+				return [];
 			}
 
 			const seenRepositoryIds = new Set<string>();
@@ -481,78 +367,114 @@ class RepositoryMutex {
 
 			const sortedRequests = [...requests].sort((a, b) => a.repositoryId.localeCompare(b.repositoryId));
 
-			const locks = yield* Effect.sync(() => this.tryAcquireManyRows(sortedRequests)).pipe(
+			return yield* Effect.sync(() => this.tryAcquireManyRows(sortedRequests)).pipe(
 				Effect.flatMap((locks) => {
 					if (locks) return Effect.succeed(locks);
 					return Effect.fail("retry");
 				}),
 				Effect.retry(Schedule.spaced(LOCK_POLL_MS)),
 			);
-
-			return yield* this.createReleaseMany(locks);
 		});
 	}
 
-	private runWithSignal<A, E>(effect: Effect.Effect<A, E>, signal?: AbortSignal) {
-		if (!signal) return Effect.runPromise(effect);
-
-		if (signal.aborted) {
-			return Promise.reject(this.abortReason(signal));
-		}
-
-		return new Promise<A>((resolve, reject) => {
-			const fiber = Effect.runFork(effect);
-			let settled = false;
-			let aborting = false;
-
-			const complete = (callback: () => void) => {
-				if (settled) return;
-
-				settled = true;
-				signal.removeEventListener("abort", onAbort);
-				callback();
-			};
-
-			const onAbort = () => {
-				aborting = true;
-				Effect.runPromise(Fiber.interrupt(fiber).pipe(Effect.andThen(Fiber.await(fiber)))).then(
-					(exit) =>
-						complete(() => {
-							if (Exit.isSuccess(exit)) {
-								resolve(exit.value);
-								return;
-							}
-
-							reject(this.abortReason(signal));
-						}),
-					(error) => complete(() => reject(error)),
-				);
-			};
-
-			signal.addEventListener("abort", onAbort, { once: true });
-
-			Effect.runPromise(Fiber.join(fiber)).then(
-				(value) => complete(() => resolve(value)),
-				(error) => {
-					if (!aborting) {
-						complete(() => reject(error));
-					}
-				},
-			);
+	private async acquire<E>(acquisition: Effect.Effect<AcquiredLock[], E>, signal?: AbortSignal) {
+		signal?.throwIfAborted();
+		const scope = Scope.makeUnsafe();
+		const hold = Effect.gen({ self: this }, function* () {
+			const locks = yield* acquisition;
+			for (const lock of locks) {
+				this.held.add(lock.id);
+				yield* Scope.addFinalizer(scope, this.release(lock));
+			}
+			for (const lock of locks) {
+				yield* this.heartbeat("lock", lock.id).pipe(Effect.forkIn(scope));
+			}
 		});
+		const exit = await Effect.runPromiseExit(hold, { signal });
+		if (Exit.isFailure(exit)) {
+			await Effect.runPromise(Scope.close(scope, exit));
+			signal?.throwIfAborted();
+			throw Cause.squash(exit.cause);
+		}
+		return () => Effect.runSync(Scope.close(scope, Exit.void));
+	}
+
+	private withLocks<A>(
+		acquire: () => Promise<() => void>,
+		repositories: RepositoryIdentity[],
+		run: LockedOperation<A>,
+		signal?: AbortSignal,
+	) {
+		return runEffectPromise(
+			Effect.acquireUseRelease(
+				Effect.tryPromise({ try: acquire, catch: (error) => error }),
+				() =>
+					Effect.suspend(() => {
+						signal?.throwIfAborted();
+						for (const repository of repositories) assertRepositoryExists(repository);
+
+						const result = run();
+						if (Effect.isEffect(result)) return result;
+						return Effect.tryPromise({ try: () => result, catch: (error) => error });
+					}),
+				(release) => Effect.sync(release),
+			),
+		);
+	}
+
+	withShared<A>(repository: RepositoryIdentity, operation: string, run: LockedOperation<A>, signal?: AbortSignal) {
+		return this.withLocks(() => this.acquireShared(repository.id, operation, signal), [repository], run, signal);
+	}
+
+	withExclusive<A>(repository: RepositoryIdentity, operation: string, run: LockedOperation<A>, signal?: AbortSignal) {
+		return this.withLocks(() => this.acquireExclusive(repository.id, operation, signal), [repository], run, signal);
+	}
+
+	withMany<A>(
+		requests: { repository: RepositoryIdentity; type: LockType; operation: string }[],
+		run: LockedOperation<A>,
+		signal?: AbortSignal,
+	) {
+		const locks = requests.map(({ repository, type, operation }) => ({
+			repositoryId: repository.id,
+			type,
+			operation,
+		}));
+		return this.withLocks(
+			() => this.acquireMany(locks, signal),
+			requests.map(({ repository }) => repository),
+			run,
+			signal,
+		);
+	}
+
+	withSharedStream<A extends { completion: Promise<void> }>(
+		repository: RepositoryIdentity,
+		operation: string,
+		open: () => Promise<A>,
+	) {
+		const ready = Promise.withResolvers<A>();
+		const completion = this.withShared(repository, operation, async () => {
+			const stream = await open();
+			ready.resolve({ ...stream, completion });
+			await stream.completion;
+		});
+		void completion.catch(ready.reject);
+
+		return ready.promise;
 	}
 
 	async acquireShared(repositoryId: string, operation: string, signal?: AbortSignal) {
-		return await this.runWithSignal(this.acquireSharedEffect(repositoryId, operation), signal);
+		return await this.acquire(this.acquireOne({ repositoryId, operation, type: "shared" }), signal);
 	}
 
 	async acquireExclusive(repositoryId: string, operation: string, signal?: AbortSignal) {
-		return await this.runWithSignal(this.acquireExclusiveEffect(repositoryId, operation), signal);
+		return await this.acquire(this.acquireOne({ repositoryId, operation, type: "exclusive" }), signal);
 	}
 
 	async acquireMany(requests: LockRequest[], signal?: AbortSignal) {
-		return await this.runWithSignal(this.acquireManyEffect(requests), signal);
+		return await this.acquire(this.acquireManyEffect(requests), signal);
 	}
 }
 
-export const repoMutex = getRepositoryMutex();
+export const repoMutex = getProcessSingleton("__zerobyteRepositoryMutex", () => new RepositoryMutex());

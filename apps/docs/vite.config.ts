@@ -7,7 +7,6 @@ import { cloudflare } from "@cloudflare/vite-plugin";
 import viteReact from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import mdx from "fumadocs-mdx/vite";
-import * as MdxConfig from "./source.config";
 
 const config = defineConfig({
 	server: {
@@ -15,7 +14,7 @@ const config = defineConfig({
 		port: 4000,
 	},
 	plugins: [
-		mdx(MdxConfig),
+		mdx(),
 		devtools(),
 		tailwindcss(),
 		cloudflare({ viteEnvironment: { name: "ssr" } }),

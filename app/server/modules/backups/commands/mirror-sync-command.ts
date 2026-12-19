@@ -1,10 +1,11 @@
+import { scheduleQueries } from "../backups.queries";
+import { repositoryRestic } from "~/server/modules/repositories/repository-restic";
 import { ConflictError } from "http-errors-enhanced";
 import { logger } from "@zerobyte/core/node";
 import type { RetentionPolicy } from "@zerobyte/core/restic";
 import type { Repository } from "~/server/db/schema";
 import type { TaskResult } from "~/schemas/tasks";
-import { repoMutex } from "../../../core/repository-mutex";
-import { restic } from "../../../core/restic";
+import { assertRepositoryExists, repoMutex } from "../../../core/repository-mutex";
 import { cache, cacheKeys } from "../../../utils/cache";
 import { runEffectPromise, toMessage } from "../../../utils/errors";
 import { runTaskLifecycle, TaskCancelledError } from "../../tasks/tasks.lifecycle";
@@ -51,13 +52,45 @@ const getTaskSnapshotIds = (organizationId: string, taskId: string) => {
 	return task.input.snapshotIds;
 };
 
+const copySnapshots = async (
+	plan: MirrorSyncExecutionPlan,
+	taskId: string,
+	signal: AbortSignal,
+	progressBuffer: ReturnType<typeof createTaskProgressBuffer>,
+) => {
+	logger.info(`Syncing snapshots to mirror repository: ${plan.mirrorRepository.name}`);
+	progressBuffer.update({ kind: "mirrorSync", phase: "preparing", message: null });
+	try {
+		const { sourceRepository, mirrorRepository, organizationId } = plan;
+		if (sourceRepository.organizationId !== organizationId)
+			throw new Error("Mirror source belongs to another organization.");
+		const snapshotIds = getTaskSnapshotIds(plan.organizationId, taskId);
+		progressBuffer.update({ kind: "mirrorSync", phase: "copying", message: null });
+		await runEffectPromise(
+			repositoryRestic(sourceRepository).copy(mirrorRepository, {
+				tag: plan.scheduleShortId,
+				snapshotIds,
+				customResticParams: plan.customResticParams,
+				signal,
+				onMessage: (message) => {
+					if (message.trim().length > 0) {
+						progressBuffer.update({ kind: "mirrorSync", phase: "copying", message });
+					}
+				},
+			}),
+		);
+	} finally {
+		progressBuffer.flush();
+		cache.delByPrefix(cacheKeys.repository.all(plan.mirrorRepository.id));
+	}
+};
+
 const executeMirrorSync = async (
 	plan: MirrorSyncExecutionPlan,
 	taskId: string,
 	signal: AbortSignal,
-	releaseLocks: () => void,
+	start: () => Promise<void>,
 ): Promise<MirrorSyncTaskResult> => {
-	logger.info(`Syncing snapshots to mirror repository: ${plan.mirrorRepository.name}`);
 	const progressBuffer = createTaskProgressBuffer(taskId, {
 		intervalMs: 500,
 		onError: (error) => {
@@ -66,28 +99,25 @@ const executeMirrorSync = async (
 	});
 
 	try {
-		progressBuffer.update({ kind: "mirrorSync", phase: "preparing", message: null });
-		try {
-			const snapshotIds = getTaskSnapshotIds(plan.organizationId, taskId);
-			await runEffectPromise(
-				restic.copy(plan.sourceRepository.config, plan.mirrorRepository.config, {
-					tag: plan.scheduleShortId,
-					organizationId: plan.organizationId,
-					snapshotIds,
-					customResticParams: plan.customResticParams,
-					signal,
-					onMessage: (message) => {
-						if (message.trim().length > 0) {
-							progressBuffer.update({ kind: "mirrorSync", phase: "copying", message });
-						}
-					},
-				}),
-			);
-		} finally {
-			progressBuffer.flush();
-			cache.delByPrefix(cacheKeys.repository.all(plan.mirrorRepository.id));
-			releaseLocks();
-		}
+		await repoMutex.withMany(
+			[
+				{
+					repository: plan.sourceRepository,
+					type: "shared",
+					operation: `mirror_sync_source:${taskId}`,
+				},
+				{
+					repository: plan.mirrorRepository,
+					type: "exclusive",
+					operation: `mirror_sync:${taskId}`,
+				},
+			],
+			async () => {
+				await start();
+				await copySnapshots(plan, taskId, signal, progressBuffer);
+			},
+			signal,
+		);
 
 		signal.throwIfAborted();
 
@@ -99,7 +129,6 @@ const executeMirrorSync = async (
 					repository: plan.mirrorRepository,
 					retentionPolicy: plan.retentionPolicy,
 					tag: plan.scheduleShortId,
-					organizationId: plan.organizationId,
 					signal,
 				});
 			} catch (error) {
@@ -168,6 +197,10 @@ export function createMirrorSyncCommand(plan: MirrorSyncExecutionPlan) {
 				}
 			}
 
+			scheduleQueries.assertExists(plan.organizationId, plan.scheduleId, plan.scheduleShortId);
+			assertRepositoryExists(plan.sourceRepository);
+			assertRepositoryExists(plan.mirrorRepository);
+
 			const task = taskStore.create({
 				organizationId: plan.organizationId,
 				resourceType: taskResource.resourceType,
@@ -183,33 +216,12 @@ export function createMirrorSyncCommand(plan: MirrorSyncExecutionPlan) {
 					snapshotIds: plan.snapshotIds,
 				},
 			});
-			let releaseLocks = () => {};
 
 			void runTaskLifecycle({
 				taskId: task.id,
 				label: "mirror sync task",
 				cancellable: true,
-				prepare: async (signal) => {
-					const release = await repoMutex.acquireMany(
-						[
-							{
-								repositoryId: plan.sourceRepository.id,
-								type: "shared",
-								operation: `mirror_sync_source:${task.id}`,
-							},
-							{
-								repositoryId: plan.mirrorRepository.id,
-								type: "exclusive",
-								operation: `mirror_sync:${task.id}`,
-							},
-						],
-						signal,
-					);
-					releaseLocks = release;
-					return releaseLocks;
-				},
-
-				run: (signal) => executeMirrorSync(plan, task.id, signal, releaseLocks),
+				runQueued: (signal, start) => executeMirrorSync(plan, task.id, signal, start),
 
 				beforeFail: (error) => {
 					notificationsService

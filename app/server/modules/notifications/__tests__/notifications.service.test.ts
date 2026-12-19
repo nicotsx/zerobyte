@@ -1,5 +1,7 @@
+import { createTestBackupSchedule } from "~/test/helpers/backup";
+import { TEST_ORG_ID } from "~/test/helpers/organization";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { db } from "~/server/db/db";
+import { db, sqlite } from "~/server/db/db";
 import { notificationDestinationsTable } from "~/server/db/schema";
 import { withContext } from "~/server/core/request-context";
 import { createTestSession } from "~/test/helpers/auth";
@@ -191,5 +193,69 @@ describe("notificationsService.updateDestination", () => {
 				method: "POST",
 			});
 		});
+	});
+});
+
+const notificationAssignment = (destinationId: number) => ({
+	destinationId,
+	notifyOnStart: false,
+	notifyOnSuccess: false,
+	notifyOnWarning: true,
+	notifyOnFailure: true,
+});
+
+const createAssignment = async (name: string) => {
+	const destination = await notificationsService.createDestination(name, {
+		type: "custom",
+		shoutrrrUrl: "discord://token@webhookid",
+	});
+	return notificationAssignment(destination.id);
+};
+
+test("rejects duplicate destinations before replacing notification assignments", async () => {
+	const schedule = await createTestBackupSchedule();
+	await withContext({ organizationId: TEST_ORG_ID }, async () => {
+		const original = await createAssignment("Original");
+		const replacement = await createAssignment("Replacement");
+		const saved = await notificationsService.updateScheduleNotifications(schedule.id, [original]);
+		await expect(
+			notificationsService.updateScheduleNotifications(schedule.id, [replacement, replacement]),
+		).rejects.toThrow("Duplicate notification destination");
+		expect(await notificationsService.getScheduleNotifications(schedule.id)).toEqual(saved);
+	});
+});
+
+test("restores the original notifications when an insert fails after deletion", async ({ onTestFinished }) => {
+	const schedule = await createTestBackupSchedule();
+	await withContext({ organizationId: TEST_ORG_ID }, async () => {
+		const original = await createAssignment("Original");
+		const replacement = await createAssignment("Replacement");
+		const saved = await notificationsService.updateScheduleNotifications(schedule.id, [original]);
+		sqlite.run(
+			"CREATE TEMP TRIGGER reject_assignment BEFORE INSERT ON backup_schedule_notifications_table BEGIN SELECT RAISE(ABORT, 'assignment write failed'); END",
+		);
+		onTestFinished(() => {
+			sqlite.run("DROP TRIGGER reject_assignment");
+		});
+		await expect(notificationsService.updateScheduleNotifications(schedule.id, [replacement])).rejects.toThrow();
+		expect(await notificationsService.getScheduleNotifications(schedule.id)).toEqual(saved);
+	});
+});
+
+test("concurrent saves leave one complete set of notification assignments", async () => {
+	const schedule = await createTestBackupSchedule();
+	await withContext({ organizationId: TEST_ORG_ID }, async () => {
+		const a = await createAssignment("First");
+		const b = await createAssignment("Second");
+		const results = await Promise.all(
+			[a, b].map((assignment) => notificationsService.updateScheduleNotifications(schedule.id, [assignment])),
+		);
+		expect(results.map((rows) => rows.map((row) => row.destinationId))).toEqual([
+			[a.destinationId],
+			[b.destinationId],
+		]);
+		const saved = await notificationsService.getScheduleNotifications(schedule.id);
+		expect(saved).toHaveLength(1);
+		expect([a.destinationId, b.destinationId]).toContain(saved[0].destinationId);
 	});
 });

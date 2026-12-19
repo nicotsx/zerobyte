@@ -6,7 +6,12 @@ import { createRestic, resolveBackupTargets } from "@zerobyte/core/restic/server
 import { isResticError, ResticError } from "@zerobyte/core/restic";
 import { logger } from "@zerobyte/core/node";
 import { toErrorDetails } from "@zerobyte/core/utils";
-import { normalizeTrustedRelativePath, resolveFilesystemSource } from "./trusted-roots";
+import {
+	isInsideRoot,
+	normalizeTrustedRelativePath,
+	resolveFilesystemSource,
+	resolveRepositoryConfig,
+} from "./trusted-roots";
 import { relativeFilesystemPath } from "./filesystem-paths";
 import type { ControllerCommandContext } from "./context";
 
@@ -19,15 +24,33 @@ const reportBackupError = (error: unknown) => {
 };
 
 export const prepareBackupExecution = (
-	context: Pick<ControllerCommandContext, "trustedRoots" | "resticDeps">,
+	context: Pick<ControllerCommandContext, "trustedRoots" | "resticDeps" | "builtinLocal">,
 	payload: BackupRunPayload,
 	signal: AbortSignal,
 	onProgress: (progress: ResticBackupProgressDto) => void,
 ) =>
 	Effect.tryPromise({
 		try: async () => {
+			const repositoryConfig = await resolveRepositoryConfig(
+				context.trustedRoots,
+				payload.repositoryConfig,
+				context.builtinLocal,
+			);
+
 			const source = await resolveFilesystemSource(context.trustedRoots, payload.source);
-			const restic = createRestic(context.resticDeps(payload.runtime.password));
+			const repositoryPath = repositoryConfig.backend === "local" ? repositoryConfig.path : null;
+			if (repositoryPath && isInsideRoot(repositoryPath, source.canonicalPath))
+				throw new Error("Backup source cannot be inside the repository");
+			const deps = context.resticDeps(payload.runtime.password);
+			// A repository stored inside the source would otherwise be backed up into itself.
+			const restic = createRestic(
+				repositoryPath !== null && isInsideRoot(source.canonicalPath, repositoryPath)
+					? {
+							...deps,
+							defaultExcludes: [...deps.defaultExcludes, repositoryPath.replace(/[\\*?[\]]/g, "\\$&")],
+						}
+					: deps,
+			);
 			const options = createBackupOptions(payload, source.canonicalPath, signal);
 
 			return {
@@ -45,7 +68,7 @@ export const prepareBackupExecution = (
 							catch: (error) => error,
 						});
 
-						const result = yield* restic.backup(payload.repositoryConfig, source.canonicalPath, {
+						const result = yield* restic.backup(repositoryConfig, source.canonicalPath, {
 							...options,
 							organizationId: payload.organizationId,
 							includePaths,

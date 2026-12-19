@@ -89,6 +89,7 @@ test.each([
 				bucket: "backups",
 				accessKeyId: "test-key",
 				secretAccessKey: "test-secret",
+				region: "eu-central-1",
 				isExistingRepository,
 				customPassword,
 			}),
@@ -162,6 +163,7 @@ test.each([
 
 		try {
 			expect(await fs.readFile(env.RESTIC_PASSWORD_FILE!, "utf8")).toBe(expectedPassword);
+			expect(env.AWS_DEFAULT_REGION).toBe("eu-central-1");
 		} finally {
 			await cleanupTemporaryKeys(env, deps);
 		}

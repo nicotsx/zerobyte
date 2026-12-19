@@ -16,7 +16,7 @@ class ResticKeyAddCommandError extends Data.TaggedError("ResticKeyAddCommandErro
 
 export const keyAdd = (
 	config: RepositoryConfig,
-	options: { organizationId: string; host: string; timeoutMs?: number },
+	options: { signal?: AbortSignal; organizationId: string; host: string; timeoutMs?: number },
 	deps: ResticDeps,
 ) => {
 	return Effect.tryPromise({
@@ -44,6 +44,7 @@ export const keyAdd = (
 				command: deps.resticCommand ?? "restic",
 				args,
 				env,
+				signal: options.signal,
 				timeout: options.timeoutMs ?? 60000,
 			});
 			await cleanupTemporaryKeys(env, deps);

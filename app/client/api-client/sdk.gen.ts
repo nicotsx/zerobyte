@@ -444,6 +444,11 @@ export const updateBackupSchedule = <ThrowOnError extends boolean = false>(optio
 });
 
 /**
+ * Get a backup schedule for a specific volume
+ */
+export const getBackupScheduleForVolume = <ThrowOnError extends boolean = false>(options: Options<GetBackupScheduleForVolumeData, ThrowOnError>): RequestResult<GetBackupScheduleForVolumeResponses, unknown, ThrowOnError> => (options.client ?? client).get<GetBackupScheduleForVolumeResponses, unknown, ThrowOnError>({ url: '/api/v1/backups/volume/{volumeShortId}', ...options });
+
+/**
  * Enable or pause a backup schedule without changing its other settings
  */
 export const setBackupScheduleEnabled = <ThrowOnError extends boolean = false>(options: Options<SetBackupScheduleEnabledData, ThrowOnError>): RequestResult<SetBackupScheduleEnabledResponses, SetBackupScheduleEnabledErrors, ThrowOnError> => (options.client ?? client).patch<SetBackupScheduleEnabledResponses, SetBackupScheduleEnabledErrors, ThrowOnError>({
@@ -454,11 +459,6 @@ export const setBackupScheduleEnabled = <ThrowOnError extends boolean = false>(o
         ...options.headers
     }
 });
-
-/**
- * Get a backup schedule for a specific volume
- */
-export const getBackupScheduleForVolume = <ThrowOnError extends boolean = false>(options: Options<GetBackupScheduleForVolumeData, ThrowOnError>): RequestResult<GetBackupScheduleForVolumeResponses, unknown, ThrowOnError> => (options.client ?? client).get<GetBackupScheduleForVolumeResponses, unknown, ThrowOnError>({ url: '/api/v1/backups/volume/{volumeShortId}', ...options });
 
 /**
  * Trigger a backup immediately for a schedule
@@ -651,7 +651,7 @@ export const exportConfig = <ThrowOnError extends boolean = false>(options: Opti
 });
 
 /**
- * Import a passphrase-protected organization configuration during onboarding
+ * Import a passphrase-protected organization configuration during onboarding or explicitly replace existing configuration
  */
 export const importConfig = <ThrowOnError extends boolean = false>(options: Options<ImportConfigData, ThrowOnError>): RequestResult<ImportConfigResponses, ImportConfigErrors, ThrowOnError> => (options.client ?? client).post<ImportConfigResponses, ImportConfigErrors, ThrowOnError>({
     url: '/api/v1/system/config-import',
