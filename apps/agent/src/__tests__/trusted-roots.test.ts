@@ -1,8 +1,11 @@
 import * as fs from "node:fs";
+import * as promises from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { fromPartial } from "@total-typescript/shoehorn";
+import { listFiles, resolveRealPath } from "@zerobyte/core/filesystem";
+import { resolveBackupTargets } from "@zerobyte/core/restic/server";
 import { LOCAL_FILESYSTEM_ROOT_ID } from "@zerobyte/contracts/volumes";
 import { MAX_AGENT_TRUSTED_ROOTS } from "@zerobyte/contracts/agent-protocol";
 import {
@@ -16,6 +19,7 @@ import {
 const temporaryDirectories: string[] = [];
 
 vi.mock("node:fs", async (original) => ({ ...(await original<typeof fs>()) }));
+vi.mock("node:fs/promises", async (original) => ({ ...(await original<typeof promises>()) }));
 vi.mock("node:path", async (original) => ({ ...(await original<typeof path>()) }));
 
 const createTemporaryDirectory = () => {
@@ -187,28 +191,6 @@ describe("trusted root configuration", () => {
 		},
 	);
 
-	test("registers a WinFsp Windows drive when the native realpath fails with EUNKNOWN", () => {
-		vi.stubGlobal("process", { ...process, platform: "win32" });
-		vi.spyOn(fs, "existsSync").mockImplementation((rootPath) => rootPath === "C:\\" || rootPath === "O:\\");
-		vi.spyOn(path, "resolve").mockImplementation(path.win32.resolve);
-		vi.spyOn(fs.realpathSync, "native").mockImplementation((rootPath) => {
-			if (rootPath === "O:\\") throw Object.assign(new Error("EUNKNOWN: unknown error"), { code: "EUNKNOWN" });
-
-			return String(rootPath);
-		});
-		const realpathSync = vi.spyOn(fs, "realpathSync").mockImplementation((rootPath) => String(rootPath));
-		vi.spyOn(fs, "statSync").mockReturnValue(fromPartial<fs.Stats>({ isDirectory: () => true }));
-
-		const registry = createTrustedRootRegistry({ builtinLocal: true });
-
-		expect(getTrustedRootDescriptors(registry)).toEqual([
-			{ id: "local-filesystem-c", label: "Local filesystem (C:)", canBackup: true },
-			{ id: "local-filesystem-o", label: "Local filesystem (O:)", canBackup: true },
-		]);
-		expect(registry.get("local-filesystem-o")?.canonicalPath).toBe("O:\\");
-		expect(realpathSync).toHaveBeenCalledWith("O:\\");
-	});
-
 	test("grants an implicit whole-filesystem root to the built-in local agent", () => {
 		const registry = createTrustedRootRegistry({ builtinLocal: true });
 		const descriptors = getTrustedRootDescriptors(registry);
@@ -277,5 +259,69 @@ describe("trusted source resolution", () => {
 		await expect(resolveFilesystemSource(registry, { rootId: "data", relativePath: "escape" })).rejects.toThrow(
 			"through a symlink",
 		);
+	});
+});
+
+describe("Windows virtual drives", () => {
+	const failNativeResolution = (code: string) => {
+		const error = Object.assign(new Error(code), { code });
+		vi.spyOn(fs.realpathSync, "native").mockImplementation(() => {
+			throw error;
+		});
+		vi.spyOn(promises, "realpath").mockRejectedValue(error);
+		return error;
+	};
+
+	test("resolves, lists and selects files when WinFsp rejects native path lookups", async () => {
+		const rootPath = createTemporaryDirectory();
+		const photos = path.join(rootPath, "photos");
+		fs.mkdirSync(photos);
+		fs.writeFileSync(path.join(photos, "picture.txt"), "hello");
+		const canonicalRoot = fs.realpathSync(rootPath);
+		vi.stubGlobal("process", { ...process, platform: "win32" });
+		failNativeResolution("EUNKNOWN");
+
+		vi.spyOn(fs, "existsSync").mockImplementation((drive) => drive === "O:\\");
+		const resolve = path.resolve;
+		vi.spyOn(path, "resolve").mockImplementation((...paths) =>
+			paths[0] === "O:\\" ? rootPath : resolve(...paths),
+		);
+
+		const registry = createTrustedRootRegistry({ builtinLocal: true });
+		const source = { rootId: "local-filesystem-o", relativePath: "photos" };
+		const browse = await resolveFilesystemSource(registry, source, "browse");
+		expect(browse.canonicalPath).toBe(path.join(canonicalRoot, "photos"));
+		expect((await listFiles(browse.canonicalPath)).files).toMatchObject([{ name: "picture.txt" }]);
+		const backup = await resolveFilesystemSource(registry, source, "backup");
+		await expect(
+			resolveBackupTargets(
+				{ includePaths: ["picture.txt"] },
+				backup.canonicalPath,
+				backup.containmentRootPath,
+				new AbortController().signal,
+			),
+		).resolves.toEqual([path.join(backup.canonicalPath, "picture.txt")]);
+	});
+
+	test("rejects symlink escapes even when native resolution fails", async () => {
+		const rootPath = createTemporaryDirectory();
+		fs.symlinkSync(createTemporaryDirectory(), path.join(rootPath, "escape"), "junction");
+		vi.stubGlobal("process", { ...process, platform: "win32" });
+		failNativeResolution("EUNKNOWN");
+		const registry = createTrustedRootRegistry({ roots: createRoots(1, rootPath) });
+		await expect(resolveFilesystemSource(registry, { rootId: "root-0", relativePath: "escape" })).rejects.toThrow(
+			"through a symlink",
+		);
+	});
+
+	test.each([
+		["win32", "EACCES"],
+		["linux", "EUNKNOWN"],
+	])("preserves %s errors with code %s", async (platform, code) => {
+		const rootPath = createTemporaryDirectory();
+		vi.stubGlobal("process", { ...process, platform });
+		const error = failNativeResolution(code);
+		expect(() => createTrustedRootRegistry({ roots: createRoots(1, rootPath) })).toThrow(code);
+		await expect(resolveRealPath(rootPath)).rejects.toBe(error);
 	});
 });

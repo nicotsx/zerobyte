@@ -2,6 +2,9 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { toMessage } from "../utils";
 import { logger } from "../node";
+import { resolveRealPath } from "./realpath";
+
+export { resolveRealPath, resolveRealPathSync } from "./realpath";
 
 const isNodeJSErrnoException = (error: unknown): error is NodeJS.ErrnoException =>
 	error instanceof Error && "code" in error;
@@ -26,11 +29,6 @@ export const getStatFs = async (mountPoint: string) => {
 const DEFAULT_PAGE_SIZE = 500;
 const MAX_PAGE_SIZE = 500;
 
-const realpath = async (value: string) => {
-	const resolved = await fs.realpath(value);
-	return process.platform === "win32" && /^[a-z]:$/i.test(resolved) ? `${resolved}\\` : resolved;
-};
-
 export const listFiles = async (
 	rootPath: string,
 	subPath?: string,
@@ -54,8 +52,8 @@ export const listFiles = async (
 	const startOffset = Math.max(offset, 0);
 
 	try {
-		const realVolumeRoot = await realpath(volumePath);
-		const realRequestedPath = await realpath(requestedPath);
+		const realVolumeRoot = await resolveRealPath(volumePath);
+		const realRequestedPath = await resolveRealPath(requestedPath);
 		const relative = path.relative(realVolumeRoot, realRequestedPath);
 
 		if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {

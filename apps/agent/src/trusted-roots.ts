@@ -1,6 +1,7 @@
 import type { RepositoryConfig } from "@zerobyte/core/restic";
 import * as fs from "node:fs";
 import { lstat, realpath } from "node:fs/promises";
+import { resolveRealPath, resolveRealPathSync } from "@zerobyte/core/filesystem";
 import { logger } from "@zerobyte/core/node";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -98,25 +99,13 @@ const assertUniqueRootFields = (roots: ConfiguredRoot[]) => {
 	}
 };
 
-const resolveCanonicalPath = (absolutePath: string) => {
-	try {
-		return fs.realpathSync.native(absolutePath);
-	} catch (error) {
-		// WinFsp drives (e.g. rclone mount) make the native realpath fail with EUNKNOWN
-		if (process.platform === "win32" && (error as NodeJS.ErrnoException).code === "EUNKNOWN") {
-			return fs.realpathSync(absolutePath);
-		}
-		throw error;
-	}
-};
-
 const canonicalizeRoot = (root: ConfiguredRoot): TrustedRoot => {
 	const absolutePath = resolveConfiguredRootPath(root.path);
 
 	let canonicalPath: string;
 
 	try {
-		canonicalPath = resolveCanonicalPath(absolutePath);
+		canonicalPath = resolveRealPathSync(absolutePath);
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
 		throw new Error(`Trusted root "${root.id}" cannot be resolved: ${message}`);
@@ -231,7 +220,7 @@ export const resolveFilesystemSource = async (
 	let canonicalPath: string;
 
 	try {
-		canonicalPath = await realpath(unresolvedPath);
+		canonicalPath = await resolveRealPath(unresolvedPath);
 	} catch (error) {
 		throw new Error(reportSourceError(error, "Trusted source path cannot be resolved"));
 	}
