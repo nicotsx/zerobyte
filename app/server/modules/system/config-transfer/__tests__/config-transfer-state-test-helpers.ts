@@ -77,6 +77,7 @@ const durableAndRuntimeFields = {
 			"lastBackupStatus",
 			"lastBackupError",
 			"nextBackupAt",
+			"timingRevision",
 			"failureRetryCount",
 			"createdAt",
 			"updatedAt",

@@ -1,18 +1,19 @@
+import { notifyMirrorSyncFailure, recordRejectedMirrorSync } from "../commands/mirror-sync-command";
 import { BadRequestError, NotFoundError } from "http-errors-enhanced";
 import { logger } from "@zerobyte/core/node";
 import type { ResticBackupOutputDto } from "@zerobyte/core/restic";
 import type { BackupSchedule, Repository, Volume } from "../../../db/schema";
 import { cache, cacheKeys } from "../../../utils/cache";
 import { toErrorDetails, toMessage } from "../../../utils/errors";
+import { getCompletedBackupOutcome } from "@zerobyte/core/backup-hooks/outcome";
 import { notificationsService } from "../../notifications/notifications.service";
 import { getOrganizationId } from "~/server/core/request-context";
-import { calculateNextRun } from "../backup.helpers";
 import { mirrorQueries, scheduleQueries } from "../backups.queries";
 import { commands } from "../commands";
 import { getBackupRepositoryCompatibility } from "@zerobyte/contracts/backup-context";
 
 export interface BackupContext {
-	schedule: BackupSchedule;
+	schedule: BackupSchedule & { mirrors: { id: string }[] };
 	volume: Volume;
 	repository: Repository;
 	organizationId: string;
@@ -116,56 +117,43 @@ export function emitBackupStarted(ctx: BackupContext, scheduleId: number) {
 export async function startPostBackupMirrorSyncs(
 	ctx: BackupContext,
 	scheduleId: number,
-	result: ResticBackupOutputDto | null,
+	result: Pick<ResticBackupOutputDto, "snapshot_id"> | null,
 ) {
-	const [schedule, mirrors] = await Promise.all([
-		scheduleQueries.findById(scheduleId, ctx.organizationId),
-		mirrorQueries.findEnabledBySchedule(scheduleId),
-	]);
-	if (!schedule) {
-		throw new NotFoundError("Backup schedule not found");
-	}
-	if (mirrors.length === 0) {
-		return;
-	}
-
+	const mirrors = await mirrorQueries.findForCompletedBackup(scheduleId, ctx.organizationId);
 	for (const mirror of mirrors) {
+		const schedule = mirror.backupSchedule;
+		const target = {
+			organizationId: ctx.organizationId,
+			scheduleId: schedule.id,
+			scheduleShortId: schedule.shortId,
+			targetDisplayName: schedule.name,
+			sourceRepository: ctx.repository,
+			mirrorRepository: mirror.repository,
+			retentionPolicy: schedule.retentionPolicy,
+			customResticParams: schedule.customResticParams ?? [],
+		};
 		try {
 			if (!result?.snapshot_id) {
 				throw new Error("Completed backup did not return a snapshot ID for mirror synchronization");
 			}
 
 			const snapshotIds: [string] = [result.snapshot_id];
-
-			commands
-				.createMirrorSync({
-					organizationId: ctx.organizationId,
-					scheduleId: schedule.id,
-					scheduleShortId: schedule.shortId,
-					targetDisplayName: schedule.name,
-					sourceRepository: ctx.repository,
-					mirrorRepository: mirror.repository,
-					retentionPolicy: schedule.retentionPolicy,
-					customResticParams: schedule.customResticParams ?? [],
-					trigger: "postBackup",
-					snapshotIds,
-				})
-				.start();
+			const plan = { ...target, trigger: "postBackup" as const, snapshotIds };
+			if (
+				schedule.repositoryId !== ctx.repository.id &&
+				!ctx.schedule.mirrors.some((original) => original.id === mirror.repositoryId)
+			) {
+				const reason = `Primary repository changed during backup. Snapshot ${result.snapshot_id} on ${ctx.repository.name} was not copied to this newly assigned mirror.`;
+				recordRejectedMirrorSync(plan, reason);
+				continue;
+			}
+			commands.createMirrorSync(plan).start();
 		} catch (error) {
 			logger.error(
 				`Failed to start mirror sync for schedule ${scheduleId} and repository ${mirror.repository.shortId}: ${toMessage(error)}`,
 			);
 
-			notificationsService
-				.sendMirrorSyncFailureNotification(scheduleId, {
-					scheduleName: schedule.name,
-					sourceRepositoryName: ctx.repository.name,
-					mirrorRepositoryName: mirror.repository.name,
-					error: toMessage(error),
-				})
-				.catch((notificationError) => {
-					logger.error(`Failed to send mirror sync failure notification: ${toMessage(notificationError)}`);
-				});
+			notifyMirrorSyncFailure(target, toMessage(error));
 		}
 	}
 }
@@ -177,19 +165,14 @@ export async function finalizeSuccessfulBackup(
 	warningDetails: string | null,
 ) {
 	const scheduleId = ctx.schedule.id;
-	const finalStatus = exitCode === 0 && !warningDetails ? "success" : "warning";
+	const finalStatus = getCompletedBackupOutcome(exitCode, warningDetails);
 
 	cache.delByPrefix(cacheKeys.repository.all(ctx.repository.id));
 
-	let nextBackupAt = null;
-	if (ctx.schedule.cronExpression) nextBackupAt = calculateNextRun(ctx.schedule.cronExpression);
-
 	await scheduleQueries.updateStatus(scheduleId, ctx.organizationId, {
-		lastBackupAt: Date.now(),
-		lastBackupStatus: finalStatus,
-		lastBackupError: finalStatus === "warning" ? warningDetails : null,
-		nextBackupAt,
-		failureRetryCount: 0,
+		status: finalStatus,
+		schedule: ctx.schedule,
+		error: finalStatus === "warning" ? warningDetails : null,
 	});
 
 	if (finalStatus === "warning") {
@@ -224,68 +207,35 @@ export async function handleBackupFailure(
 ) {
 	const errorMessage = toMessage(error);
 	const errorDetails = toErrorDetails(error);
-	const failedAt = Date.now();
 	const schedule = partialContext?.schedule;
-	const currentRetryCount = schedule?.failureRetryCount ?? 0;
-	const maxRetries = schedule?.maxRetries ?? 0;
-	const nextRetryBackupAt = schedule ? failedAt + schedule.retryDelay : null;
-	const nextScheduledBackupAt = schedule?.cronExpression ? calculateNextRun(schedule.cronExpression) : null;
-	const hasRetryRemaining = currentRetryCount < maxRetries;
-	const retryPrecedesNextSchedule =
-		nextRetryBackupAt !== null && nextScheduledBackupAt !== null && nextRetryBackupAt < nextScheduledBackupAt;
-	const shouldRetry = !manual && hasRetryRemaining && retryPrecedesNextSchedule;
-	const nextBackupAt = shouldRetry ? nextRetryBackupAt : nextScheduledBackupAt;
-	const failureRetryCount = shouldRetry ? currentRetryCount + 1 : 0;
-	await scheduleQueries.updateStatus(scheduleId, organizationId, {
-		lastBackupAt: failedAt,
-		lastBackupStatus: "error",
-		lastBackupError: errorDetails,
-		nextBackupAt: schedule && !manual ? nextBackupAt : undefined,
-		failureRetryCount: schedule ? failureRetryCount : undefined,
+	const retry = await scheduleQueries.updateStatus(scheduleId, organizationId, {
+		status: "error",
+		schedule,
+		error: errorDetails,
+		manual,
 	});
 
 	if (!schedule || !partialContext?.volume || !partialContext?.repository) {
 		return;
 	}
 
-	if (shouldRetry) {
-		const delayMinutes = Math.round((schedule.retryDelay / (60 * 1000)) * 10) / 10;
-
-		logger.error(
-			`Backup ${schedule.name} failed. Scheduling retry ${currentRetryCount + 1}/${maxRetries} for ${delayMinutes} minutes from now: ${errorMessage}`,
-		);
-
-		if (partialContext?.volume && partialContext?.repository) {
-			notificationsService
-				.sendBackupNotification(scheduleId, "failure", {
-					volumeName: partialContext.volume.name,
-					repositoryName: partialContext.repository.name,
-					scheduleName: schedule.name,
-					error: `${errorDetails}\n\nRetrying in ${delayMinutes} minutes (attempt ${currentRetryCount + 1}/${maxRetries})`,
-				})
-				.catch((notifError) => {
-					logger.error(`Failed to send backup failure notification: ${toMessage(notifError)}`);
-				});
-		}
-
-		return;
-	}
-
 	const { volume, repository } = partialContext;
-
-	if (manual) {
+	let errorNotificationMessage = errorDetails;
+	if (retry) {
+		const delayMinutes = Math.round((retry.delay / 60_000) * 10) / 10;
+		const message = `Retrying in ${delayMinutes} minutes (attempt ${retry.attempt}/${retry.maxRetries})`;
+		logger.error(`Backup ${schedule.name} failed. ${message}: ${errorMessage}`);
+		errorNotificationMessage += `\n\n${message}`;
+	} else if (manual) {
 		logger.error(
 			`Manual backup ${schedule.name} failed for volume ${volume.name} to repository ${repository.name}: ${errorMessage}`,
 		);
 	} else {
+		const count = schedule.failureRetryCount;
 		logger.error(
-			`Backup ${schedule.name} failed after ${maxRetries} retries for volume ${volume.name} to repository ${repository.name}: ${errorMessage}`,
+			`Backup ${schedule.name} failed after ${count} retries for volume ${volume.name} to repository ${repository.name}: ${errorMessage}`,
 		);
-	}
-
-	let errorNotificationMessage = `${errorDetails}`;
-	if (!manual && currentRetryCount > 0) {
-		errorNotificationMessage = `${errorDetails}\n\nFailed after ${currentRetryCount} retry attempts.`;
+		if (count > 0) errorNotificationMessage += `\n\nFailed after ${count} retry attempts.`;
 	}
 
 	notificationsService
@@ -307,9 +257,8 @@ export async function handleBackupCancellation(
 	shouldSetLastBackupAt = true,
 ) {
 	await scheduleQueries.updateStatus(scheduleId, organizationId, {
-		lastBackupAt: shouldSetLastBackupAt ? Date.now() : undefined,
-		lastBackupStatus: "warning",
-		lastBackupError: message ?? "Backup was stopped by the user",
-		failureRetryCount: 0,
+		status: "cancelled",
+		recordTime: shouldSetLastBackupAt,
+		error: message ?? "Backup was stopped by the user",
 	});
 }

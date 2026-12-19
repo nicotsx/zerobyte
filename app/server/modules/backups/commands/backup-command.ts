@@ -9,7 +9,6 @@ import { runTaskLifecycle, TaskCancelledError, TaskFailedError } from "../../tas
 import { taskStore } from "../../tasks/tasks.store";
 import { repositoriesService } from "../../repositories/repositories.service";
 import { backupExecutor } from "../backup-executor";
-import { calculateNextRun } from "../backup.helpers";
 import { scheduleQueries } from "../backups.queries";
 import type { BackupContext } from "../helpers/backup-lifecycle";
 import {
@@ -117,10 +116,6 @@ export const createBackupCommand = (params: BackupCommandParams) => {
 			const scheduleId = ctx.schedule.id;
 			const scheduleShortId = ctx.schedule.shortId;
 
-			const nextBackupAt = ctx.schedule.cronExpression
-				? calculateNextRun(ctx.schedule.cronExpression)
-				: undefined;
-
 			const taskResource = {
 				organizationId: ctx.organizationId,
 				kind: "backup" as const,
@@ -157,9 +152,8 @@ export const createBackupCommand = (params: BackupCommandParams) => {
 			});
 
 			const scheduleStatusUpdate = scheduleQueries.updateStatus(scheduleId, ctx.organizationId, {
-				lastBackupStatus: "in_progress",
-				lastBackupError: null,
-				nextBackupAt,
+				status: "in_progress",
+				schedule: ctx.schedule,
 			});
 
 			void runTaskLifecycle<BackupTaskResult>({

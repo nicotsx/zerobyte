@@ -1,3 +1,4 @@
+import { insertSchedule, matchSchedulePrimary, saveScheduleEdit, saveScheduleEnabled } from "./schedule-writes";
 import { and, eq, inArray, lt } from "drizzle-orm";
 import { NotFoundError, BadRequestError, ConflictError } from "http-errors-enhanced";
 import { getMirrorIncompatibility } from "~/server/utils/backend-compatibility";
@@ -8,6 +9,7 @@ import { validateCustomResticParams } from "@zerobyte/core/restic/server";
 import { db } from "../../db/db";
 import {
 	type BackupSchedule,
+	type Repository,
 	backupScheduleMirrorsTable,
 	backupScheduleNotificationsTable,
 	backupSchedulesTable,
@@ -93,16 +95,6 @@ const createSchedule = async (data: CreateBackupScheduleBody) => {
 		throw new BadRequestError(error);
 	}
 
-	const existingName = await db.query.backupSchedulesTable.findFirst({
-		where: {
-			AND: [{ name: data.name }, { organizationId }],
-		},
-	});
-
-	if (existingName) {
-		throw new ConflictError("A backup schedule with this name already exists");
-	}
-
 	const volume = await db.query.volumesTable.findFirst({
 		where: {
 			AND: [
@@ -132,51 +124,51 @@ const createSchedule = async (data: CreateBackupScheduleBody) => {
 	const nextBackupAt = data.cronExpression ? calculateNextRun(data.cronExpression) : null;
 	const retentionPolicy = normalizeRetentionPolicy(data.retentionPolicy);
 
-	const [newSchedule] = await db
-		.insert(backupSchedulesTable)
-		.values({
-			name: data.name,
-			volumeId: volume.id,
-			repositoryId: repository.id,
-			enabled: data.enabled,
-			cronExpression: data.cronExpression,
-			retentionPolicy: retentionPolicy ?? null,
-			excludePatterns: data.excludePatterns ?? [],
-			excludeIfPresent: data.excludeIfPresent ?? [],
-			includePaths: data.includePaths ?? [],
-			includePatterns: data.includePatterns ?? [],
-			oneFileSystem: data.oneFileSystem,
-			customResticParams: data.customResticParams ?? [],
-			compressionMode: data.compressionMode ?? null,
-			backupWebhooks: data.backupWebhooks ?? null,
-			nextBackupAt: nextBackupAt,
-			shortId: generateShortId(),
-			maxRetries: data.maxRetries,
-			retryDelay: data.retryDelay,
-			organizationId,
-		})
-		.returning();
-
-	if (!newSchedule) {
-		throw new Error("Failed to create backup schedule");
-	}
-
-	return newSchedule;
+	const values = {
+		name: data.name,
+		volumeId: volume.id,
+		repositoryId: repository.id,
+		enabled: data.enabled,
+		cronExpression: data.cronExpression,
+		retentionPolicy: retentionPolicy ?? null,
+		excludePatterns: data.excludePatterns ?? [],
+		excludeIfPresent: data.excludeIfPresent ?? [],
+		includePaths: data.includePaths ?? [],
+		includePatterns: data.includePatterns ?? [],
+		oneFileSystem: data.oneFileSystem,
+		customResticParams: data.customResticParams ?? [],
+		compressionMode: data.compressionMode ?? null,
+		backupWebhooks: data.backupWebhooks ?? null,
+		nextBackupAt,
+		shortId: generateShortId(),
+		maxRetries: data.maxRetries,
+		retryDelay: data.retryDelay,
+		organizationId,
+	};
+	return insertSchedule(values);
 };
-
-const matchSchedulePrimary = ({ id, organizationId, repositoryId }: BackupSchedule) =>
-	and(
-		eq(backupSchedulesTable.id, id),
-		eq(backupSchedulesTable.organizationId, organizationId),
-		eq(backupSchedulesTable.repositoryId, repositoryId),
-	);
 
 const primaryChanged = () => new ConflictError("The primary repository changed. Reload the schedule and try again.");
 
-const updateSchedule = async (scheduleIdOrShortId: number | string, data: UpdateBackupScheduleBody) => {
-	const organizationId = getOrganizationId();
-	const schedule = await getScheduleByIdOrShortId(scheduleIdOrShortId);
+const assertMirrorCompatible = async (source: Repository, mirror: Repository) => {
+	const reason = await getMirrorIncompatibility(source, mirror);
+	if (reason) throw new BadRequestError(`Cannot mirror to ${mirror.name}: ${reason}`);
+};
 
+type ScheduleWithRepository = BackupSchedule & { repository: Repository };
+
+const validatePrimaryChange = async (schedule: ScheduleWithRepository, repository: Repository) => {
+	if (repository.id === schedule.repositoryId) return;
+	const mirrors = readMirrors(db, schedule.id);
+	if (mirrors.length && repository.agentId !== schedule.repository.agentId) {
+		throw new BadRequestError("Remove the mirrors before changing the repository machine, then add them again.");
+	}
+	await Promise.all(mirrors.map((mirror) => assertMirrorCompatible(repository, mirror.repository)));
+	return new Set(mirrors.map((mirror) => mirror.id));
+};
+
+const prepareScheduleEdit = async (schedule: ScheduleWithRepository, data: UpdateBackupScheduleBody) => {
+	const { organizationId } = schedule;
 	const enabled = data.enabled ?? schedule.enabled;
 
 	const error = validateScheduleTiming({
@@ -193,112 +185,33 @@ const updateSchedule = async (scheduleIdOrShortId: number | string, data: Update
 		if (paramError) throw new BadRequestError(paramError);
 	}
 
-	if (data.name) {
-		const existingName = await db.query.backupSchedulesTable.findFirst({
-			where: {
-				AND: [{ name: data.name }, { NOT: { id: schedule.id } }, { organizationId }],
-			},
-		});
-
-		if (existingName) {
-			throw new ConflictError("A backup schedule with this name already exists");
-		}
-	}
-
 	const repository = await repositoryQueries.findByIdOrShortId(data.repositoryId, organizationId);
 	if (!repository) {
 		throw new NotFoundError("Repository not found");
 	}
 
-	const cronExpression = data.cronExpression ?? schedule.cronExpression;
-	let nextBackupAt = schedule.nextBackupAt;
-
-	if (data.cronExpression === "") {
-		nextBackupAt = null;
-	} else if (data.cronExpression) {
-		nextBackupAt = calculateNextRun(cronExpression);
-	}
-
-	const { retentionPolicy: requestedRetentionPolicy, ...updateData } = data;
-	const retentionPolicy = normalizeRetentionPolicy(requestedRetentionPolicy);
-
-	const updateValues = {
-		...updateData,
-		repositoryId: repository.id,
-		backupWebhooks: data.backupWebhooks,
-		nextBackupAt,
-		updatedAt: Date.now(),
-	};
-
-	if (data.backupWebhooks === undefined) {
-		updateValues.backupWebhooks = schedule.backupWebhooks;
-	}
-
-	if (retentionPolicy !== undefined) {
-		Object.assign(updateValues, { retentionPolicy });
-	}
-
-	return db.transaction(
-		(tx) => {
-			const volume = tx.query.volumesTable
-				.findFirst({
-					where: { id: schedule.volumeId, organizationId },
-					columns: { agentId: true },
-				})
-				.sync();
-			if (!volume) throw new NotFoundError("Volume not found");
-			assertBackupRepositoryCompatibility(volume, repository);
-
-			if (
-				repository.agentId !== schedule.repository.agentId &&
-				tx.query.backupScheduleMirrorsTable
-					.findFirst({ where: { scheduleId: schedule.id }, columns: { id: true } })
-					.sync()
-			) {
-				throw new BadRequestError(
-					"Remove the mirrors before changing the repository machine, then add them again.",
-				);
-			}
-
-			const updated = tx
-				.update(backupSchedulesTable)
-				.set(updateValues)
-				.where(matchSchedulePrimary(schedule))
-				.returning()
-				.get();
-			if (!updated) throw primaryChanged();
-			return updated;
+	const validatedMirrors = await validatePrimaryChange(schedule, repository);
+	return {
+		repository,
+		validatedMirrors,
+		values: {
+			...data,
+			retentionPolicy: normalizeRetentionPolicy(data.retentionPolicy),
 		},
-		{ behavior: "immediate" },
-	);
+	};
+};
+
+const updateSchedule = async (scheduleIdOrShortId: number | string, data: UpdateBackupScheduleBody) => {
+	const schedule = await getScheduleByIdOrShortId(scheduleIdOrShortId);
+	const edit = await prepareScheduleEdit(schedule, data);
+	return saveScheduleEdit(schedule, edit);
 };
 
 const setScheduleEnabled = async (scheduleIdOrShortId: number | string, enabled: boolean) => {
-	const organizationId = getOrganizationId();
 	const schedule = await getScheduleByIdOrShortId(scheduleIdOrShortId);
-
 	const error = validateScheduleTiming({ cronExpression: schedule.cronExpression, enabled });
-	if (error) {
-		throw new BadRequestError(error);
-	}
-
-	const nextBackupAt = schedule.cronExpression ? calculateNextRun(schedule.cronExpression) : null;
-
-	const updated = await db
-		.update(backupSchedulesTable)
-		.set({ enabled, nextBackupAt, updatedAt: Date.now() })
-		.where(
-			and(
-				eq(backupSchedulesTable.id, schedule.id),
-				eq(backupSchedulesTable.organizationId, organizationId),
-				eq(backupSchedulesTable.cronExpression, schedule.cronExpression),
-			),
-		)
-		.returning({ id: backupSchedulesTable.id });
-
-	if (updated.length === 0) {
-		throw new ConflictError("The backup schedule changed while it was being updated. Reload and try again.");
-	}
+	if (error) throw new BadRequestError(error);
+	saveScheduleEnabled(schedule, enabled);
 };
 
 const deleteSchedule = async (scheduleIdOrShortId: number | string) => {
@@ -400,12 +313,7 @@ const updateMirrors = async (scheduleIdOrShortId: number | string, data: UpdateS
 				throw new NotFoundError(`Repository ${mirror.repositoryId} not found`);
 			}
 
-			if (repo.id === schedule.repositoryId) {
-				throw new BadRequestError("Cannot add the primary repository as a mirror");
-			}
-
-			const reason = await getMirrorIncompatibility(schedule.repository, repo);
-			if (reason) throw new BadRequestError(`Cannot mirror to ${repo.name}: ${reason}`);
+			await assertMirrorCompatible(schedule.repository, repo);
 			return { scheduleId: schedule.id, repositoryId: repo.id, enabled: mirror.enabled };
 		}),
 	);

@@ -499,6 +499,7 @@ export const backupSchedulesTable = sqliteTable(
 		compressionMode: text("compression_mode").$type<CompressionMode | null>(),
 		backupWebhooks: text("backup_webhooks", { mode: "json" }).$type<BackupWebhooks | null>(),
 		sortOrder: int("sort_order", { mode: "number" }).notNull().default(0),
+		timingRevision: int("timing_revision").notNull().default(0),
 		failureRetryCount: int("failure_retry_count").notNull().default(0),
 		maxRetries: int("max_retries").notNull().default(2),
 		retryDelay: int("retry_delay").notNull().default(900000),

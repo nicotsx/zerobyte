@@ -106,6 +106,7 @@ const normalizeImportedNames = (payload: ConfigTransferModel): ConfigTransferMod
 };
 
 const toRepositoryPlacement = (repository: ConfigTransferModel["repositories"][number]) => ({
+	id: repository.ref,
 	config: repository.config,
 	agentId: repository.machineRef === null ? LOCAL_AGENT_ID : `machine:${repository.machineRef}`,
 });
@@ -124,10 +125,6 @@ const validateMirrors = async (payload: ConfigTransferModel) => {
 		const mirrorRepository = repositoriesByRef.get(mirror.repositoryRef);
 
 		if (!primaryRepository || !mirrorRepository) {
-			throw new InvalidConfigTransferError();
-		}
-
-		if (schedule.repositoryRef === mirror.repositoryRef) {
 			throw new InvalidConfigTransferError();
 		}
 
