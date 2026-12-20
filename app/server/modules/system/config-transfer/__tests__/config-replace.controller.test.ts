@@ -9,6 +9,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { Effect } from "effect";
 import { eq } from "drizzle-orm";
 import { config } from "~/server/core/config";
+import { repositoryWithAccess } from "~/server/db/repository-access";
 import { db, sqlite } from "~/server/db/db";
 import {
 	agentsTable,
@@ -122,6 +123,7 @@ test("replacement rejects backup, retention and mirror commands prepared against
 
 	const { repository } = validated.context;
 	const mirrorRepository = await db.query.repositoriesTable.findFirst({
+		...repositoryWithAccess,
 		where: { organizationId, name: "Parity Mirror Repository" },
 	});
 	if (!mirrorRepository) throw new Error("Missing mirror");

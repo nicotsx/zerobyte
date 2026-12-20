@@ -1,3 +1,4 @@
+import { replaceRepositoryAccess } from "~/server/db/repository-access";
 import { and, eq, gt, inArray, ne } from "drizzle-orm";
 import { ConflictError } from "http-errors-enhanced";
 import { repoMutex } from "~/server/core/repository-mutex";
@@ -176,6 +177,7 @@ const importRepositories = (
 						: getRequiredId(machineIds, repository.machineRef, "machine"),
 			})
 			.run();
+		replaceRepositoryAccess(tx, { id, type: repository.config.backend }, [LOCAL_AGENT_ID, ...machineIds.values()]);
 		ids.set(repository.ref, id);
 	}
 

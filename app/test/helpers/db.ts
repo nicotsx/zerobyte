@@ -13,6 +13,8 @@ export const createTestDb = async () => {
 	const database = await import("~/server/db/db");
 
 	await database.runDbMigrations();
+	const { agentsTable } = await import("~/server/db/schema");
+	await database.db.insert(agentsTable).values({ id: "local", kind: "local", name: "Local Agent" });
 
 	process.chdir(cacheRoot);
 	try {

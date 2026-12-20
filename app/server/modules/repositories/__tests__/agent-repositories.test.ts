@@ -48,7 +48,7 @@ const insertAgentRepository = async (agentId: string, organizationId: string) =>
 		})
 		.returning();
 
-	return repository;
+	return { ...repository, allowedAgentIds: [] };
 };
 
 const createMachine = async (organizationId: string, name: string) => {

@@ -1,3 +1,5 @@
+import { repositoryWithAccess, replaceRepositoryAccess } from "~/server/db/repository-access";
+import { defaultRepositoryAccess } from "./repository-access";
 import { executionPlanner } from "~/server/execution/planner";
 import { requirePlan } from "~/server/execution/require-plan";
 import { normalizeRelativePath, validateTrustedRoot } from "../volumes/source-discovery";
@@ -108,6 +110,7 @@ const findActiveDoctorTask = (organizationId: string, repositoryShortId: string)
 const findRepository = async (shortId: ShortId) => {
 	const organizationId = getOrganizationId();
 	return await db.query.repositoriesTable.findFirst({
+		...repositoryWithAccess,
 		where: {
 			AND: [{ shortId: { eq: shortId } }, { organizationId }],
 		},
@@ -122,7 +125,10 @@ const requireRepository = async (shortId: ShortId) => {
 
 const listRepositories = async () => {
 	const organizationId = getOrganizationId();
-	const repositories = await db.query.repositoriesTable.findMany({ where: { organizationId } });
+	const repositories = await db.query.repositoriesTable.findMany({
+		...repositoryWithAccess,
+		where: { organizationId },
+	});
 
 	return presentRepositories(repositories);
 };
@@ -176,26 +182,30 @@ const createRepository = async (
 
 	const encryptedConfig = await encryptRepositoryConfig(location);
 
-	const [created] = await db
-		.insert(repositoriesTable)
-		.values({
-			id,
-			shortId,
-			name: normalizedName,
-			type: config.backend,
-			agentId,
-			config: encryptedConfig,
-			compressionMode: resolvedCompressionMode,
-			autoCheckEnabled: resolvedAutoCheckEnabled,
-			status: "unknown",
-			...bandwidth,
-			organizationId,
-		})
-		.returning();
+	const access = defaultRepositoryAccess(organizationId, config.backend, agentId);
 
-	if (!created) {
-		throw new InternalServerError("Failed to create repository");
-	}
+	const created = db.transaction((tx) => {
+		const row = tx
+			.insert(repositoriesTable)
+			.values({
+				id,
+				shortId,
+				name: normalizedName,
+				type: config.backend,
+				agentId,
+				config: encryptedConfig,
+				compressionMode: resolvedCompressionMode,
+				autoCheckEnabled: resolvedAutoCheckEnabled,
+				status: "unknown",
+				...bandwidth,
+				organizationId,
+			})
+			.returning()
+			.get();
+		if (!row) throw new InternalServerError("Failed to create repository");
+		replaceRepositoryAccess(tx, row, access);
+		return { ...row, allowedAgentIds: access };
+	});
 
 	return repoMutex.withExclusive(created, "createRepository", async () => {
 		let error: unknown = null;
@@ -634,17 +644,27 @@ const updateRepository = async (shortId: ShortId, updates: UpdateRepositoryBody)
 		updatePayload.statsUpdatedAt = null;
 	}
 
-	const [updated] = await db
-		.update(repositoriesTable)
-		.set(updatePayload)
-		.where(
-			and(eq(repositoriesTable.id, existing.id), eq(repositoriesTable.organizationId, existing.organizationId)),
-		)
-		.returning();
+	const updated = db.transaction(
+		(tx) => {
+			const row = tx
+				.update(repositoriesTable)
+				.set(updatePayload)
+				.where(
+					and(
+						eq(repositoriesTable.id, existing.id),
+						eq(repositoriesTable.organizationId, existing.organizationId),
+						eq(repositoriesTable.agentId, existing.agentId),
+					),
+				)
+				.returning({ id: repositoriesTable.id })
+				.get();
+			if (!row) throw new ConflictError("The repository changed. Reload and try again.");
+			return tx.query.repositoriesTable.findFirst({ ...repositoryWithAccess, where: { id: row.id } }).sync();
+		},
+		{ behavior: "immediate" },
+	);
 
-	if (!updated) {
-		throw new InternalServerError("Failed to update repository");
-	}
+	if (!updated) throw new ConflictError("The repository changed. Reload and try again.");
 
 	if (configChanged) {
 		cache.delByPrefix(cacheKeys.repository.all(existing.id));
@@ -678,6 +698,7 @@ const execResticCommand = async (
 			Effect.gen(function* () {
 				const existing = db.query.repositoriesTable
 					.findFirst({
+						...repositoryWithAccess,
 						where: { id: repository.id, organizationId },
 					})
 					.sync();

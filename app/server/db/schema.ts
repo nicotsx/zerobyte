@@ -355,7 +355,25 @@ export const repositoriesTable = sqliteTable(
 		index("repositories_table_agent_id_idx").on(table.agentId),
 	],
 );
-export type Repository = typeof repositoriesTable.$inferSelect;
+export const repositoryAgentAccessTable = sqliteTable(
+	"repository_agent_access",
+	{
+		repositoryId: text("repository_id")
+			.notNull()
+			.references(() => repositoriesTable.id, { onDelete: "cascade" }),
+		agentId: text("agent_id")
+			.notNull()
+			.references(() => agentsTable.id, { onDelete: "cascade" }),
+		explicitlyProvisioned: int("explicitly_provisioned", { mode: "boolean" }).notNull().default(false),
+	},
+	(table) => [
+		primaryKey({ columns: [table.repositoryId, table.agentId] }),
+		index("repository_agent_access_agent_idx").on(table.agentId, table.repositoryId),
+	],
+);
+
+export type RepositoryRow = typeof repositoriesTable.$inferSelect;
+export type Repository = RepositoryRow & { allowedAgentIds: string[] };
 export type RepositoryInsert = typeof repositoriesTable.$inferInsert;
 
 export type RepositoryLockType = "shared" | "exclusive";

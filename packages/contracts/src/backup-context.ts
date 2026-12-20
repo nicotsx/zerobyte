@@ -18,6 +18,17 @@ export const isRemoteSource = (volume: { agentId: string }) => volume.agentId !=
 
 export const isAgentRepository = (repository: { agentId: string }) => repository.agentId !== BUILT_IN_LOCAL_AGENT_ID;
 
+export const isSharedRepositoryBackend = (backend: RepositoryBackend) =>
+	["s3", "r2", "rest", "azure", "gcs", "sftp"].includes(backend);
+
+export const repositoryAgentIds = (
+	repository: RepositoryPlacement & { allowedAgentIds: readonly string[] },
+): readonly string[] =>
+	isSharedRepositoryBackend(repository.type) ? repository.allowedAgentIds : [repository.agentId];
+
+export const hasServerAccess = (repository: RepositoryPlacement & { allowedAgentIds: readonly string[] }) =>
+	repositoryAgentIds(repository).includes(BUILT_IN_LOCAL_AGENT_ID);
+
 export const INVALID_AGENT_REPOSITORY_REASON = "Only local repositories can be stored on another machine.";
 
 export const getRepositoryLocation = (repository: RepositoryPlacement): RepositoryLocation | null => {
@@ -52,5 +63,4 @@ export const getBackupRepositoryCompatibility = (
 	return { compatible: true, reason: null };
 };
 
-export const isAgentMirrorBackend = (backend: RepositoryBackend) =>
-	["s3", "r2", "rest", "azure", "gcs", "sftp"].includes(backend);
+export const isAgentMirrorBackend = isSharedRepositoryBackend;

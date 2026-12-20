@@ -1,3 +1,4 @@
+import { repositoryWithAccess } from "~/server/db/repository-access";
 import { eq } from "drizzle-orm";
 import { db } from "../../../db/db";
 import { backupScheduleMirrorsTable, type Repository } from "../../../db/schema";
@@ -6,7 +7,7 @@ import { toMessage } from "~/server/utils/errors";
 import { safeExec } from "@zerobyte/core/node";
 import { addCommonArgs, buildEnv, buildRepoUrl, cleanupTemporaryKeys } from "@zerobyte/core/restic/server";
 import { resticDeps } from "~/server/core/restic";
-import { isAgentRepository } from "@zerobyte/contracts/backup-context";
+import { hasServerAccess, isAgentRepository } from "@zerobyte/contracts/backup-context";
 
 const migrateTag = async (
 	oldTag: string,
@@ -14,10 +15,11 @@ const migrateTag = async (
 	repository: Repository,
 	scheduleName: string,
 ): Promise<string | null> => {
-	if (isAgentRepository(repository)) {
-		logger.warn(
-			`Skipping snapshot tag migration for '${scheduleName}': its repository is stored on another machine`,
-		);
+	const serverAllowed = repository.allowedAgentIds.length
+		? hasServerAccess(repository)
+		: !isAgentRepository(repository);
+	if (!serverAllowed) {
+		logger.warn(`Skipping snapshot tag migration for '${scheduleName}': the server cannot access its repository`);
 		return null;
 	}
 
@@ -51,6 +53,7 @@ const execute = async () => {
 			const newTag = schedule.shortId;
 
 			const repository = await db.query.repositoriesTable.findFirst({
+				...repositoryWithAccess,
 				where: { id: schedule.repositoryId },
 			});
 
@@ -72,6 +75,7 @@ const execute = async () => {
 
 			for (const mirror of mirrors) {
 				const mirrorRepo = await db.query.repositoriesTable.findFirst({
+					...repositoryWithAccess,
 					where: { id: mirror.repositoryId },
 				});
 

@@ -1,3 +1,4 @@
+import { repositoryWithAccess } from "~/server/db/repository-access";
 import { and, eq } from "drizzle-orm";
 import { BadRequestError, ConflictError, InternalServerError, NotFoundError } from "http-errors-enhanced";
 import { db } from "../../db/db";
@@ -206,7 +207,12 @@ const updateFilesystemVolume = async (
 					.findMany({
 						where: { organizationId: existing.organizationId, volumeId: existing.id },
 						columns: { name: true },
-						with: { repository: { columns: { agentId: true, type: true, organizationId: true } } },
+						with: {
+							repository: {
+								...repositoryWithAccess,
+								columns: { agentId: true, type: true, organizationId: true },
+							},
+						},
 					})
 					.sync();
 				const moved = { ...existing, agentId };

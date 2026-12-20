@@ -13,7 +13,10 @@ import {
 import { configTransferPayloadV1Schema } from "../v1/payload";
 import { decodeConfigTransferPayloadV2, encodeConfigTransferPayloadV2 } from "../v2/codec";
 import { configTransferPayloadV2Schema } from "../v2/payload";
-import { loadPayload, loadV2Payload, loadV3Payload } from "./config-transfer-test-helpers";
+import { migrateConfigTransferV3ToV4 } from "../v4/migrate-v3";
+import { decodeConfigTransferPayloadV4, encodeConfigTransferPayloadV4 } from "../v4/codec";
+import { configTransferPayloadV4Schema } from "../v4/payload";
+import { loadPayload, loadV2Payload, loadV3Payload, loadV4Payload } from "./config-transfer-test-helpers";
 
 type CurrentEncodedModel = Omit<ReturnType<typeof encodeCurrentConfigTransferPayload>, "version">;
 
@@ -330,6 +333,23 @@ describe("config transfer payload graph", () => {
 		const fixture = await loadV3Payload();
 
 		expect(encodeCurrentConfigTransferPayload(parseConfigTransferPayload(fixture))).toEqual(fixture);
+	});
+
+	test("migrates shared repositories to all machines in v4", async () => {
+		const migrated = migrateConfigTransferV3ToV4(parseConfigTransferPayload(await loadV3Payload()));
+		expect(migrated.repositories.map((repo) => repo.allowedMachineRefs)).toEqual([
+			[null],
+			[null],
+			["machine:1"],
+			[null, "machine:1"],
+		]);
+	});
+
+	test("round-trips machine access in the permanent v4 recovery artifact", async () => {
+		const fixture = await loadV4Payload();
+		expect(
+			encodeConfigTransferPayloadV4(decodeConfigTransferPayloadV4(configTransferPayloadV4Schema.parse(fixture))),
+		).toEqual(fixture);
 	});
 
 	test.each([

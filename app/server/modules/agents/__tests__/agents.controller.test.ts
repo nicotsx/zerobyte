@@ -64,7 +64,7 @@ describe("remote agent enrollment API", () => {
 
 		expect(response.status).toBe(200);
 		expect(response.headers.get("Cache-Control")).toBe("no-store");
-		expect(await response.json()).toEqual([]);
+		expect(await response.json()).toEqual([expect.objectContaining({ kind: "local" })]);
 
 		const list = vi.spyOn(agentsService, "listOrganizationAgents");
 		const mismatch = await app.request(`/api/v1/agents?expectedOrganizationId=${owner.organizationId}`, {

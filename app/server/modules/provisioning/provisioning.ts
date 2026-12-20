@@ -1,3 +1,4 @@
+import { repositoryWithAccess, replaceRepositoryAccess } from "~/server/db/repository-access";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { eq } from "drizzle-orm";
@@ -12,8 +13,10 @@ import { z } from "zod";
 import { withRepositoryRestic } from "../repositories/repository-restic";
 import { executionPlanner, type SourcePlacement } from "~/server/execution/planner";
 import { Result } from "effect";
+import { isSharedRepositoryBackend } from "@zerobyte/contracts/backup-context";
+import { enrolledRepositoryAgents } from "../repositories/repository-access";
 import { db } from "~/server/db/db";
-import { repositoriesTable, volumesTable, type VolumeInsert } from "~/server/db/schema";
+import { repositoriesTable, volumesTable, type Repository, type VolumeInsert } from "~/server/db/schema";
 import { LOCAL_AGENT_ID } from "~/server/modules/agents/constants";
 import { mapRepositoryConfigSecrets } from "~/server/modules/repositories/repository-config-secrets";
 import { mapVolumeConfigSecrets } from "~/server/modules/volumes/volume-config-secrets";
@@ -155,75 +158,101 @@ const encryptProvisionedVolumeConfig = async (config: BackendConfig): Promise<Ba
 	return await mapVolumeConfigSecrets(config, sealProvisionedSecret);
 };
 
-const syncProvisionedRepositories = async (repositories: ProvisionedRepository[]) => {
+const needsInitialization = (repository: Repository) =>
+	!repository.config.isExistingRepository && repository.status === "unknown" && repository.lastChecked === null;
+
+const initializeRepository = async (repository: Repository) => {
+	const result = await runEffectPromise(withRepositoryRestic(repository, (ops) => ops.init())).catch((error) => ({
+		success: false,
+		error,
+	}));
+	const error = result.success ? null : toMessage(result.error ?? "Repository initialization failed");
+	await db
+		.update(repositoriesTable)
+		.set({
+			status: error ? "error" : "healthy",
+			lastChecked: Date.now(),
+			lastError: error,
+			updatedAt: Date.now(),
+		})
+		.where(eq(repositoriesTable.id, repository.id));
+	if (error) logger.error(`Provisioned repository ${repository.name} failed to initialize: ${error}`);
+};
+
+const resolveProvisionedAccess = (repository: ProvisionedRepository, existing?: Repository) => {
+	if (!isSharedRepositoryBackend(repository.backend)) return [LOCAL_AGENT_ID];
+	if (existing && isSharedRepositoryBackend(existing.type)) return existing.allowedAgentIds;
+	return enrolledRepositoryAgents(repository.organizationId);
+};
+
+const planProvisionedRepositories = async (repositories: ProvisionedRepository[], sources: SourcePlacement[]) => {
 	const existingRepositories = await db.query.repositoriesTable.findMany({
-		where: { AND: [{ provisioningId: { isNotNull: true } }] },
+		...repositoryWithAccess,
+		where: { provisioningId: { isNotNull: true } },
 	});
-
-	for (const repository of repositories) {
+	const byId = new Map(existingRepositories.map((row) => [row.provisioningId, row]));
+	const changes = repositories.map((repository) => {
 		const provisioningId = `provisioned:${repository.organizationId}:${repository.id}`;
+		const existing = byId.get(provisioningId);
+		const allowedAgentIds = repository.delete ? [] : resolveProvisionedAccess(repository, existing);
+		return { repository, provisioningId, existing, allowedAgentIds };
+	});
+	const placements = changes
+		.filter(({ repository }) => !repository.delete)
+		.map(({ repository, allowedAgentIds }) => ({
+			organizationId: repository.organizationId,
+			agentId: LOCAL_AGENT_ID,
+			type: repository.backend,
+			allowedAgentIds,
+		}));
+	const plan = executionPlanner.preflight(sources, placements);
+	if (Result.isFailure(plan)) throw plan.failure;
+	return changes;
+};
 
+const syncProvisionedRepositories = async (changes: Awaited<ReturnType<typeof planProvisionedRepositories>>) => {
+	for (const { repository, provisioningId, existing, allowedAgentIds } of changes) {
 		if (repository.delete) {
 			await db.delete(repositoriesTable).where(eq(repositoriesTable.provisioningId, provisioningId));
 			continue;
 		}
 
-		const existing = existingRepositories.find((r) => r.provisioningId === provisioningId);
-		if (!existing) {
-			const id = Bun.randomUUIDv7();
-
-			const created = db
-				.insert(repositoriesTable)
-				.values({
-					id,
-					provisioningId: provisioningId,
-					shortId: generateShortId(),
-					name: repository.name,
-					type: repository.backend,
-					config: repository.config,
-					compressionMode: repository.compressionMode,
-					autoCheckEnabled: repository.autoCheckEnabled,
-					status: "unknown",
-					organizationId: repository.organizationId,
-				})
-				.returning()
-				.get();
-
-			if (!repository.config.isExistingRepository) {
-				const result = await runEffectPromise(withRepositoryRestic(created, (ops) => ops.init())).catch(
-					(error) => ({ success: false, error }),
-				);
-
-				await db
-					.update(repositoriesTable)
-					.set({
-						status: result.error ? "error" : "healthy",
-						lastChecked: Date.now(),
-						lastError: result.error ? toMessage(result.error) : null,
-						updatedAt: Date.now(),
-					})
-					.where(eq(repositoriesTable.id, id));
-
-				if (result.error) {
-					logger.error(
-						`Provisioned repository ${repository.name} failed to initialize: ${toMessage(result.error)}`,
-					);
-				}
-			}
-			continue;
-		}
-
-		const updatePayload = {
+		const values = {
 			name: repository.name,
+			agentId: LOCAL_AGENT_ID,
 			type: repository.backend,
 			config: repository.config,
 			compressionMode: repository.compressionMode,
 			autoCheckEnabled: repository.autoCheckEnabled,
 			organizationId: repository.organizationId,
-			updatedAt: Date.now(),
 		};
 
-		await db.update(repositoriesTable).set(updatePayload).where(eq(repositoriesTable.id, existing.id));
+		const saved = db.transaction((tx) => {
+			const row = existing
+				? tx
+						.update(repositoriesTable)
+						.set({ ...values, updatedAt: Date.now() })
+						.where(eq(repositoriesTable.id, existing.id))
+						.returning()
+						.get()
+				: tx
+						.insert(repositoriesTable)
+						.values({
+							...values,
+							id: Bun.randomUUIDv7(),
+							provisioningId,
+							shortId: generateShortId(),
+							status: "unknown",
+						})
+						.returning()
+						.get();
+
+			replaceRepositoryAccess(tx, row, allowedAgentIds);
+			return { ...row, allowedAgentIds };
+		});
+
+		if (!needsInitialization(saved)) continue;
+		await initializeRepository(saved);
 	}
 };
 
@@ -287,13 +316,6 @@ export const prepareProvisionedVolumes = async (filePath?: string) => {
 	}
 
 	const resources = await readProvisionedResourcesFile(filePath);
-	const repositories = resources.repositories
-		.filter((repo) => !repo.delete)
-		.map((repo) => ({
-			organizationId: repo.organizationId,
-			agentId: LOCAL_AGENT_ID,
-			type: repo.backend,
-		}));
 	const sources = resources.volumes
 		.filter((volume) => !volume.delete)
 		.map((volume): SourcePlacement =>
@@ -305,8 +327,7 @@ export const prepareProvisionedVolumes = async (filePath?: string) => {
 						sourceKind: "managed",
 					},
 		);
-	const plan = executionPlanner.preflight(sources, repositories);
-	if (Result.isFailure(plan)) throw plan.failure;
+	const changes = await planProvisionedRepositories(resources.repositories, sources);
 
 	for (const repository of resources.repositories) {
 		if (!repository.delete) repository.config = await encryptProvisionedRepositoryConfig(repository.config);
@@ -319,7 +340,7 @@ export const prepareProvisionedVolumes = async (filePath?: string) => {
 
 	await syncProvisionedVolumes(resources.volumes);
 	return async () => {
-		await syncProvisionedRepositories(resources.repositories);
+		await syncProvisionedRepositories(changes);
 
 		logger.info(
 			`Synchronized ${resources.repositories.length} provisioned repositor${resources.repositories.length === 1 ? "y" : "ies"} and ${resources.volumes.length} provisioned volume${resources.volumes.length === 1 ? "" : "s"}`,

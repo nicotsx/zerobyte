@@ -1,3 +1,4 @@
+import { repositoryWithAccess } from "~/server/db/repository-access";
 import { insertSchedule, matchSchedulePrimary, saveScheduleEdit, saveScheduleEnabled } from "./schedule-writes";
 import { and, eq, inArray, lt } from "drizzle-orm";
 import { NotFoundError, BadRequestError, ConflictError } from "http-errors-enhanced";
@@ -44,7 +45,7 @@ const listSchedules = async () => {
 	const organizationId = getOrganizationId();
 	const schedules = await db.query.backupSchedulesTable.findMany({
 		where: { organizationId },
-		with: { volume: true, repository: true },
+		with: { volume: true, repository: repositoryWithAccess },
 		orderBy: { sortOrder: "asc", id: "asc" },
 	});
 
@@ -229,7 +230,7 @@ const getScheduleForVolume = async (volumeIdOrShortId: number | string) => {
 		where: {
 			AND: [{ volumeId: volume.id }, { organizationId }],
 		},
-		with: { volume: true, repository: true },
+		with: { volume: true, repository: repositoryWithAccess },
 	});
 
 	if (!schedule || !schedule.volume || !schedule.repository) {
@@ -240,7 +241,9 @@ const getScheduleForVolume = async (volumeIdOrShortId: number | string) => {
 };
 
 const readMirrors = (database: Pick<typeof db, "query">, scheduleId: number) =>
-	database.query.backupScheduleMirrorsTable.findMany({ where: { scheduleId }, with: { repository: true } }).sync();
+	database.query.backupScheduleMirrorsTable
+		.findMany({ where: { scheduleId }, with: { repository: repositoryWithAccess } })
+		.sync();
 
 const getMirrors = async (scheduleIdOrShortId: number | string) => {
 	const schedule = await getScheduleByIdOrShortId(scheduleIdOrShortId);
@@ -330,6 +333,7 @@ const getMirrorCompatibility = async (scheduleIdOrShortId: number | string) => {
 	const schedule = await getScheduleByIdOrShortId(scheduleIdOrShortId);
 
 	const allRepositories = await db.query.repositoriesTable.findMany({
+		...repositoryWithAccess,
 		where: { organizationId },
 	});
 	const repos = allRepositories.filter((repo) => repo.id !== schedule.repositoryId);
@@ -383,7 +387,7 @@ const reorderSchedules = async (scheduleShortIds: ShortId[]) => {
 
 const cleanupOrphanedSchedules = async () => {
 	const schedules = await db.query.backupSchedulesTable.findMany({
-		with: { volume: true, repository: true },
+		with: { volume: true, repository: repositoryWithAccess },
 		columns: { id: true },
 	});
 
@@ -538,6 +542,7 @@ const getMirrorSyncContext = async (scheduleIdOrShortId: number | string, mirror
 	const schedule = await getScheduleByIdOrShortId(scheduleIdOrShortId);
 
 	const mirrorRepo = await db.query.repositoriesTable.findFirst({
+		...repositoryWithAccess,
 		where: {
 			AND: [{ shortId: { eq: mirrorShortId } }, { organizationId }],
 		},

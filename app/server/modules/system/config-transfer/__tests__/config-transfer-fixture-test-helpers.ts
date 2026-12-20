@@ -5,6 +5,7 @@ import {
 	backupSchedulesTable,
 	notificationDestinationsTable,
 	repositoriesTable,
+	repositoryAgentAccessTable,
 	volumesTable,
 } from "~/server/db/schema";
 import { encryptNotificationConfig } from "~/server/modules/notifications/notification-config-secrets";
@@ -74,6 +75,7 @@ export const seedConfig = async (organizationId: string) => {
 			organizationId,
 		})
 		.returning();
+	await db.insert(repositoryAgentAccessTable).values({ repositoryId: primaryRepository.id, agentId: "local" });
 	const [mirrorRepository] = await db
 		.insert(repositoriesTable)
 		.values({
