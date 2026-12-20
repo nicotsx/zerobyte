@@ -260,6 +260,7 @@ export type Volume = z.infer<typeof volumeSchema>;
 export const sourceMachineStatusSchema = z.enum(["offline", "connecting", "online", "degraded"]);
 
 export const sourceMachineSchema = z.object({
+	pendingEnrollment: z.boolean().optional(),
 	id: z.string(),
 	name: z.string(),
 	status: sourceMachineStatusSchema,

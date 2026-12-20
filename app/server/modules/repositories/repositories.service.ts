@@ -1,8 +1,18 @@
 import { repositoryWithAccess, replaceRepositoryAccess } from "~/server/db/repository-access";
-import { assertAgentAccess, defaultRepositoryAccess } from "./repository-access";
+import {
+	assertAgentAccess,
+	assertExpectedAccess,
+	assertRepositoryAccessUnchanged,
+	assertAccessPermission,
+	initialRepositoryAccess,
+	applyRepositoryAccess,
+	planRepositoryAccess,
+} from "./repository-access";
 import { executionPlanner } from "~/server/execution/planner";
 import { requirePlan } from "~/server/execution/require-plan";
 import { normalizeRelativePath, validateTrustedRoot } from "../volumes/source-discovery";
+import { assertCanManageAgents } from "../agents/agent-authorization";
+import type { AuthorizationGrant } from "../auth/authorization-grant";
 import { LOCAL_AGENT_ID } from "../agents/constants";
 import {
 	assertRepositoryOnline,
@@ -13,7 +23,13 @@ import {
 import * as os from "node:os";
 import nodePath from "node:path";
 import { and, eq } from "drizzle-orm";
-import { BadRequestError, ConflictError, InternalServerError, NotFoundError } from "http-errors-enhanced";
+import {
+	BadRequestError,
+	ConflictError,
+	ForbiddenError,
+	InternalServerError,
+	NotFoundError,
+} from "http-errors-enhanced";
 import {
 	type CompressionMode,
 	type RepositoryConfig,
@@ -158,6 +174,7 @@ const createRepository = async (
 	compressionMode?: CompressionMode,
 	autoCheckEnabled?: boolean,
 	agentId: string = LOCAL_AGENT_ID,
+	allowedAgentIds?: string[],
 ) => {
 	const organizationId = getOrganizationId();
 	const normalizedName = normalizeRequiredName(name);
@@ -178,7 +195,7 @@ const createRepository = async (
 		config.isExistingRepository ? undefined : shortId,
 	);
 	const encryptedConfig = await encryptRepositoryConfig(location);
-	const access = defaultRepositoryAccess(organizationId, config.backend, agentId);
+	const access = initialRepositoryAccess(organizationId, config.backend, agentId, allowedAgentIds);
 	assertRepositoryOnline({ organizationId, agentId, type: config.backend, allowedAgentIds: access });
 
 	const created = db.transaction((tx) => {
@@ -580,9 +597,39 @@ const refreshSnapshots = async (shortId: ShortId) => {
 	};
 };
 
-const updateRepository = async (shortId: ShortId, updates: UpdateRepositoryBody) => {
+const updateRepository = async (
+	shortId: ShortId,
+	updates: UpdateRepositoryBody,
+	request?: { grant: AuthorizationGrant; signal?: AbortSignal },
+) => {
 	const existing = await requireRepository(shortId);
 
+	const { allowedAgentIds } = updates;
+	if (!allowedAgentIds) return saveRepository(existing, updates);
+	if (request?.grant.organizationId !== existing.organizationId) throw new ForbiddenError("Forbidden");
+
+	assertAccessPermission();
+	planRepositoryAccess(db, existing, allowedAgentIds);
+	if (updates.expectedAgentIds) assertExpectedAccess(existing.allowedAgentIds, updates.expectedAgentIds);
+
+	return repoMutex.withExclusive(
+		existing,
+		"changeRepositoryAccess",
+		async () => {
+			const current = await requireRepository(shortId);
+			if (current.id !== existing.id) throw new ConflictError("The repository changed. Reload and try again.");
+			assertExpectedAccess(current.allowedAgentIds, existing.allowedAgentIds);
+			return saveRepository(current, updates, { grant: request.grant, allowedAgentIds });
+		},
+		request.signal,
+	);
+};
+
+const saveRepository = async (
+	existing: Repository,
+	updates: Omit<UpdateRepositoryBody, "allowedAgentIds" | "expectedAgentIds">,
+	access?: { grant: AuthorizationGrant; allowedAgentIds: string[] },
+) => {
 	const configResult = repositoryConfigSchema.safeParse(updates.config ?? existing.config);
 	if (!configResult.success) {
 		if (updates.config) throw new BadRequestError("Invalid repository configuration");
@@ -644,6 +691,11 @@ const updateRepository = async (shortId: ShortId, updates: UpdateRepositoryBody)
 
 	const updated = db.transaction(
 		(tx) => {
+			if (access) {
+				assertCanManageAgents(access.grant, tx);
+				assertRepositoryAccessUnchanged(existing, tx);
+				applyRepositoryAccess(tx, planRepositoryAccess(tx, existing, access.allowedAgentIds));
+			}
 			const row = tx
 				.update(repositoriesTable)
 				.set(updatePayload)
@@ -664,7 +716,7 @@ const updateRepository = async (shortId: ShortId, updates: UpdateRepositoryBody)
 
 	if (!updated) throw new ConflictError("The repository changed. Reload and try again.");
 
-	if (configChanged) {
+	if (configChanged || access) {
 		cache.delByPrefix(cacheKeys.repository.all(existing.id));
 	}
 

@@ -1,4 +1,4 @@
-import { repositoryWithAccess, replaceRepositoryAccess } from "~/server/db/repository-access";
+import { repositoryWithAccess } from "~/server/db/repository-access";
 import { useBuiltinRepositoryAgent } from "~/test/helpers/repository-agent";
 import waitForExpect from "wait-for-expect";
 import { repoMutex } from "~/server/core/repository-mutex";
@@ -224,6 +224,16 @@ describe("agent-owned repositories", () => {
 			callback,
 		);
 
+	const adminRequest = () => ({
+		grant: {
+			kind: "session" as const,
+			token: session.session.token,
+			userId: session.user.id,
+			organizationId: session.organizationId,
+			authSource: "browser-session" as const,
+		},
+	});
+
 	const createNetworkAgent = async (name: string) => {
 		const { agent, token } = await agentsService.createRemoteAgent(session.organizationId, name);
 		await agentsService.exchangeEnrollmentToken(token);
@@ -240,7 +250,13 @@ describe("agent-owned repositories", () => {
 			.spyOn(agentManager, "runResticCommand")
 			.mockReturnValueOnce(Effect.succeed({ success: true, error: null }))
 			.mockReturnValue(Effect.succeed([]));
-		const { repository } = await asAdmin(() => repositoriesService.createRepository("Network", networkConfig));
+		const { repository } = await asAdmin(() =>
+			repositoriesService.createRepository("Network", networkConfig, undefined, undefined, undefined, [
+				first.id,
+				LOCAL_AGENT_ID,
+				second.id,
+			]),
+		);
 		const saved = await db.query.repositoriesTable.findFirst({
 			...repositoryWithAccess,
 			where: { id: repository.id },
@@ -258,6 +274,54 @@ describe("agent-owned repositories", () => {
 		expect(dispatch.mock.calls.map(([id]) => id)).toEqual([LOCAL_AGENT_ID, first.id, second.id]);
 	});
 
+	test("new enrollment does not extend existing access and stale commands cannot use removed grants", async () => {
+		const first = await createNetworkAgent("Initial");
+		const dispatch = vi
+			.spyOn(agentManager, "runResticCommand")
+			.mockReturnValue(Effect.succeed({ success: true, error: null }));
+		const { repository } = await asAdmin(() => repositoriesService.createRepository("Network", networkConfig));
+		const original = await db.query.repositoriesTable.findFirst({
+			...repositoryWithAccess,
+			where: { id: repository.id },
+		});
+		if (!original) throw new Error("Missing repository");
+		const second = await createNetworkAgent("Later");
+		expect(original.allowedAgentIds).toContain(first.id);
+		expect(original.allowedAgentIds).not.toContain(second.id);
+		await asAdmin(() =>
+			repositoriesService.updateRepository(original.shortId, { allowedAgentIds: [second.id] }, adminRequest()),
+		);
+		dispatch.mockClear();
+		await expect(Effect.runPromise(withRepositoryRestic(original, (ops) => ops.snapshots()))).rejects.toThrow(
+			"access changed",
+		);
+		await expect(asAdmin(() => repositoriesService.dumpSnapshot(original.shortId, "snapshot"))).rejects.toThrow(
+			"without server access",
+		);
+		expect(dispatch).not.toHaveBeenCalled();
+	});
+
+	test("rejects unauthorized, empty, foreign, duplicate and revoked grants before dispatch", async () => {
+		const dispatch = vi.spyOn(agentManager, "runResticCommand");
+		const create = (ids: string[]) =>
+			repositoriesService.createRepository("Network", networkConfig, undefined, undefined, undefined, ids);
+		const foreign = await createMachine((await createTestSession()).organizationId, "Other");
+		const machine = await createNetworkAgent("First");
+		await expect(inOrganization(() => create([machine.id]))).rejects.toThrow("cannot change");
+		await expect(asAdmin(() => create([foreign.id]))).rejects.toThrow("Machine not found");
+		await expect(asAdmin(() => create([]))).rejects.toThrow("at least one");
+		await expect(asAdmin(() => create([machine.id, machine.id]))).rejects.toThrow("Duplicate");
+		await agentsService.revokeRemoteAgentToken(session.organizationId, machine.id);
+		await expect(asAdmin(() => create([machine.id]))).rejects.toThrow("revoked");
+		const disk = await createTestRepository({ organizationId: session.organizationId });
+		await expect(
+			asAdmin(() =>
+				repositoriesService.updateRepository(disk.shortId, { allowedAgentIds: ["local"] }, adminRequest()),
+			),
+		).rejects.toThrow("Only network");
+		expect(dispatch).not.toHaveBeenCalled();
+	});
+
 	test("a mirror copy uses only the intersection and rechecks both grants", async () => {
 		const first = await createNetworkAgent("Primary");
 		const both = await createNetworkAgent("Both");
@@ -271,7 +335,9 @@ describe("agent-owned repositories", () => {
 			both.id,
 			expect.objectContaining({ command: expect.objectContaining({ name: "restic.copy" }) }),
 		);
-		db.transaction((tx) => replaceRepositoryAccess(tx, mirror, [first.id]));
+		await asAdmin(() =>
+			repositoriesService.updateRepository(mirror.shortId, { allowedAgentIds: [first.id] }, adminRequest()),
+		);
 		await expect(Effect.runPromise(copy)).rejects.toThrow("access changed");
 		expect(dispatch).toHaveBeenCalledTimes(1);
 	});

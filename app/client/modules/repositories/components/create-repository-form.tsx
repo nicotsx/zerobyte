@@ -1,3 +1,8 @@
+import { listSourceMachinesOptions } from "~/client/api-client/@tanstack/react-query.gen";
+import { usePermissions } from "~/client/hooks/use-permissions";
+import { useQuery } from "@tanstack/react-query";
+import { isSharedRepositoryBackend } from "@zerobyte/contracts/backup-context";
+import { RepositoryAccessField } from "./repository-forms/repository-access-field";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useState } from "react";
 import { useForm, useWatch } from "react-hook-form";
@@ -50,6 +55,7 @@ const formBaseFields = {
 	name: z.string().min(2).max(32),
 	compressionMode: z.enum(COMPRESSION_MODES).optional(),
 	agentId: z.string().optional(),
+	allowedAgentIds: z.array(z.string()).optional(),
 	autoCheckEnabled: z.boolean().default(true),
 };
 
@@ -68,6 +74,10 @@ export const formSchema = z
 		sftpRepositoryConfigSchema.extend(formBaseFields),
 	])
 	.superRefine((value, ctx) => {
+		if (isSharedRepositoryBackend(value.backend) && value.allowedAgentIds?.length === 0) {
+			ctx.addIssue({ code: "custom", message: "Select at least one machine.", path: ["allowedAgentIds"] });
+		}
+
 		if (value.backend === "sftp" && !value.skipHostKeyCheck && !value.knownHosts?.trim()) {
 			ctx.addIssue({
 				code: "custom",
@@ -87,6 +97,7 @@ type Props = {
 	loading?: boolean;
 	className?: string;
 	agentName?: string | null;
+	provisioned?: boolean;
 };
 
 const defaultValuesForType = (repoBase: string) => ({
@@ -114,6 +125,7 @@ export const CreateRepositoryForm = ({
 	loading,
 	className,
 	agentName,
+	provisioned,
 }: Props) => {
 	const formDefaultValues = initialValues ?? { autoCheckEnabled: true };
 	const getConstants = useServerFn(getServerConstants);
@@ -134,6 +146,10 @@ export const CreateRepositoryForm = ({
 	const { setValue } = form;
 
 	const backend = useWatch({ control: form.control, name: "backend" });
+	const canAssign = usePermissions().can("agents.manage");
+	const showAccess = !!backend && isSharedRepositoryBackend(backend) && !provisioned && canAssign;
+	const machines = useQuery({ ...listSourceMachinesOptions(), enabled: showAccess });
+	const waitingForAccess = showAccess && !machines.data;
 	const isExisting = useWatch({ control: form.control, name: "isExistingRepository" });
 	const exactPath = mode === "update" || isExisting === true;
 	const [passwordMode, setPasswordMode] = useState<"default" | "custom">(
@@ -148,7 +164,11 @@ export const CreateRepositoryForm = ({
 		<Form {...form}>
 			<form
 				id={formId}
-				onSubmit={form.handleSubmit(onSubmit, scrollToFirstError)}
+				onSubmit={
+					waitingForAccess
+						? (event) => event.preventDefault()
+						: form.handleSubmit(onSubmit, scrollToFirstError)
+				}
 				className={cn("space-y-4", className)}
 			>
 				<FormField
@@ -187,6 +207,7 @@ export const CreateRepositoryForm = ({
 									const autoCheckEnabled = currentValues.autoCheckEnabled ?? true;
 									const resetValues = {
 										name: currentValues.name,
+										allowedAgentIds: currentValues.allowedAgentIds,
 										isExistingRepository: currentValues.isExistingRepository,
 										autoCheckEnabled,
 										...backendDefaultValues,
@@ -224,6 +245,20 @@ export const CreateRepositoryForm = ({
 						</FormItem>
 					)}
 				/>
+				{showAccess && machines.data && (
+					<RepositoryAccessField key={backend} form={form} machines={machines.data} />
+				)}
+				{waitingForAccess &&
+					(machines.isError ? (
+						<div role="alert" className="flex items-center justify-between gap-2 text-sm text-destructive">
+							Could not load repository access.
+							<Button type="button" variant="outline" onClick={() => void machines.refetch()}>
+								Retry
+							</Button>
+						</div>
+					) : (
+						<output className="text-sm text-muted-foreground">Loading repository access…</output>
+					))}
 				{backend === "local" && (
 					<LocalRepositoryForm
 						form={form}

@@ -1,4 +1,5 @@
 import { useMutation, useSuspenseQuery } from "@tanstack/react-query";
+import type { UpdateRepositoryData } from "~/client/api-client/types.gen";
 import { Database } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -47,8 +48,10 @@ const hasRiskyLocationChange = (initialConfig: RepositoryConfig, nextConfig: Rep
 
 export function EditRepositoryPage({ repositoryId }: { repositoryId: string }) {
 	const navigate = useNavigate();
-	const [showRiskConfirm, setShowRiskConfirm] = useState(false);
-	const [pendingValues, setPendingValues] = useState<RepositoryFormValues | null>(null);
+	const [pending, setPending] = useState<{
+		body: NonNullable<UpdateRepositoryData["body"]>;
+		locationChanged: boolean;
+	} | null>(null);
 
 	const { data: repository } = useSuspenseQuery({
 		...getRepositoryOptions({ path: { shortId: repositoryId } }),
@@ -58,8 +61,7 @@ export function EditRepositoryPage({ repositoryId }: { repositoryId: string }) {
 		...updateRepositoryMutation(),
 		onSuccess: async (data) => {
 			toast.success("Repository updated successfully");
-			setShowRiskConfirm(false);
-			setPendingValues(null);
+			setPending(null);
 			void navigate({ to: `/repositories/${data.shortId}` });
 		},
 		onError: (error) => {
@@ -69,6 +71,7 @@ export function EditRepositoryPage({ repositoryId }: { repositoryId: string }) {
 		},
 	});
 
+	const [initialAccess] = useState(repository.allowedAgentIds);
 	const initialConfig = repository.config as RepositoryConfig;
 	const initialCompressionMode = repository.compressionMode ?? "auto";
 	const initialAutoCheckEnabled = repository.autoCheckEnabled;
@@ -78,54 +81,36 @@ export function EditRepositoryPage({ repositoryId }: { repositoryId: string }) {
 		compressionMode: initialCompressionMode,
 		autoCheckEnabled: initialAutoCheckEnabled,
 		agentId: repository.agentId,
-	};
-
-	const submitUpdate = (values: RepositoryFormValues) => {
-		const { name, compressionMode, autoCheckEnabled, agentId: _agentId, ...config } = formSchema.parse(values);
-
-		updateRepository.mutate({
-			path: { shortId: repositoryId },
-			body: {
-				name,
-				compressionMode,
-				autoCheckEnabled,
-				config,
-			},
-		});
+		allowedAgentIds: repository.allowedAgentIds,
 	};
 
 	const handleSubmit = (values: RepositoryFormValues) => {
-		const parsedValues = formSchema.parse(values);
 		const {
-			name: _name,
-			compressionMode: _compressionMode,
-			autoCheckEnabled: _autoCheckEnabled,
+			name,
+			compressionMode,
+			autoCheckEnabled,
 			agentId: _agentId,
-			...nextConfig
-		} = parsedValues;
+			allowedAgentIds,
+			...config
+		} = formSchema.parse(values);
 
-		if (hasRiskyLocationChange(initialConfig, nextConfig)) {
-			setPendingValues(values);
-			setShowRiskConfirm(true);
+		const accessChanged =
+			allowedAgentIds &&
+			(allowedAgentIds.length !== initialAccess.length ||
+				allowedAgentIds.some((id) => !initialAccess.includes(id)));
+		const locationChanged = hasRiskyLocationChange(initialConfig, config);
+		const body = {
+			name,
+			compressionMode,
+			autoCheckEnabled,
+			config,
+			...(accessChanged && { allowedAgentIds, expectedAgentIds: initialAccess }),
+		};
+		if (accessChanged || locationChanged) {
+			setPending({ body, locationChanged });
 			return;
 		}
-
-		submitUpdate(values);
-	};
-
-	const handleSaveAnyway = () => {
-		if (!pendingValues) {
-			return;
-		}
-
-		submitUpdate(pendingValues);
-	};
-
-	const handleRiskConfirmOpenChange = (open: boolean) => {
-		setShowRiskConfirm(open);
-		if (!open) {
-			setPendingValues(null);
-		}
+		updateRepository.mutate({ path: { shortId: repositoryId }, body });
 	};
 
 	return (
@@ -157,6 +142,7 @@ export function EditRepositoryPage({ repositoryId }: { repositoryId: string }) {
 						<CreateRepositoryForm
 							mode="update"
 							agentName={repository.agentName}
+							provisioned={!!repository.provisioningId}
 							initialValues={initialValues}
 							onSubmit={handleSubmit}
 							loading={updateRepository.isPending}
@@ -174,18 +160,35 @@ export function EditRepositoryPage({ repositoryId }: { repositoryId: string }) {
 				</Card>
 			</div>
 
-			<AlertDialog open={showRiskConfirm} onOpenChange={handleRiskConfirmOpenChange}>
+			<AlertDialog
+				open={pending !== null}
+				onOpenChange={(open) => {
+					if (!open) setPending(null);
+				}}
+			>
 				<AlertDialogContent>
 					<AlertDialogHeader>
-						<AlertDialogTitle>Repository location changed</AlertDialogTitle>
+						<AlertDialogTitle>
+							{pending?.body.allowedAgentIds
+								? "Change repository access?"
+								: "Repository location changed"}
+						</AlertDialogTitle>
 						<AlertDialogDescription>
-							Changing endpoint, bucket, host, or path fields may point to a different repository
-							location. Before saving, ensure the repository already exists at the new target.
+							{pending?.body.allowedAgentIds &&
+								"Newly authorized machines can receive the repository password and storage credentials. Removing access stops future jobs on that machine but cannot revoke credentials already shared."}
+							{pending?.locationChanged &&
+								" Confirm that the existing repository is accessible at the new location."}
 						</AlertDialogDescription>
 					</AlertDialogHeader>
 					<AlertDialogFooter>
 						<AlertDialogCancel>Cancel</AlertDialogCancel>
-						<AlertDialogAction onClick={handleSaveAnyway} disabled={updateRepository.isPending}>
+						<AlertDialogAction
+							onClick={() => {
+								if (pending)
+									updateRepository.mutate({ path: { shortId: repositoryId }, body: pending.body });
+							}}
+							disabled={updateRepository.isPending}
+						>
 							Save anyway
 						</AlertDialogAction>
 					</AlertDialogFooter>

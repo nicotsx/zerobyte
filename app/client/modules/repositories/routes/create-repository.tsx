@@ -1,3 +1,5 @@
+import { BUILT_IN_LOCAL_AGENT_ID, isSharedRepositoryBackend } from "@zerobyte/contracts/backup-context";
+import { usePermissions } from "~/client/hooks/use-permissions";
 import { useMutation } from "@tanstack/react-query";
 import { Database, Plus } from "lucide-react";
 import { useId } from "react";
@@ -13,7 +15,9 @@ import { Card, CardContent, CardHeader, CardTitle } from "~/client/components/ui
 import { parseError } from "~/client/lib/errors";
 import { Alert, AlertDescription } from "~/client/components/ui/alert";
 import { useNavigate } from "@tanstack/react-router";
+
 export function CreateRepositoryPage() {
+	const canAssign = usePermissions().can("agents.manage");
 	const navigate = useNavigate();
 	const formId = useId();
 	const createRepository = useMutation({
@@ -25,7 +29,8 @@ export function CreateRepositoryPage() {
 	});
 
 	const handleSubmit = (values: RepositoryFormValues) => {
-		const { name, compressionMode, autoCheckEnabled, agentId, ...config } = formSchema.parse(values);
+		const { name, compressionMode, autoCheckEnabled, agentId, allowedAgentIds, ...config } =
+			formSchema.parse(values);
 
 		createRepository.mutate({
 			body: {
@@ -34,6 +39,10 @@ export function CreateRepositoryPage() {
 				compressionMode,
 				autoCheckEnabled,
 				agentId,
+				allowedAgentIds:
+					canAssign && isSharedRepositoryBackend(config.backend)
+						? (allowedAgentIds ?? [BUILT_IN_LOCAL_AGENT_ID])
+						: undefined,
 			},
 		});
 	};

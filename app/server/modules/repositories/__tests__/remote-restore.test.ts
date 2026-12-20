@@ -32,24 +32,27 @@ afterEach(() => {
 	vi.unstubAllEnvs();
 });
 
-const connectAgent = async (organizationId: string) => {
+const connectAgent = async (organizationId: string, behindProxy = false) => {
 	const { agent, token: enrollment } = await agentsService.createRemoteAgent(organizationId, "Recovery test");
 	const { token } = await agentsService.exchangeEnrollmentToken(enrollment);
 
 	const environment = config.environment;
+	const trustProxy = config.trustProxy;
+	config.trustProxy = behindProxy;
 	config.environment = "development";
 	vi.spyOn(config, "flags", "get").mockReturnValue({ ...config.flags, enableRemoteAgents: true });
 	const { controller } = getAgentRuntimeState();
 	const listener = listenForRemoteAgents(controller, 0);
 	onTestFinished(async () => {
 		config.environment = environment;
+		config.trustProxy = trustProxy;
 		await listener.stop();
 	});
 	const Socket = globalThis.WebSocket as unknown as {
 		new (url: string, options: Bun.WebSocketOptions): Bun.WebSocket;
 	};
 	const socket = new Socket(listener.url, {
-		headers: { authorization: `Bearer ${token}` },
+		headers: { authorization: `Bearer ${token}`, ...(behindProxy && { "x-forwarded-proto": "https" }) },
 	});
 	onTestFinished(() => socket.close());
 	await once(socket, "open");
@@ -165,9 +168,9 @@ const native = sandbox.getRestoreSandbox(bubblewrapCommand)?.kind === "bubblewra
 const requireNative = process.env.REQUIRE_NATIVE_RESTORE === "1";
 const available = Bun.which("restic") && Bun.which("rclone") && (native || process.platform === "darwin");
 
-test.skipIf(!available && !requireNative)(
-	`backs up and restores a snapshot through a remote WebSocket agent using ${linux ? "Bubblewrap" : "the container adapter"}`,
-	async () => {
+test.skipIf(!available && !requireNative).each(["built-in", "remote"])(
+	`backs up and restores through a remote WebSocket agent with %s repository execution using ${linux ? "Bubblewrap" : "the container adapter"}`,
+	async (execution) => {
 		if (requireNative) {
 			expect(native, "The Linux runner must support Bubblewrap with --bind-fd").toBe(true);
 			expect(Bun.which("restic")).toBeTruthy();
@@ -185,11 +188,13 @@ test.skipIf(!available && !requireNative)(
 		await writeFile(sibling, "other contents");
 		const cache = join(dir, "cache");
 		vi.stubEnv("RESTIC_CACHE_DIR", cache);
-		await agentsService.ensureLocalAgent();
-		await agents.startLocalAgent();
+		if (execution === "built-in") {
+			await agentsService.ensureLocalAgent();
+			await agents.startLocalAgent();
+		}
 
 		const { headers, organizationId } = await createTestSession();
-		const { agentId, socket, controller } = await connectAgent(organizationId);
+		const { agentId, socket, controller } = await connectAgent(organizationId, execution === "remote");
 		const session = createControllerSession(socket, {
 			bubblewrapCommand,
 			resticCommand: "restic",
@@ -202,19 +207,51 @@ test.skipIf(!available && !requireNative)(
 		session.onOpen();
 		expect(await Effect.runPromise(controller.waitForReady(agentId, "5 seconds"))).toBe(true);
 
+		const app = createApp();
 		const url = await serveRepository(join(dir, "repository"));
-		const password = crypto.randomUUID();
-		const init = Bun.spawn(["restic", "--repo", `rest:${url}`, "init"], {
-			env: { PATH: process.env.PATH, RESTIC_PASSWORD: password, RESTIC_CACHE_DIR: cache },
-			stderr: "pipe",
-		});
-		expect(await init.exited, await new Response(init.stderr).text()).toBe(0);
-		const repository = await createTestRepository({
-			organizationId,
-			type: "rest",
-			allowedAgentIds: ["local", agentId],
-			config: { backend: "rest", url, isExistingRepository: true, customPassword: password },
-		});
+		const createSharedRepository = async () => {
+			const peer = await connectAgent(organizationId, true);
+			const peerSession = createControllerSession(peer.socket, {
+				resticCommand: "restic",
+				trustedRoots: createTrustedRootRegistry(),
+			});
+			onTestFinished(() => peerSession.close());
+			peer.socket.onmessage = (event) => peerSession.onMessage(event.data);
+			peerSession.onOpen();
+			expect(await Effect.runPromise(controller.waitForReady(peer.agentId, "5 seconds"))).toBe(true);
+			expect(controller.isReady("local")).toBe(false);
+			const response = await app.request("/api/v1/repositories", {
+				method: "POST",
+				headers: { ...headers, "Content-Type": "application/json" },
+				body: JSON.stringify({
+					name: "Network",
+					allowedAgentIds: [peer.agentId, agentId],
+					config: { backend: "rest", url },
+				}),
+			});
+			const body = await response.json();
+			expect(response.status, JSON.stringify(body)).toBe(201);
+			peer.socket.close();
+			await vi.waitFor(() => expect(controller.isReady(peer.agentId)).toBe(false));
+			expect(controller.isReady(agentId)).toBe(true);
+			return body.repository as { id: string; shortId: string };
+		};
+
+		const createBuiltinRepository = async () => {
+			const password = crypto.randomUUID();
+			const init = Bun.spawn(["restic", "--repo", `rest:${url}`, "init"], {
+				env: { PATH: process.env.PATH, RESTIC_PASSWORD: password, RESTIC_CACHE_DIR: cache },
+				stderr: "pipe",
+			});
+			expect(await init.exited, await new Response(init.stderr).text()).toBe(0);
+			return createTestRepository({
+				organizationId,
+				type: "rest",
+				allowedAgentIds: ["local", agentId],
+				config: { backend: "rest", url, isExistingRepository: true, customPassword: password },
+			});
+		};
+		const repository = execution === "remote" ? await createSharedRepository() : await createBuiltinRepository();
 		const volume = await createTestVolume({
 			organizationId,
 			agentId,
@@ -229,7 +266,6 @@ test.skipIf(!available && !requireNative)(
 			volumeId: volume.id,
 			repositoryId: repository.id,
 		});
-		const app = createApp();
 		const backup = await app.request(`/api/v1/backups/${schedule.shortId}/run`, { method: "POST", headers });
 		expect(backup.status).toBe(202);
 		const result = await waitForTask(organizationId, (await backup.json()).taskId);

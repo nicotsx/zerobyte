@@ -54,6 +54,7 @@ export const listRepositoriesDto = describeRoute({
 export const createRepositoryBody = z.object({
 	name: z.string(),
 	agentId: z.string().optional(),
+	allowedAgentIds: z.array(z.string().min(1)).min(1).optional(),
 	compressionMode: z.enum(COMPRESSION_MODES).optional(),
 	autoCheckEnabled: z.boolean().optional(),
 	config: repositoryConfigSchema,
@@ -165,6 +166,8 @@ export const deleteRepositoryDto = describeRoute({
 });
 
 export const updateRepositoryBody = z.object({
+	expectedAgentIds: z.array(z.string().min(1)).optional(),
+	allowedAgentIds: z.array(z.string().min(1)).min(1).optional(),
 	name: z.string().optional(),
 	compressionMode: z.enum(COMPRESSION_MODES).optional(),
 	autoCheckEnabled: z.boolean().optional(),

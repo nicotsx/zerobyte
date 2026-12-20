@@ -33,9 +33,10 @@ export const LocalRepositoryForm = ({ form, exactPath, mode, repositoryBase, age
 
 	const permissions = usePermissions();
 	const onAnotherMachine = agentId !== undefined && agentId !== BUILT_IN_LOCAL_AGENT_ID;
-	const selectMachine = mode === "create" && permissions.hasRuntimeFeature("remoteAgents");
-	const machinesQuery = useQuery({ ...listSourceMachinesOptions(), enabled: selectMachine || onAnotherMachine });
+	const canSelect = mode === "create" && permissions.hasRuntimeFeature("remoteAgents");
+	const machinesQuery = useQuery({ ...listSourceMachinesOptions(), enabled: canSelect || onAnotherMachine });
 	const machines = machinesQuery.data ?? [];
+	const selectMachine = canSelect && (onAnotherMachine || machines.some(isMachineAvailable));
 	const machine = machines.find((candidate) => candidate.id === agentId);
 
 	const repositoryRoots = machine?.trustedRoots.filter((candidate) => candidate.canStoreRepository === true) ?? [];

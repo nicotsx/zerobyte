@@ -1,3 +1,4 @@
+import { listSourceMachinesQueryKey } from "~/client/api-client/@tanstack/react-query.gen";
 import { afterEach, expect, test, vi } from "vitest";
 import { HttpResponse, http, server } from "~/test/msw/server";
 import { cleanup, render, screen, userEvent } from "~/test/test-utils";
@@ -26,7 +27,7 @@ vi.mock("~/server/lib/functions/server-constants", () => ({
 
 vi.mock("~/client/hooks/use-permissions", () => ({
 	usePermissions: () => ({
-		can: () => false,
+		can: (permission: string) => permission === "agents.manage" && testState.remoteAgents,
 		hasRuntimeFeature: (feature: string) => feature === "remoteAgents" && testState.remoteAgents,
 	}),
 }));
@@ -34,7 +35,7 @@ vi.mock("~/client/hooks/use-permissions", () => ({
 vi.mock("~/client/hooks/use-system-info", () => ({
 	useSystemInfo: () => ({
 		capabilities: {
-			repositoryBackends: ["local", "s3"],
+			repositoryBackends: ["local", "s3", "rest"],
 		},
 	}),
 }));
@@ -71,6 +72,150 @@ afterEach(() => {
 	navigateMock.mockClear();
 	testState.remoteAgents = false;
 	cleanup();
+});
+
+const online = { status: "online", lastSeenAt: null, revokedAt: null, trustedRoots: [] };
+
+test("shows no access controls without other machines", async () => {
+	testState.remoteAgents = true;
+	server.use(http.get("/api/v1/volumes/source-machines", () => HttpResponse.json([])));
+	const { queryClient } = render(<CreateRepositoryPage />, { withSuspense: true });
+	await screen.findByLabelText("Name");
+	await selectBackend("S3");
+	await expect.poll(() => queryClient.getQueryData(listSourceMachinesQueryKey())).toEqual([]);
+	expect(screen.queryByText("Repository access")).toBeNull();
+	await selectBackend("Local");
+	expect(screen.queryByRole("combobox", { name: "Machine" })).toBeNull();
+});
+
+test("waits for the machine list before creating a shared repository", async () => {
+	testState.remoteAgents = true;
+	let body: unknown;
+	const machines = Promise.withResolvers<void>();
+	server.use(
+		http.get("/api/v1/volumes/source-machines", async () => {
+			await machines.promise;
+			return HttpResponse.json([{ ...online, id: "nas", name: "NAS" }]);
+		}),
+		http.post("/api/v1/repositories", async ({ request }) => {
+			body = await request.json();
+			return HttpResponse.json({ repository }, { status: 201 });
+		}),
+	);
+	render(<CreateRepositoryPage />, { withSuspense: true });
+	try {
+		await userEvent.type(await screen.findByLabelText("Name"), "Offsite");
+		await selectBackend("S3");
+		await userEvent.type(screen.getByLabelText("Endpoint"), "s3.example.com");
+		await userEvent.type(screen.getByLabelText("Bucket"), "backups");
+		await userEvent.type(screen.getByLabelText("Access Key ID"), "access");
+		await userEvent.type(screen.getByLabelText("Secret Access Key"), "secret");
+		await userEvent.click(screen.getByRole("button", { name: "Create repository" }));
+		expect(screen.getByText("Loading repository access…")).toBeDefined();
+		expect(body).toBeUndefined();
+	} finally {
+		machines.resolve();
+	}
+	await screen.findByText("Repository access");
+	await userEvent.click(screen.getByRole("button", { name: "Create repository" }));
+	await expect.poll(() => body).toMatchObject({ allowedAgentIds: ["local", "nas"] });
+});
+
+test("failed machine lookup offers a retry without changing the backend", async () => {
+	testState.remoteAgents = true;
+	server.use(http.get("/api/v1/volumes/source-machines", () => new HttpResponse(null, { status: 500 })));
+	render(<CreateRepositoryPage />, { withSuspense: true });
+	await screen.findByLabelText("Name");
+	await selectBackend("S3");
+	await screen.findByText("Could not load repository access.");
+	server.use(
+		http.get("/api/v1/volumes/source-machines", () => HttpResponse.json([{ ...online, id: "nas", name: "NAS" }])),
+	);
+	await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+	await screen.findByText("Repository access");
+});
+
+test("preselects enrolled machines and preserves explicit access across backend changes", async () => {
+	testState.remoteAgents = true;
+	let body: unknown;
+	server.use(
+		http.get("/api/v1/volumes/source-machines", () =>
+			HttpResponse.json([
+				{ ...online, id: "nas", name: "NAS" },
+				{ ...online, id: "vps", name: "VPS", status: "offline" },
+				{ ...online, id: "old", name: "Old", revokedAt: 100 },
+				{ ...online, id: "pending", name: "Pending", pendingEnrollment: true },
+			]),
+		),
+		http.post("/api/v1/repositories", async ({ request }) => {
+			body = await request.json();
+			return HttpResponse.json({ repository }, { status: 201 });
+		}),
+	);
+	render(<CreateRepositoryPage />, { withSuspense: true });
+	await userEvent.type(await screen.findByLabelText("Name"), "Offsite");
+	await selectBackend("S3");
+	const local = await screen.findByRole("checkbox", { name: "This server", checked: true });
+	expect(screen.getByRole("checkbox", { name: /NAS/, checked: true })).toBeTruthy();
+	expect(screen.queryByText("Old")).toBeNull();
+	expect(screen.queryByText("Pending")).toBeNull();
+	await userEvent.click(local);
+	await userEvent.click(screen.getByRole("checkbox", { name: /VPS/, checked: true }));
+
+	await selectBackend("REST Server");
+	expect(screen.getByRole("checkbox", { name: "This server", checked: false })).toBeTruthy();
+	expect(screen.getByRole("checkbox", { name: /VPS/, checked: false })).toBeTruthy();
+	await selectBackend("Local");
+	await selectBackend("S3");
+
+	await userEvent.type(screen.getByLabelText("Endpoint"), "s3.example.com");
+	await userEvent.type(screen.getByLabelText("Bucket"), "backups");
+	await userEvent.type(screen.getByLabelText("Access Key ID"), "access");
+	await userEvent.type(screen.getByLabelText("Secret Access Key"), "secret");
+	await userEvent.click(screen.getByRole("button", { name: "Create repository" }));
+	await expect.poll(() => body).toMatchObject({ allowedAgentIds: ["nas"], config: { backend: "s3" } });
+	expect(body).not.toHaveProperty("config.allowedAgentIds");
+});
+
+test("new agents start unchecked on edit and changing access requires confirmation", async () => {
+	testState.remoteAgents = true;
+	const config = {
+		backend: "s3",
+		endpoint: "s3.example.com",
+		bucket: "backups",
+		accessKeyId: STORED_SECRET,
+		secretAccessKey: STORED_SECRET,
+	};
+	let submittedBody: unknown;
+	server.use(
+		http.get("/api/v1/repositories/repo-1", () => HttpResponse.json({ ...repository, type: "s3", config })),
+		http.get("/api/v1/volumes/source-machines", () =>
+			HttpResponse.json([
+				{ ...online, id: "nas", name: "NAS" },
+				{ ...online, id: "other", name: "Other" },
+			]),
+		),
+		http.patch("/api/v1/repositories/repo-1", async ({ request }) => {
+			submittedBody = await request.json();
+			return HttpResponse.json({ ...repository, config });
+		}),
+	);
+	render(<EditRepositoryPage repositoryId="repo-1" />, { withSuspense: true });
+	const nas = await screen.findByRole("checkbox", { name: /NAS/, checked: false });
+	expect(screen.getByRole("checkbox", { name: "This server", checked: true })).toBeTruthy();
+	await userEvent.click(nas);
+	await userEvent.type(screen.getByLabelText("Bucket"), "-new");
+	await userEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+	expect(submittedBody).toBeUndefined();
+	expect(await screen.findByText(/Newly authorized machines.*new location/)).toBeTruthy();
+	await userEvent.click(await screen.findByRole("button", { name: "Save anyway" }));
+	await expect
+		.poll(() => submittedBody)
+		.toMatchObject({
+			allowedAgentIds: ["local", "nas"],
+			expectedAgentIds: ["local"],
+			config: { ...config, bucket: "backups-new" },
+		});
 });
 
 test("saves repository edits while preserving stored credentials", async () => {
@@ -198,14 +343,14 @@ test.each(["nas", "local"])(
 		render(<CreateRepositoryPage />, { withSuspense: true });
 		await userEvent.type(await screen.findByLabelText("Name"), "Repository 1");
 		await selectBackend("Local");
-		await userEvent.click(screen.getByRole("combobox", { name: "Machine" }));
+		await userEvent.click(await screen.findByRole("combobox", { name: "Machine" }));
 		await userEvent.click(await screen.findByRole("option", { name: "NAS · Online" }));
 		await userEvent.click(await screen.findByRole("button", { name: "Choose directory" }));
 		expect(screen.queryByText("Photos")).toBeNull();
 		await userEvent.click(screen.getByText("Backup disk"));
 		expect(screen.getByText("/{unique-id}")).toBeTruthy();
 		if (target === "local") {
-			await userEvent.click(screen.getByRole("combobox", { name: "Machine" }));
+			await userEvent.click(await screen.findByRole("combobox", { name: "Machine" }));
 			await userEvent.click(await screen.findByRole("option", { name: "This server" }));
 			expect(screen.queryByText("Backup disk")).toBeNull();
 		}

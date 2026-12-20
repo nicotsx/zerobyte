@@ -73,6 +73,7 @@ export const repositoriesController = new Hono()
 			body.compressionMode,
 			body.autoCheckEnabled,
 			body.agentId,
+			body.allowedAgentIds,
 		);
 
 		return c.json({ message: "Repository created", repository: res.repository }, 201);
@@ -284,7 +285,10 @@ export const repositoriesController = new Hono()
 	.patch("/:shortId", updateRepositoryDto, validator("json", updateRepositoryBody), async (c) => {
 		const shortId = asShortId(c.req.param("shortId"));
 		const body = c.req.valid("json");
-		const res = await repositoriesService.updateRepository(shortId, body);
+		const res = await repositoriesService.updateRepository(shortId, body, {
+			grant: c.get("authorizationGrant"),
+			signal: c.req.raw.signal,
+		});
 
 		return c.json<UpdateRepositoryDto>(res.repository, 200);
 	})
