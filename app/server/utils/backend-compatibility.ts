@@ -123,11 +123,9 @@ type MirrorRepository = { id: string; organizationId: string; agentId: string; c
 export const getMirrorIncompatibility = async (
 	source: MirrorRepository,
 	mirror: MirrorRepository,
+	planner: Pick<typeof executionPlanner, "mirror"> = executionPlanner,
 ): Promise<string | null> => {
-	const plan = executionPlanner.mirror(
-		{ ...source, type: source.config.backend },
-		{ ...mirror, type: mirror.config.backend },
-	);
+	const plan = planner.mirror({ ...source, type: source.config.backend }, { ...mirror, type: mirror.config.backend });
 	if (Result.isFailure(plan)) return plan.failure.message;
 	if (plan.success.kind === "agent") return null;
 

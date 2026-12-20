@@ -1,4 +1,5 @@
-import { z } from "zod";
+import { lsNodeSchema, lsSnapshotInfoSchema, type ResticLsResult } from "../snapshot-schemas";
+import type { z } from "zod";
 import { addCommonArgs } from "../helpers/add-common-args";
 import { buildEnv } from "../helpers/build-env";
 import { buildRepoUrl } from "../helpers/build-repo-url";
@@ -15,39 +16,6 @@ class ResticLsCommandError extends Data.TaggedError("ResticLsCommandError")<{
 	message: string;
 }> {}
 
-const lsNodeSchema = z.object({
-	name: z.string(),
-	type: z.string(),
-	path: z.string(),
-	uid: z.number().optional(),
-	gid: z.number().optional(),
-	size: z.number().optional(),
-	mode: z.number().optional(),
-	mtime: z.string().optional(),
-	atime: z.string().optional(),
-	ctime: z.string().optional(),
-	struct_type: z.literal("node"),
-});
-
-const lsSnapshotInfoSchema = z.object({
-	time: z.string(),
-	parent: z.string().optional(),
-	tree: z.string(),
-	paths: z.array(z.string()),
-	hostname: z.string(),
-	username: z.string().optional(),
-	id: z.string(),
-	short_id: z.string(),
-	struct_type: z.literal("snapshot"),
-	message_type: z.literal("snapshot"),
-});
-
-export const lsResultSchema = z.object({
-	snapshot: lsSnapshotInfoSchema.nullable(),
-	nodes: lsNodeSchema.array(),
-	pagination: z.object({ offset: z.number(), limit: z.number(), total: z.number(), hasMore: z.boolean() }),
-});
-type ResticLsResult = z.infer<typeof lsResultSchema>;
 type LsNode = z.infer<typeof lsNodeSchema>;
 type LsSnapshotInfo = z.infer<typeof lsSnapshotInfoSchema>;
 
@@ -121,7 +89,7 @@ export const ls = (
 							hasMore = true;
 						}
 					} catch {
-						// Ignore JSON parse errors for non-JSON lines
+						return;
 					}
 				},
 			});

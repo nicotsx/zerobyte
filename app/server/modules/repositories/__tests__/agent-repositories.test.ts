@@ -1,16 +1,23 @@
+import waitForExpect from "wait-for-expect";
+import { repoMutex } from "~/server/core/repository-mutex";
 import { eq } from "drizzle-orm";
 import { Effect } from "effect";
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import type { RepositoryConfig } from "@zerobyte/core/restic";
 import { REPOSITORY_BASE } from "~/server/core/constants";
-import { restic, resticDeps } from "~/server/core/restic";
+import { restic } from "~/server/core/restic";
+import { repositorySecrets } from "~/server/core/repository-secrets";
 import { withContext } from "~/server/core/request-context";
 import { db } from "~/server/db/db";
 import { agentsTable, repositoriesTable } from "~/server/db/schema";
 import { agentManager } from "~/server/modules/agents/agents-manager";
 import { agentsService } from "~/server/modules/agents/agents.service";
 import { generateShortId } from "~/server/utils/id";
+import { createTestRepository } from "~/test/helpers/repository";
 import { createTestSession } from "~/test/helpers/auth";
+import { createExecutionPlanner } from "~/server/execution/planner";
+import { LOCAL_AGENT_ID } from "../../agents/constants";
+import { createRepositoryRouter } from "../repository-restic";
 import { repositoriesService } from "../repositories.service";
 
 let session: Awaited<ReturnType<typeof createTestSession>>;
@@ -64,8 +71,8 @@ const localConfig: RepositoryConfig = { backend: "local", path: "/srv/backups" }
 const agentConfig: RepositoryConfig = { backend: "local", path: "backups", trustedRootId: "disk" };
 
 beforeEach(() => {
-	vi.spyOn(resticDeps, "getOrganizationResticPassword").mockResolvedValue("encrypted-password");
-	vi.spyOn(resticDeps, "resolveSecret").mockResolvedValue("password");
+	vi.spyOn(repositorySecrets, "getOrganizationResticPassword").mockResolvedValue("encrypted-password");
+	vi.spyOn(repositorySecrets, "resolveSecret").mockResolvedValue("password");
 	vi.spyOn(agentManager, "isAgentReady").mockReturnValue(true);
 });
 
@@ -244,6 +251,105 @@ describe("agent-owned repositories", () => {
 				),
 			),
 		).rejects.toThrow("not available for repositories stored on another machine");
+	});
+
+	test("a queued console command checks the repository location after acquiring the lock", async () => {
+		const machine = await createMachine(session.organizationId, "Archive");
+		const repository = await createTestRepository({ organizationId: session.organizationId, config: localConfig });
+		const release = await repoMutex.acquireExclusive(repository.id, "update");
+		const command = inOrganization(() =>
+			repositoriesService.execResticCommand(repository.shortId, "stats", undefined, vi.fn(), vi.fn()),
+		);
+
+		try {
+			await waitForExpect(async () => {
+				const waiter = await db.query.repositoryLockWaitersTable.findFirst({
+					where: { repositoryId: repository.id },
+				});
+				expect(waiter).toBeDefined();
+			});
+			await db
+				.update(repositoriesTable)
+				.set({ agentId: machine.id, config: agentConfig })
+				.where(eq(repositoriesTable.id, repository.id));
+		} finally {
+			release();
+		}
+
+		await expect(command).rejects.toThrow("not available for repositories stored on another machine");
+	});
+
+	test("checks a remote disk without loading server Restic and forwards cancellation", async () => {
+		const machine = await createMachine(session.organizationId, "Archive");
+		const repository = await insertAgentRepository(machine.id, session.organizationId);
+		const planner = createExecutionPlanner({
+			builtInAgent: false,
+			remoteAgents: true,
+			localVolumeHost: false,
+			serverRestic: false,
+		});
+		const router = createRepositoryRouter(planner);
+		const controller = new AbortController();
+		const result = { success: false, hasErrors: true, output: "check failed", error: "corrupt pack" };
+		const dispatch = vi.spyOn(agentManager, "runResticCommand").mockReturnValue(Effect.succeed(result));
+
+		const check = router.withRepositoryRestic(repository, (ops) => ops.check(controller.signal));
+		await expect(Effect.runPromise(check)).resolves.toEqual(result);
+		expect(dispatch).toHaveBeenCalledWith(
+			machine.id,
+			expect.objectContaining({
+				organizationId: session.organizationId,
+				command: { name: "restic.check" },
+				signal: controller.signal,
+			}),
+		);
+
+		const disk = { ...repository, agentId: LOCAL_AGENT_ID, config: localConfig };
+		const mirror = {
+			...disk,
+			id: "network-mirror",
+			type: "rest" as const,
+			config: { backend: "rest" as const, url: "https://archive.test" },
+		};
+		await expect(
+			Effect.runPromise(router.withRepositoryRestic(repository, (ops) => ops.copy(mirror, { tag: "job" }))),
+		).rejects.toThrow("requires Restic on the server");
+		await expect(Effect.runPromise(router.withRepositoryRestic(disk, (ops) => ops.init()))).rejects.toThrow(
+			"requires Restic on the server",
+		);
+		expect(() => router.snapshotDownload(disk)).toThrow("requires Restic on the server");
+		await expect(
+			Effect.runPromise(
+				router.runRepositoryConsole(disk, {
+					command: "stats",
+					onStdout: vi.fn(),
+					onStderr: vi.fn(),
+				}),
+			),
+		).rejects.toThrow("requires Restic on the server");
+		expect(dispatch).toHaveBeenCalledOnce();
+	});
+
+	test.each([
+		{ success: true },
+		{ success: false, hasErrors: false, output: "", error: "failed" },
+		{ success: true, hasErrors: true, output: "corrupt pack", error: null },
+	])("rejects inconsistent agent health without overwriting prior status (%j)", async (response) => {
+		const machine = await createMachine(session.organizationId, "Offline archive");
+		const repository = await insertAgentRepository(machine.id, session.organizationId);
+		await db
+			.update(repositoriesTable)
+			.set({ status: "error", lastError: "previous error" })
+			.where(eq(repositoriesTable.id, repository.id));
+		vi.spyOn(agentManager, "runResticCommand").mockReturnValue(Effect.succeed(response));
+
+		await expect(inOrganization(() => repositoriesService.checkHealth(repository.shortId))).rejects.toThrow(
+			"Invalid machine response for restic.check",
+		);
+		expect(await db.query.repositoriesTable.findFirst({ where: { id: repository.id } })).toMatchObject({
+			status: "error",
+			lastError: "previous error",
+		});
 	});
 
 	test("rejects malformed agent results before presenting snapshot data", async () => {

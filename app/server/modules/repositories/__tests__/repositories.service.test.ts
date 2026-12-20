@@ -13,7 +13,8 @@ import { withContext } from "~/server/core/request-context";
 import { db } from "~/server/db/db";
 import { repositoriesTable, type RepositoryInsert } from "~/server/db/schema";
 import { generateShortId } from "~/server/utils/id";
-import { restic } from "~/server/core/restic";
+import * as processes from "@zerobyte/core/node";
+import { restic, resticDeps } from "~/server/core/restic";
 import { agentManager, type RestoreExecutionResult } from "~/server/modules/agents/agents-manager";
 import { createTestSession } from "~/test/helpers/auth";
 import { createTestBackupSchedule } from "~/test/helpers/backup";
@@ -69,6 +70,30 @@ beforeAll(async () => {
 	session = await createTestSession();
 });
 
+test("console startup failure removes the temporary repository password", async ({ onTestFinished }) => {
+	const { organizationId } = session;
+	const repository = await createTestRepository(organizationId);
+	const previousCommand = resticDeps.resticCommand;
+	resticDeps.resticCommand = "/custom/bin/restic";
+	onTestFinished(() => {
+		resticDeps.resticCommand = previousCommand;
+	});
+	const failure = new Error("Failed to start Restic");
+	const spawn = vi.spyOn(processes, "safeSpawn").mockRejectedValueOnce(failure);
+	onTestFinished(() => spawn.mockRestore());
+
+	await expect(
+		withContext({ organizationId }, () =>
+			repositoriesService.execResticCommand(repository.shortId, "stats", undefined, vi.fn(), vi.fn()),
+		),
+	).rejects.toBe(failure);
+
+	expect(spawn).toHaveBeenCalledWith(expect.objectContaining({ command: "/custom/bin/restic" }));
+	const passwordFile = spawn.mock.calls[0]?.[0].env?.RESTIC_PASSWORD_FILE;
+	if (!passwordFile) throw new Error("Expected a temporary password file");
+	await expect(fs.stat(passwordFile)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
 describe("repositoriesService.createRepository", () => {
 	const initMock = vi.fn(() => Effect.succeed({ success: true, error: null }));
 
@@ -82,10 +107,8 @@ describe("repositoriesService.createRepository", () => {
 	});
 
 	test("creates a shortId-scoped repository path when using the repository base directory", async () => {
-		// arrange
 		const config: RepositoryConfig = { backend: "local", path: REPOSITORY_BASE };
 
-		// act
 		const result = await withContext({ organizationId: session.organizationId, userId: session.user.id }, () =>
 			repositoriesService.createRepository("main repo", config),
 		);
@@ -96,7 +119,6 @@ describe("repositoriesService.createRepository", () => {
 			},
 		});
 
-		// assert
 		expect(created).toBeTruthy();
 		if (!created) {
 			throw new Error("Repository should be created");
@@ -154,11 +176,9 @@ describe("repositoriesService.createRepository", () => {
 	});
 
 	test("creates a shortId-scoped repository path when using a custom directory", async () => {
-		// arrange
 		const explicitPath = `${REPOSITORY_BASE}/custom-${randomUUID()}`;
 		const config: RepositoryConfig = { backend: "local", path: explicitPath };
 
-		// act
 		const result = await withContext({ organizationId: session.organizationId, userId: session.user.id }, () =>
 			repositoriesService.createRepository("custom repo", config),
 		);
@@ -169,7 +189,6 @@ describe("repositoriesService.createRepository", () => {
 			},
 		});
 
-		// assert
 		expect(created).toBeTruthy();
 		if (!created) {
 			throw new Error("Repository should be created");
@@ -182,7 +201,6 @@ describe("repositoriesService.createRepository", () => {
 	});
 
 	test("keeps an explicit local repository path unchanged when importing existing repository", async () => {
-		// arrange
 		const explicitPath = `${REPOSITORY_BASE}/custom-${randomUUID()}`;
 		const config: RepositoryConfig = {
 			backend: "local",
@@ -192,7 +210,6 @@ describe("repositoriesService.createRepository", () => {
 
 		vi.spyOn(restic, "snapshots").mockImplementation(() => Effect.succeed([]));
 
-		// act
 		const result = await withContext({ organizationId: session.organizationId, userId: session.user.id }, () =>
 			repositoriesService.createRepository("existing repo", config),
 		);
@@ -203,7 +220,6 @@ describe("repositoriesService.createRepository", () => {
 			},
 		});
 
-		// assert
 		expect(created).toBeTruthy();
 		if (!created) {
 			throw new Error("Repository should be created");

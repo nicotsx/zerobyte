@@ -2,12 +2,23 @@ import { executionPlanner } from "~/server/execution/planner";
 import { requirePlan } from "~/server/execution/require-plan";
 import { normalizeRelativePath, validateTrustedRoot } from "../volumes/source-discovery";
 import { LOCAL_AGENT_ID } from "../agents/constants";
-import { assertAgentOnline, withRepositoryRestic } from "~/server/modules/repositories/repository-restic";
+import {
+	assertAgentOnline,
+	withRepositoryRestic,
+	snapshotDownload,
+	runRepositoryConsole,
+} from "~/server/modules/repositories/repository-restic";
 import * as os from "node:os";
 import nodePath from "node:path";
 import { and, eq } from "drizzle-orm";
 import { BadRequestError, ConflictError, InternalServerError, NotFoundError } from "http-errors-enhanced";
-import { type CompressionMode, type RepositoryConfig, repositoryConfigSchema } from "@zerobyte/core/restic";
+import {
+	type CompressionMode,
+	type RepositoryConfig,
+	type SnapshotInfo,
+	type ResticLsResult,
+	repositoryConfigSchema,
+} from "@zerobyte/core/restic";
 import { isPathWithin } from "@zerobyte/core/utils";
 import { config as appConfig } from "~/server/core/config";
 import { DATABASE_URL, RESTORE_BLOCKED_ROOTS, RESTIC_PASS_FILE } from "~/server/core/constants";
@@ -21,9 +32,6 @@ import { repositoriesTable, type Repository, type RepositoryInsert } from "../..
 import { cache, cacheKeys } from "../../utils/cache";
 import { runEffectPromise, toMessage } from "../../utils/errors";
 import { generateShortId } from "../../utils/id";
-import { addCommonArgs, buildEnv, buildRepoUrl, cleanupTemporaryKeys } from "@zerobyte/core/restic/server";
-import { restic, resticDeps } from "../../core/restic";
-import { safeSpawn } from "@zerobyte/core/node";
 import type { DumpPathKind, RestoreSnapshotBody, UpdateRepositoryBody } from "./repositories.dto";
 import { prepareSnapshotDump } from "./helpers/dump";
 import { emptyRepositoryStats, refreshStoredRepositoryStats } from "./helpers/repository-stats";
@@ -273,7 +281,7 @@ const listSnapshots = async (shortId: ShortId, backupId?: ShortId) => {
 	const repository = await requireRepository(shortId);
 
 	const cacheKey = cacheKeys.repository.snapshots(repository.id, backupId);
-	const cached = cache.get<Effect.Success<ReturnType<typeof restic.snapshots>>>(cacheKey);
+	const cached = cache.get<SnapshotInfo[]>(cacheKey);
 	if (cached) {
 		return cached;
 	}
@@ -293,8 +301,7 @@ const listSnapshotFiles = async (
 	const limit = options?.limit ?? 500;
 
 	const cacheKey = cacheKeys.repository.ls(repository.id, snapshotId, path, offset, limit);
-	type LsResult = Effect.Success<ReturnType<typeof restic.ls>>;
-	const cached = cache.get<LsResult>(cacheKey);
+	const cached = cache.get<ResticLsResult>(cacheKey);
 	if (cached?.snapshot) {
 		return {
 			snapshot: cached.snapshot,
@@ -382,7 +389,7 @@ const dumpSnapshot = async (shortId: ShortId, snapshotId: string, path?: string,
 	const organizationId = getOrganizationId();
 	const repository = await requireRepository(shortId);
 
-	requirePlan(executionPlanner.serverOperation(repository, "download"));
+	const download = snapshotDownload(repository);
 
 	const snapshot = await getRepositorySnapshot(repository, snapshotId);
 
@@ -392,8 +399,7 @@ const dumpSnapshot = async (shortId: ShortId, snapshotId: string, path?: string,
 			snapshotPaths: snapshot.paths,
 			requestedPath: path,
 		});
-		const dumpOptions: Parameters<typeof restic.dump>[2] = {
-			organizationId,
+		const dumpOptions: Parameters<typeof download>[1] = {
 			path: preparedDump.path,
 		};
 
@@ -415,9 +421,7 @@ const dumpSnapshot = async (shortId: ShortId, snapshotId: string, path?: string,
 			}
 		}
 
-		const dumpStream = await runEffectPromise(
-			restic.dump(repository.config, preparedDump.snapshotRef, dumpOptions),
-		);
+		const dumpStream = await runEffectPromise(download(preparedDump.snapshotRef, dumpOptions));
 
 		try {
 			serverEvents.emit("dump:started", {
@@ -440,7 +444,7 @@ const getRepositorySnapshot = async (repository: Repository, snapshotId: string)
 	const { shortId } = repository;
 
 	const cacheKey = cacheKeys.repository.snapshots(repository.id);
-	let snapshots = cache.get<Effect.Success<ReturnType<typeof restic.snapshots>>>(cacheKey);
+	let snapshots = cache.get<SnapshotInfo[]>(cacheKey);
 
 	if (!snapshots) {
 		snapshots = await loadSnapshots(repository, `snapshot_details:${snapshotId}`);
@@ -666,43 +670,20 @@ const execResticCommand = async (
 	const organizationId = getOrganizationId();
 	const repository = await requireRepository(shortId);
 
-	requirePlan(executionPlanner.serverOperation(repository, "console"));
-
 	return repoMutex.withExclusive(
 		repository,
 		"execResticCommand",
-		async () => {
-			const existing = await db.query.repositoriesTable.findFirst({
-				where: { id: repository.id, organizationId },
-			});
+		() =>
+			Effect.gen(function* () {
+				const existing = db.query.repositoriesTable
+					.findFirst({
+						where: { id: repository.id, organizationId },
+					})
+					.sync();
 
-			if (!existing) {
-				throw new NotFoundError("Repository not found");
-			}
-
-			const repoUrl = buildRepoUrl(existing.config);
-			const env = await buildEnv(existing.config, organizationId, resticDeps);
-
-			try {
-				const resticArgs: string[] = ["--repo", repoUrl, command];
-				if (args && args.length > 0) {
-					resticArgs.push(...args);
-				}
-				addCommonArgs(resticArgs, env, existing.config);
-
-				const result = await safeSpawn({
-					command: "restic",
-					args: resticArgs,
-					env,
-					signal,
-					onStdout,
-					onStderr,
-				});
-				return { exitCode: result.exitCode };
-			} finally {
-				await cleanupTemporaryKeys(env, resticDeps);
-			}
-		},
+				if (!existing) return yield* Effect.fail(new NotFoundError("Repository not found"));
+				return yield* runRepositoryConsole(existing, { command, args, onStdout, onStderr, signal });
+			}),
 		signal,
 	);
 };
