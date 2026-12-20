@@ -331,6 +331,54 @@ test("controller mounts, checks and unmounts managed backends without a connecte
 	});
 });
 
+test("an SFTP inspection timeout after unmount persists the failed remount", async () => {
+	const { organizationId } = await createTestSession();
+	const volume = await createTestVolume({
+		organizationId,
+		status: "mounted",
+		type: "sftp",
+		config: {
+			backend: "sftp",
+			host: "nas",
+			port: 22,
+			username: "backup",
+			path: "/data",
+			skipHostKeyCheck: false,
+			allowLegacySshRsa: false,
+			allowUnsafeSymlinkTargets: false,
+		},
+	});
+	const mountPath = getVolumePath(volume);
+	const inspection = Promise.withResolvers<string>();
+	vi.spyOn(os, "platform").mockReturnValue("linux");
+	vi.spyOn(fs, "readFile")
+		.mockResolvedValueOnce(`36 25 0:32 / ${mountPath} rw - fuse.sshfs nas:/data rw`)
+		.mockReturnValueOnce(inspection.promise);
+	vi.spyOn(fs, "unlink").mockResolvedValue();
+	vi.spyOn(fs, "rmdir").mockResolvedValue();
+	const mkdir = vi.spyOn(fs, "mkdir").mockResolvedValue(undefined);
+	const execute = vi.spyOn(nodeRuntime, "safeExec").mockResolvedValue({
+		exitCode: 0,
+		stdout: "",
+		stderr: "",
+		timedOut: false,
+	});
+	vi.useFakeTimers();
+
+	await withContext({ organizationId }, async () => {
+		const error = `SFTP health check timed out after ${OPERATION_TIMEOUT}ms`;
+		const result = expect(volumeService.mountVolume(volume.shortId)).resolves.toEqual({ status: "error", error });
+		await vi.advanceTimersByTimeAsync(OPERATION_TIMEOUT);
+		await result;
+		inspection.resolve("");
+		await vi.advanceTimersByTimeAsync(0);
+
+		expect(execute.mock.calls.map(([request]) => request.command)).toEqual(["umount"]);
+		expect(mkdir).not.toHaveBeenCalled();
+		expect(await findVolume(volume.shortId)).toMatchObject({ status: "error", lastError: error });
+	});
+});
+
 test("automatic rclone recovery defers timed-out listings even after the error is persisted", async () => {
 	const { organizationId } = await createTestSession();
 	const volume = await createTestVolume({
