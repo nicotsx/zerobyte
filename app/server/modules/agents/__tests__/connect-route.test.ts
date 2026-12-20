@@ -1,5 +1,4 @@
 import { Effect } from "effect";
-import { fromPartial } from "@total-typescript/shoehorn";
 import { AGENT_PROTOCOL_VERSION } from "@zerobyte/contracts/agent-protocol";
 import { beforeEach, expect, test, vi } from "vitest";
 import { createAgentMessage } from "@zerobyte/contracts/agent-protocol";
@@ -75,8 +74,6 @@ beforeEach(() => {
 });
 
 const startController = async () => {
-	vi.spyOn(Bun, "serve").mockReturnValue(fromPartial({ port: 4567, stop: vi.fn(async () => undefined) }));
-
 	const { createAgentController } = await import("../controller/server");
 	const controller = createAgentController(vi.fn());
 

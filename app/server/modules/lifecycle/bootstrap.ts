@@ -1,5 +1,5 @@
 import { runDbMigrations } from "../../db/db";
-import { startAgentController, startLocalAgent, stopAgentController } from "../agents/agents-manager";
+import { startAgentController, startLocalAgent, stopAgentController } from "../agents/lifecycle";
 import { agentsService } from "../agents/agents.service";
 import { runMigrations } from "./migrations";
 import { prepareStartup, activateScheduledJobs } from "./startup";

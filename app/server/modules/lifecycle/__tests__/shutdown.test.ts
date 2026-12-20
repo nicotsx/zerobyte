@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { Scheduler } from "../../../core/scheduler";
-import * as agentsModule from "../../agents/agents-manager";
+import * as agentsModule from "../../agents/lifecycle";
 import { createTestVolume } from "~/test/helpers/volume";
 import { db } from "~/server/db/db";
 import { volumeService } from "~/server/modules/volumes/volume.service";

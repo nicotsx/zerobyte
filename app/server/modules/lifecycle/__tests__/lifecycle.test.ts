@@ -24,7 +24,7 @@ vi.mock("../../../db/db", () => ({
 vi.mock("../../../core/scheduler", () => ({ Scheduler: { stop: mocks.stopScheduler } }));
 vi.mock("../../volumes/volume.service", () => ({ volumeService: { unmountVolume: mocks.unmountVolume } }));
 
-vi.mock("../../agents/agents-manager", () => ({
+vi.mock("../../agents/lifecycle", () => ({
 	startAgentController: mocks.startAgentController,
 	startLocalAgent: mocks.startLocalAgent,
 	stopAgentController: mocks.stopAgentController,

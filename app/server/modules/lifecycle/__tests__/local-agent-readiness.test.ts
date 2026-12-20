@@ -21,7 +21,7 @@ vi.mock("../migrations", () => ({ runMigrations: async () => undefined }));
 vi.mock("../../agents/agents.service", () => ({
 	agentsService: { ensureLocalAgent: async () => undefined, markStaleRemoteAgentsOffline: async () => undefined },
 }));
-vi.mock("../../agents/agents-manager", () => mocks);
+vi.mock("../../agents/lifecycle", () => mocks);
 vi.mock("../startup", () => ({
 	prepareStartup: mocks.prepareStartup,
 	activateScheduledJobs: mocks.activateScheduledJobs,

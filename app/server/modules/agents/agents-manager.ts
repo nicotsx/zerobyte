@@ -5,22 +5,21 @@ import type {
 	FilesystemCommand,
 	FilesystemCommandResult,
 } from "@zerobyte/contracts/agent-protocol";
-import { Cause, Data, Deferred, Effect, Exit, Fiber } from "effect";
+import { Data, Effect } from "effect";
 import { ServiceUnavailableError } from "http-errors-enhanced";
 import { runEffectPromise, toMessage } from "../../utils/errors";
 import { createAgentController, type AgentController, type AgentManagerEvent } from "./controller/server";
 import { AgentSessionClosed, type ResticCommandRequest } from "./controller/connection";
-import { AGENT_OFFLINE_MESSAGE, LOCAL_AGENT_ID } from "./constants";
-import { spawnLocalAgentProcess, stopLocalAgentProcess, waitForLocalAgentExit } from "./local/process";
+import { AGENT_OFFLINE_MESSAGE } from "./constants";
 import {
-	type AgentRuntimeState,
+	getAgentRuntimeState,
 	type BackupExecutionProgress,
 	type BackupExecutionResult,
 	type RestoreExecutionProgress,
 	type RestoreExecutionResult,
 } from "./helpers/runtime-state";
-import { getAgentRuntimeState } from "./helpers/runtime-state";
 import { agentsService } from "./agents.service";
+
 export type {
 	BackupExecutionProgress,
 	BackupExecutionResult,
@@ -355,25 +354,6 @@ export const getAgentController = (): AgentController => {
 	return runtime.controller;
 };
 
-export const startAgentController = () =>
-	runEffectPromise(getAgentRuntimeState().lifecycleSemaphore.withPermits(1)(getAgentController().start));
-
-export const stopAgentController = () => {
-	const runtime = getAgentRuntimeState();
-
-	return runEffectPromise(
-		runtime.lifecycleSemaphore.withPermits(1)(
-			Effect.gen(function* () {
-				const localStop = yield* Effect.exit(stopLocalAgentRuntime(runtime));
-
-				yield* getAgentController().stop;
-
-				if (Exit.isFailure(localStop)) return yield* Effect.failCause(localStop.cause);
-			}),
-		),
-	);
-};
-
 export class AgentUnavailable extends Data.TaggedError("AgentUnavailable")<{ message: string }> {}
 export class AgentCommandFailed extends Data.TaggedError("AgentCommandFailed")<{ message: string }> {}
 
@@ -539,130 +519,4 @@ export const agentManager = {
 		mutateRemoteAgent(agentId, () => agentsService.rotateRemoteAgentToken(organizationId, agentId)),
 	revokeRemoteAgentToken: (organizationId: string, agentId: string) =>
 		mutateRemoteAgent(agentId, () => agentsService.revokeRemoteAgentToken(organizationId, agentId)),
-};
-
-const runLocalAgent = (runtime: AgentRuntimeState, controllerUrl: string, ready: Deferred.Deferred<void, Error>) =>
-	Effect.scoped(
-		Effect.gen(function* () {
-			const agentProcess = yield* spawnLocalAgentProcess(runtime, controllerUrl);
-
-			const isReady = yield* Effect.raceFirst(
-				getAgentController().waitForReady(LOCAL_AGENT_ID, "10 seconds"),
-				agentProcess.exited.pipe(
-					Effect.andThen(Effect.fail(new Error("Local agent exited before becoming ready"))),
-				),
-			);
-
-			if (!isReady) {
-				return yield* Effect.fail(new Error("Local agent did not become ready before startup"));
-			}
-			yield* Deferred.succeed(ready, undefined);
-
-			yield* agentProcess.exited;
-		}),
-	);
-
-const stopLocalAgentRuntime = (runtime: AgentRuntimeState) =>
-	Effect.gen(function* () {
-		const supervisor = runtime.localAgentSupervisor;
-		if (supervisor) {
-			const completed = supervisor.fiber.pollUnsafe();
-			yield* Fiber.interrupt(supervisor.fiber);
-			const result = yield* Fiber.await(supervisor.fiber);
-			runtime.localAgentSupervisor = null;
-
-			if (completed === undefined && Exit.isFailure(result) && !Cause.hasInterruptsOnly(result.cause)) {
-				return yield* Effect.failCause(result.cause);
-			}
-		}
-
-		const child = runtime.localAgent;
-		if (child) {
-			yield* stopLocalAgentProcess(child);
-			runtime.localAgent = null;
-		}
-	});
-
-const refreshLocalAgentReadiness = (readiness: { current: Deferred.Deferred<void, Error> }) =>
-	Effect.gen(function* () {
-		if (yield* Deferred.isDone(readiness.current)) {
-			readiness.current = yield* Deferred.make<void, Error>();
-		}
-
-		return readiness.current;
-	});
-
-export const startLocalAgent = () => {
-	const runtime = getAgentRuntimeState();
-	const start = runtime.lifecycleSemaphore.withPermits(1)(
-		Effect.gen(function* () {
-			const supervisor = runtime.localAgentSupervisor;
-			if (supervisor && supervisor.fiber.pollUnsafe() === undefined) {
-				const child = runtime.localAgent;
-				if (!child || child.exitCode !== null || child.signalCode !== null) {
-					return yield* refreshLocalAgentReadiness(supervisor.readiness);
-				}
-
-				return supervisor.readiness.current;
-			}
-
-			yield* stopLocalAgentRuntime(runtime);
-
-			const controllerUrl = getAgentController().getControllerUrl();
-
-			if (!controllerUrl) {
-				return yield* Effect.fail(
-					new Error(`startLocalAgent cannot spawn ${LOCAL_AGENT_ID} because the controller is not running`),
-				);
-			}
-
-			const readiness = { current: yield* Deferred.make<void, Error>() };
-			const restart = Effect.gen(function* () {
-				const ready = yield* runtime.lifecycleSemaphore.withPermits(1)(refreshLocalAgentReadiness(readiness));
-
-				yield* Effect.sleep(1_000);
-				yield* runLocalAgent(runtime, controllerUrl, ready);
-			}).pipe(
-				Effect.catchCause((cause) => {
-					if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause);
-
-					return Effect.gen(function* () {
-						yield* logger.effect.error(`Failed to restart local agent: ${toMessage(Cause.squash(cause))}`);
-						if (runtime.localAgent) {
-							yield* waitForLocalAgentExit(runtime.localAgent);
-							yield* stopLocalAgentProcess(runtime.localAgent);
-							runtime.localAgent = null;
-						}
-					});
-				}),
-			);
-			const fiber = yield* Effect.forkDetach(
-				runLocalAgent(runtime, controllerUrl, readiness.current).pipe(
-					Effect.andThen(Effect.forever(restart)),
-					Effect.onExit((exit) => {
-						if (Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause)) {
-							return Deferred.failCause(readiness.current, exit.cause);
-						}
-
-						return Deferred.fail(
-							readiness.current,
-							new Error("Local agent startup was interrupted by shutdown"),
-						);
-					}),
-				),
-			);
-			runtime.localAgentSupervisor = { fiber, readiness };
-
-			return readiness.current;
-		}),
-	);
-
-	return runEffectPromise(start.pipe(Effect.flatMap(Deferred.await)));
-};
-
-// fallow-ignore-next-line unused-export
-export const stopLocalAgent = () => {
-	const runtime = getAgentRuntimeState();
-
-	return runEffectPromise(runtime.lifecycleSemaphore.withPermits(1)(stopLocalAgentRuntime(runtime)));
 };

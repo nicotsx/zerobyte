@@ -23,6 +23,7 @@ import {
 import { createTrustedRootRegistry, getTrustedRootDescriptors } from "../../../../../apps/agent/src/trusted-roots";
 import type { AgentConnectionData, ResticCommandRequest } from "../controller/connection";
 import type { AgentController } from "../controller/server";
+import { listenForLocalAgent } from "../local/listener";
 import type { AgentIdentity } from "../helpers/tokens";
 import { LOCAL_AGENT_ID, LOCAL_AGENT_KIND, LOCAL_AGENT_NAME } from "../constants";
 
@@ -196,48 +197,51 @@ describe("Local listener", () => {
 	const fetchWith = async (headers?: HeadersInit) => {
 		const { serve } = mockServe(4567);
 		const { controller } = await startController();
+		const listener = listenForLocalAgent(controller);
 		const upgrade = vi.fn(() => true);
 		const srv = fromPartial<Parameters<CapturedFetch>[1]>({ upgrade });
-		const request = new Request("http://localhost:3001/agent", { headers });
+		const request = new Request("http://localhost:3001/", { headers });
 		const response = invokeFetch(serve.mock.calls[0]?.[0].fetch, request, srv);
 
-		return { controller, response, upgrade };
+		return { controller, listener, response, upgrade };
 	};
 
 	test("rejects requests without a bearer token", async () => {
-		const { controller, response, upgrade } = await fetchWith();
+		const { controller, listener, response, upgrade } = await fetchWith();
 
 		expect((await response)?.status).toBe(401);
 		expect(await (await response)?.text()).toBe("Missing token");
 		expect(upgrade).not.toHaveBeenCalled();
 
+		await listener.stop();
 		await run(controller.stop);
 	});
 
 	test("rejects invalid bearer tokens", async () => {
 		tokenMocks.validateLocalAgentToken.mockResolvedValue(null);
 
-		const { controller, response, upgrade } = await fetchWith({ authorization: "Bearer bad-token" });
+		const { controller, listener, response, upgrade } = await fetchWith({ authorization: "Bearer bad-token" });
 
-		expect(controller.getControllerUrl()).toBe("ws://127.0.0.1:4567");
+		expect(listener.url).toBe("ws://127.0.0.1:4567/");
 		expect((await response)?.status).toBe(401);
 		expect(tokenMocks.validateLocalAgentToken).toHaveBeenCalledWith("bad-token");
 		expect(upgrade).not.toHaveBeenCalled();
 
+		await listener.stop();
 		await run(controller.stop);
-		expect(controller.getControllerUrl()).toBeNull();
 	});
 
 	test("upgrades valid tokens with the identity and a fresh connection id", async () => {
 		tokenMocks.validateLocalAgentToken.mockResolvedValue(localIdentity);
 
-		const { controller, response, upgrade } = await fetchWith({ authorization: "Bearer valid-token" });
+		const { controller, listener, response, upgrade } = await fetchWith({ authorization: "Bearer valid-token" });
 
 		expect(await response).toBeUndefined();
 		expect(upgrade).toHaveBeenCalledWith(expect.any(Request), {
 			data: { ...localIdentity, id: expect.any(String) },
 		});
 
+		await listener.stop();
 		await run(controller.stop);
 	});
 
@@ -251,26 +255,30 @@ describe("Local listener", () => {
 
 		const { serve, stop } = mockServe();
 		const { controller } = await startController();
+		const listener = listenForLocalAgent(controller);
 		const upgrade = vi.fn(() => true);
 		const srv = fromPartial<Parameters<CapturedFetch>[1]>({ upgrade });
-		const request = new Request("http://localhost:3001/agent", {
+		const request = new Request("http://localhost:3001/", {
 			headers: { authorization: "Bearer valid-token" },
 		});
 
 		const response = invokeFetch(serve.mock.calls[0]?.[0].fetch, request, srv);
 
 		await vi.waitFor(() => expect(tokenMocks.validateLocalAgentToken).toHaveBeenCalledOnce());
-		await run(controller.stop);
+		await listener.stop();
+		expect(controller.isRunning()).toBe(true);
 		validation.resolve();
 
 		expect((await response)?.status).toBe(503);
 		expect(upgrade).not.toHaveBeenCalled();
 		expect(stop).toHaveBeenCalledOnce();
+		await run(controller.stop);
 	});
 
 	test("socket handlers drive registration, readiness, liveness, and disconnect", async () => {
 		const { serve, stop } = mockServe();
 		const { controller } = await startController();
+		const listener = listenForLocalAgent(controller);
 		const websocket = serve.mock.calls[0]?.[0].websocket;
 		const socket = createSocket("connection-1");
 
@@ -280,6 +288,7 @@ describe("Local listener", () => {
 		await websocket?.message?.(fromPartial(socket), createAgentMessage("heartbeat.pong", { sentAt: 123 }));
 		await vi.waitFor(() => expect(agentsServiceMocks.markAgentSeen).toHaveBeenCalled());
 		await websocket?.close?.(fromPartial(socket), 1000, "done");
+		await listener.stop();
 		await run(controller.stop);
 
 		expect(agentsServiceMocks.markAgentConnecting).toHaveBeenCalledWith(socket.data);
@@ -296,12 +305,13 @@ describe("Local listener", () => {
 		);
 		expect(agentsServiceMocks.markAgentSeen).toHaveBeenCalledWith(socket.data, expect.any(Number));
 		expect(agentsServiceMocks.markAgentOffline).toHaveBeenCalledWith(socket.data);
-		expect(stop).toHaveBeenCalledWith(false);
+		expect(stop).toHaveBeenCalledWith(true);
 	});
 
 	test("binary messages close the socket without reaching the connection", async () => {
 		const { serve } = mockServe();
 		const { controller } = await startController();
+		const listener = listenForLocalAgent(controller);
 		const websocket = serve.mock.calls[0]?.[0].websocket;
 		const socket = createSocket("binary-connection");
 
@@ -310,6 +320,7 @@ describe("Local listener", () => {
 
 		expect(socket.close).toHaveBeenCalledWith(1003, "text_messages_only");
 
+		await listener.stop();
 		await run(controller.stop);
 	});
 });
@@ -320,8 +331,6 @@ describe("Protocol and liveness", () => {
 		[SUPPORTED_AGENT_PROTOCOL_MAX_VERSION + 1, "agent_too_new"],
 		[AGENT_PROTOCOL_VERSION, "invalid_agent_ready"],
 	] as const)("rejects incompatible protocol %s before accepting capabilities", async (protocolVersion, reason) => {
-		mockServe();
-
 		const { controller, onEvent } = await startController();
 		const socket = createSocket("incompatible-agent");
 
@@ -362,8 +371,6 @@ describe("Protocol and liveness", () => {
 		["malformed", null],
 		["incompatible", { protocolVersion: SUPPORTED_AGENT_PROTOCOL_MAX_VERSION + 1 }],
 	])("closes a ready connection on a second %s readiness frame", async (_, payload) => {
-		mockServe();
-
 		const { controller } = await startController();
 		const socket = createSocket("duplicate-ready");
 
@@ -385,8 +392,6 @@ describe("Protocol and liveness", () => {
 
 	test("keeps the connection unavailable if the credential changes before readiness", async () => {
 		agentsServiceMocks.markAgentOnline.mockResolvedValueOnce(undefined);
-		mockServe();
-
 		const { controller } = await startController();
 		const socket = createSocket("credential-changed-before-ready");
 
@@ -402,8 +407,6 @@ describe("Protocol and liveness", () => {
 	});
 
 	test("rejects operational messages before agent.ready", async () => {
-		mockServe();
-
 		const { controller, onEvent } = await startController();
 		const socket = createSocket("not-ready-agent");
 
@@ -427,8 +430,6 @@ describe("Protocol and liveness", () => {
 	});
 
 	test("ignores invalid messages after startup and forwards later backup progress", async () => {
-		mockServe();
-
 		const { controller, onEvent } = await startController();
 		const socket = createSocket("ready-agent");
 		const progress = {
@@ -469,8 +470,6 @@ describe("Protocol and liveness", () => {
 	});
 
 	test("forwards restore events with agent metadata", async () => {
-		mockServe();
-
 		const { controller, onEvent } = await startController();
 		const socket = createSocket("restore-agent");
 
@@ -509,8 +508,6 @@ describe("Protocol and liveness", () => {
 		vi.useFakeTimers({
 			toFake: ["Date", "performance", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
 		});
-		mockServe();
-
 		const { controller, onEvent } = await startController();
 		const socket = createSocket("timeout-agent");
 
@@ -543,8 +540,6 @@ describe("Protocol and liveness", () => {
 			vi.useFakeTimers({
 				toFake: ["Date", "performance", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
 			});
-			mockServe();
-
 			const { controller } = await startController();
 			const socket = createSocket("busy-controller");
 			const startedAt = Date.now();
@@ -588,8 +583,6 @@ describe("Protocol and liveness", () => {
 		vi.useFakeTimers({
 			toFake: ["Date", "performance", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
 		});
-		mockServe();
-
 		const { controller } = await startController();
 		const socket = createSocket("unresponsive-after-stall");
 		const startedAt = Date.now();
@@ -630,8 +623,6 @@ describe("Protocol and liveness", () => {
 			vi.spyOn(performance, "now").mockImplementation(() => Date.now() - startedAt);
 		}
 
-		mockServe();
-
 		const { controller } = await startController();
 		const socket = createSocket("delayed-diagnostics");
 
@@ -668,8 +659,6 @@ describe("Protocol and liveness", () => {
 			vi.useFakeTimers({
 				toFake: ["Date", "performance", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
 			});
-			mockServe();
-
 			const { controller } = await startController();
 			const socket = createSocket("clock-independent-timeout");
 
@@ -697,8 +686,6 @@ describe("Protocol and liveness", () => {
 		vi.useFakeTimers({
 			toFake: ["Date", "performance", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
 		});
-		mockServe();
-
 		const { controller } = await startController();
 		const socket = createSocket("clock-independent-startup");
 
@@ -718,8 +705,6 @@ describe("Protocol and liveness", () => {
 		vi.useFakeTimers({
 			toFake: ["Date", "performance", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
 		});
-		mockServe();
-
 		const { controller } = await startController();
 		const socket = createSocket("live-agent");
 
@@ -780,7 +765,6 @@ describe("Dispatch", () => {
 	} satisfies AgentConnectionData;
 
 	test("disabling remote agents blocks dispatch on an existing connection", async () => {
-		mockServe();
 		const { controller } = await startController();
 		const { config } = await import("../../../core/config");
 		const socket = createSocket(remoteData.id, remoteData.agentId);
@@ -806,7 +790,6 @@ describe("Dispatch", () => {
 	test.each([true, undefined] as const)(
 		"checks original paths only with a compatible agent (checkRestore=%s)",
 		async (checkRestore) => {
-			mockServe();
 			const { controller } = await startController();
 			const socket = createSocket(remoteData.id, remoteData.agentId);
 			const command = { name: "filesystem.checkRestore", paths: ["/photos"] } satisfies FilesystemCommand;
@@ -848,8 +831,6 @@ describe("Dispatch", () => {
 	);
 
 	test("dispatches filesystem commands for advertised remote roots", async () => {
-		mockServe();
-
 		const { controller } = await startController();
 		const rootPath = fs.mkdtempSync(path.join(os.tmpdir(), "zerobyte-runtime-dispatch-"));
 
@@ -910,8 +891,6 @@ describe("Dispatch", () => {
 	] as const)(
 		"dispatches filesystem sources only when their root is advertised: agentKind=%s, advertised=%s",
 		async (agentKind, advertised) => {
-			mockServe();
-
 			const { controller } = await startController();
 			const data: AgentConnectionData =
 				agentKind === "local" ? { ...remoteData, agentKind, organizationId: null } : remoteData;
@@ -954,8 +933,6 @@ describe("Dispatch", () => {
 	);
 
 	test.each(["disconnect", "shutdown"] as const)("%s rejects an unanswered filesystem command", async (action) => {
-		mockServe();
-
 		const { controller } = await startController();
 		const socket = createSocket("connection-pending-command");
 
@@ -980,8 +957,6 @@ describe("Dispatch", () => {
 	});
 
 	test("an old connection cannot complete the replacement connection's command", async () => {
-		mockServe();
-
 		const { controller } = await startController();
 		const oldSocket = createSocket("connection-old");
 		const newSocket = createSocket("connection-new");
@@ -1054,7 +1029,6 @@ describe("Restic commands", () => {
 	] as const)(
 		"gates mirror credentials on %s transport and mirror capability %s",
 		async (connectionSecurity, repositoryMirror, allowed) => {
-			mockServe();
 			const { controller } = await startController();
 			const socket = createSocket(remoteData.id, remoteData.agentId);
 			await connect(controller, socket, { ...remoteData, connectionSecurity });
@@ -1092,8 +1066,6 @@ describe("Restic commands", () => {
 	);
 
 	test("sends the command to the owning agent and resolves with the decoded result", async () => {
-		mockServe();
-
 		const { controller } = await startController();
 		const socket = createSocket(remoteData.id, remoteData.agentId);
 
@@ -1116,8 +1088,6 @@ describe("Restic commands", () => {
 	});
 
 	test("acks each chunk and reassembles chunked results before decoding them", async () => {
-		mockServe();
-
 		const { controller } = await startController();
 		const socket = createSocket(remoteData.id, remoteData.agentId);
 
@@ -1143,7 +1113,6 @@ describe("Restic commands", () => {
 	});
 
 	test("cancels the producer when accumulated chunks exceed the 64 Mi character limit", async () => {
-		mockServe();
 		const { controller } = await startController();
 		const socket = createSocket(remoteData.id, remoteData.agentId);
 		await startRemoteAgent(controller, socket);
@@ -1177,7 +1146,6 @@ describe("Restic commands", () => {
 	});
 
 	test("rejects incomplete JSON and ignores late results while the next command runs", async () => {
-		mockServe();
 		const { controller } = await startController();
 		const socket = createSocket(remoteData.id, remoteData.agentId);
 		await startRemoteAgent(controller, socket);
@@ -1201,8 +1169,6 @@ describe("Restic commands", () => {
 		{ resticExitCode: 11, expectedName: "ResticLockError" },
 		{ resticExitCode: 12, expectedName: "ResticError" },
 	])("recreates restic exit code $resticExitCode as a restic error", async ({ resticExitCode, expectedName }) => {
-		mockServe();
-
 		const { controller } = await startController();
 		const socket = createSocket(remoteData.id, remoteData.agentId);
 
@@ -1225,8 +1191,6 @@ describe("Restic commands", () => {
 	});
 
 	test("reports agent failures without a restic exit code as plain errors", async () => {
-		mockServe();
-
 		const { controller } = await startController();
 		const socket = createSocket(remoteData.id, remoteData.agentId);
 
@@ -1247,8 +1211,6 @@ describe("Restic commands", () => {
 	});
 
 	test("does not dispatch when the agent is offline or belongs to another organization", async () => {
-		mockServe();
-
 		const { controller } = await startController();
 		const socket = createSocket(remoteData.id, remoteData.agentId);
 
@@ -1265,7 +1227,6 @@ describe("Restic commands", () => {
 	});
 
 	test("distinguishes cancelled, disallowed and update-blocked commands from offline agents", async () => {
-		mockServe();
 		const { controller } = await startController();
 		const socket = createSocket(remoteData.id, remoteData.agentId);
 		await startRemoteAgent(controller, socket);
@@ -1289,7 +1250,6 @@ describe("Restic commands", () => {
 		"cancels a stalled $name while the agent stays connected",
 		async (command) => {
 			vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-			mockServe();
 			const { controller } = await startController();
 			const socket = createSocket(remoteData.id, remoteData.agentId);
 			await startRemoteAgent(controller, socket);
@@ -1306,7 +1266,6 @@ describe("Restic commands", () => {
 	);
 
 	test("accepts a repository check that finishes after more than a day", async () => {
-		mockServe();
 		const { controller } = await startController();
 		const socket = createSocket(remoteData.id, remoteData.agentId);
 		await startRemoteAgent(controller, socket);
@@ -1327,8 +1286,6 @@ describe("Restic commands", () => {
 	});
 
 	test("aborting a running command sends restic.cancel and fails the command", async () => {
-		mockServe();
-
 		const { controller } = await startController();
 		const socket = createSocket(remoteData.id, remoteData.agentId);
 		const abort = new AbortController();
@@ -1350,8 +1307,6 @@ describe("Restic commands", () => {
 	});
 
 	test("pending restic commands fail when the agent session closes", async () => {
-		mockServe();
-
 		const { controller } = await startController();
 		const socket = createSocket(remoteData.id, remoteData.agentId);
 
@@ -1372,8 +1327,6 @@ describe("Restic commands", () => {
 
 describe("Message admission", () => {
 	test("sendBackup is only delivered after the agent is ready", async () => {
-		mockServe();
-
 		const { controller } = await startController();
 		const socket = createSocket("connection-1");
 
@@ -1388,8 +1341,6 @@ describe("Message admission", () => {
 	});
 
 	test("a remote agent with writable roots but no sandbox cannot receive restores", async () => {
-		mockServe();
-
 		const { controller } = await startController();
 		const socket = createSocket("remote-connection", "remote-agent");
 		const data = { ...socket.data, organizationId: "org-1", agentKind: "remote" as const, credentialVersion: 1 };
@@ -1412,8 +1363,6 @@ describe("Message admission", () => {
 	test.each(["bubblewrap", "container"] as const)(
 		"sends restores to an opted-in %s agent in the repository organization",
 		async (restoreSandbox) => {
-			mockServe();
-
 			const { controller } = await startController();
 			const socket = createSocket("remote-restore-connection", "remote-agent");
 			const data = {
@@ -1453,8 +1402,6 @@ describe("Message admission", () => {
 	);
 
 	test("admission rejects capability and organization mismatches while cancels only need readiness", async () => {
-		mockServe();
-
 		const { controller } = await startController();
 		const socket = createSocket("remote-capability-connection", "remote-capability-agent");
 		const data = { ...socket.data, organizationId: "org-1", agentKind: "remote" as const, credentialVersion: 1 };
@@ -1489,8 +1436,6 @@ describe("Message admission", () => {
 	});
 
 	test("commands for unknown agents are rejected and a later connection still works", async () => {
-		mockServe();
-
 		const { controller } = await startController();
 		const results = await Promise.all(
 			Array.from({ length: 100 }, (_, index) =>
@@ -1514,8 +1459,6 @@ describe("Message admission", () => {
 		const registration = deferred<unknown>();
 
 		agentsServiceMocks.markAgentConnecting.mockReturnValueOnce(registration.promise);
-		mockServe();
-
 		const { controller } = await startController();
 		const socket = createSocket("connection-1");
 		const open = connect(controller, socket);
@@ -1547,8 +1490,6 @@ describe("Message admission", () => {
 		agentsServiceMocks.markAgentOffline.mockImplementation(async () => {
 			order.push("offline");
 		});
-		mockServe();
-
 		const { controller } = await startController();
 		const socket = createSocket("connection-1");
 		const open = connect(controller, socket);
@@ -1573,8 +1514,6 @@ describe("Message admission", () => {
 		const online = deferred<unknown>();
 
 		agentsServiceMocks.markAgentOnline.mockReturnValueOnce(online.promise);
-		mockServe();
-
 		const { controller } = await startController();
 		const socket = createSocket("connection-count-limit");
 		const message = createAgentMessage("backup.cancelled", { jobId: "job-1", scheduleId: "schedule-1" });
@@ -1605,8 +1544,6 @@ describe("Message admission", () => {
 		const online = deferred<unknown>();
 
 		agentsServiceMocks.markAgentOnline.mockReturnValueOnce(online.promise);
-		mockServe();
-
 		const { controller } = await startController();
 		const socket = createSocket("connection-byte-limit");
 
@@ -1640,8 +1577,6 @@ describe("Connection replacement", () => {
 		agentsServiceMocks.markAgentOffline.mockImplementation(async () => {
 			order.push("offline");
 		});
-		mockServe();
-
 		const { controller } = await startController(onEvent);
 		const oldSocket = createSocket("connection-old");
 		const newSocket = createSocket("connection-new");
@@ -1663,8 +1598,6 @@ describe("Connection replacement", () => {
 	});
 
 	test("the old socket closing after replacement does not affect the current connection", async () => {
-		mockServe();
-
 		const { controller } = await startController();
 		const oldSocket = createSocket("connection-old");
 		const newSocket = createSocket("connection-new");
@@ -1685,8 +1618,6 @@ describe("Connection replacement", () => {
 	});
 
 	test("concurrent opens leave only the latest connection current", async () => {
-		mockServe();
-
 		const { controller } = await startController();
 		const first = createSocket("first", "concurrent-agent");
 		const second = createSocket("second", "concurrent-agent");
@@ -1700,8 +1631,6 @@ describe("Connection replacement", () => {
 	});
 
 	test("a replaced connection never marks the agent offline", async () => {
-		mockServe();
-
 		const { controller } = await startController();
 
 		for (const id of ["first", "second", "third"]) await connect(controller, createSocket(id));
@@ -1716,8 +1645,6 @@ describe("Connection replacement", () => {
 
 describe("Failure cleanup", () => {
 	test("invalid outbound payloads fail their callers without disconnecting the agent", async () => {
-		mockServe();
-
 		const { controller } = await startController();
 		const socket = createSocket("invalid-outbound");
 
@@ -1750,8 +1677,6 @@ describe("Failure cleanup", () => {
 	});
 
 	test("a reentrant close from the transport callback tears down once", async () => {
-		mockServe();
-
 		const { controller, onEvent } = await startController();
 		const socket = createSocket("reentrant-close");
 		const closeCallbacks: Promise<void>[] = [];
@@ -1775,8 +1700,6 @@ describe("Failure cleanup", () => {
 	});
 
 	test("a send failure cleans up even when the transport close throws", async () => {
-		mockServe();
-
 		const { controller, onEvent } = await startController();
 		const socket = createSocket("connection-send-failure");
 
@@ -1806,8 +1729,6 @@ describe("Failure cleanup", () => {
 	});
 
 	test("a zero-byte send result closes the connection", async () => {
-		mockServe();
-
 		const { controller } = await startController();
 		const socket = createSocket("connection-dropped-send");
 
@@ -1836,8 +1757,6 @@ describe("Failure cleanup", () => {
 		if (failing === "markAgentOnline")
 			agentsServiceMocks.markAgentOnline.mockRejectedValueOnce(new Error("db down"));
 		if (failing === "markAgentSeen") agentsServiceMocks.markAgentSeen.mockRejectedValueOnce(new Error("db down"));
-		mockServe();
-
 		const { controller } = await startController(onEvent);
 		const socket = createSocket(`connection-${failing}-failure`);
 		const messages = {
@@ -1879,10 +1798,48 @@ describe("Failure cleanup", () => {
 });
 
 describe("Controller lifecycle", () => {
-	test("stop contains cleanup failures, closes every connection, and stops the listener once", async () => {
+	test.each([false, true])(
+		"stop drains an in-flight disconnect before returning (replacement pending: %s)",
+		async (replace) => {
+			const offlineStarted = deferred();
+			const offlineFinished = deferred();
+			const order: string[] = [];
+			agentsServiceMocks.markAgentOffline.mockImplementationOnce(async () => {
+				offlineStarted.resolve();
+				await offlineFinished.promise;
+				order.push("offline");
+			});
+			const { controller } = await startController(
+				vi.fn(() => {
+					order.push("disconnected");
+				}),
+			);
+			const socket = createSocket("disconnecting");
+			await connect(controller, socket);
+			await markReady(controller, socket);
+
+			const closing = controller.socket.close(socket.data);
+			await offlineStarted.promise;
+			expect(controller.isReady(LOCAL_AGENT_ID)).toBe(false);
+
+			const replacement = replace ? connect(controller, createSocket("replacement")) : undefined;
+			const stopping = run(controller.stop).then(() => order.push("stopped"));
+			await new Promise((resolve) => setImmediate(resolve));
+			offlineFinished.resolve();
+			await Promise.all([closing, replacement, stopping]);
+
+			expect(order).toEqual(
+				replace
+					? ["offline", "disconnected", "disconnected", "stopped"]
+					: ["offline", "disconnected", "stopped"],
+			);
+			expect(agentsServiceMocks.markAgentConnecting).toHaveBeenCalledOnce();
+		},
+	);
+
+	test("stop contains cleanup failures and closes every connection", async () => {
 		agentsServiceMocks.markAgentOffline.mockRejectedValueOnce(new Error("db unavailable"));
 
-		const { stop } = mockServe();
 		const onEvent = vi.fn((event: { type: string; agentId?: string }) =>
 			event.type === "agent.disconnected" && event.agentId === "agent-1"
 				? Promise.reject(new Error("disconnect callback failed"))
@@ -1908,14 +1865,9 @@ describe("Controller lifecycle", () => {
 			);
 			expect(socket.close).toHaveBeenCalledWith(1000, "controller_shutdown");
 		}
-
-		expect(stop).toHaveBeenCalledOnce();
-		expect(stop).toHaveBeenCalledWith(false);
 	});
 
 	test("a stopped controller refuses connections and releases readiness waiters", async () => {
-		mockServe();
-
 		const { controller } = await startController();
 		const waiting = run(controller.waitForReady(LOCAL_AGENT_ID, "10 seconds"));
 
@@ -1929,40 +1881,21 @@ describe("Controller lifecycle", () => {
 		expect(socket.close).toHaveBeenCalledWith(1008, "controller_stopping");
 	});
 
-	test("restarting creates a fresh listener and accepts connections again", async () => {
-		const serve = vi
-			.spyOn(Bun, "serve")
-			.mockReturnValueOnce(fromPartial({ port: 3001, stop: vi.fn(() => Promise.resolve()) }))
-			.mockReturnValueOnce(fromPartial({ port: 3002, stop: vi.fn(() => Promise.resolve()) }));
-
+	test("starts empty and accepts connections after restart without binding a port", async () => {
+		const serve = vi.spyOn(Bun, "serve");
 		const { controller } = await startController();
+		expect(controller.isRunning()).toBe(true);
+		expect(controller.isReady(LOCAL_AGENT_ID)).toBe(false);
 
 		await run(controller.start);
-		expect(serve).toHaveBeenCalledOnce();
-
 		await run(controller.stop);
 		await run(controller.start);
 
-		expect(serve).toHaveBeenCalledTimes(2);
-		expect(controller.getControllerUrl()).toBe("ws://127.0.0.1:3002");
 		const socket = createSocket("after-restart");
-
 		await connect(controller, socket);
 		await markReady(controller, socket);
 
 		await run(controller.stop);
-	});
-
-	test("a failed listener start leaves the controller stopped", async () => {
-		vi.spyOn(Bun, "serve").mockImplementationOnce(() => {
-			throw new Error("listener failed to start");
-		});
-
-		const { createAgentController } = await import("../controller/server");
-		const controller = createAgentController(vi.fn());
-
-		await expect(run(controller.start)).rejects.toThrow("listener failed to start");
-		expect(controller.isRunning()).toBe(false);
-		expect(controller.getControllerUrl()).toBeNull();
+		expect(serve).not.toHaveBeenCalled();
 	});
 });

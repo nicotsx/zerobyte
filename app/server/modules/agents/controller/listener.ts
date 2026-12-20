@@ -1,58 +1,35 @@
-import type { AgentConnectionData, ControllerTransport } from "./connection";
-import { config } from "../../../core/config";
-import { validateLocalAgentToken } from "../helpers/tokens";
-import {
-	authorizeRemoteAgentUpgrade,
-	getAgentBearerToken,
-	isSecureAgentRequest,
-	REMOTE_AGENT_CONNECT_PATH,
-} from "../helpers/auth";
+import { logger } from "@zerobyte/core/node";
+import { Effect } from "effect";
+import { toMessage } from "../../../utils/errors";
+import type { AgentConnectionData } from "./connection";
+import type { AgentController } from "./server";
 
-type AgentControllerListenerPorts = {
-	isRunning: () => boolean;
-	socket: {
-		open: (data: AgentConnectionData, transport: ControllerTransport) => Promise<void>;
-		message: (data: AgentConnectionData, transport: ControllerTransport, text: string | null) => Promise<void>;
-		close: (data: AgentConnectionData) => Promise<void>;
-	};
+export type AgentSocketHandler = Pick<AgentController, "isRunning" | "socket">;
+
+type ListenerOptions = {
+	port: number;
+	path: string;
+	authorize: (request: Request) => Promise<AgentConnectionData | Response>;
 };
 
-const authorizeLocalAgentUpgrade = async (request: Request) => {
-	const token = getAgentBearerToken(request);
-	if (!token) return new Response("Missing token", { status: 401 });
+export const listenForAgents = (controller: AgentSocketHandler, { port, path, authorize }: ListenerOptions) => {
+	let stopped = false;
+	const accepting = () => !stopped && controller.isRunning();
+	const unavailable = () => new Response("Agent controller unavailable", { status: 503 });
+	const { socket } = controller;
 
-	return (await validateLocalAgentToken(token)) ?? new Response("Invalid or revoked token", { status: 401 });
-};
-
-// In development, Vite proxies remote agent connections to this listener instead of the Nitro websocket route.
-const isProxiedRemoteAgentRequest = (request: Request) =>
-	config.environment === "development" && new URL(request.url).pathname === REMOTE_AGENT_CONNECT_PATH;
-
-export const createAgentControllerListener = ({ isRunning, socket }: AgentControllerListenerPorts) =>
-	Bun.serve<AgentConnectionData>({
+	const server = Bun.serve<AgentConnectionData>({
 		hostname: "127.0.0.1",
-		port: config.devAgentPort,
+		port,
 		async fetch(request, server) {
-			if (!isRunning()) return new Response("Controller is stopping", { status: 503 });
+			if (new URL(request.url).pathname !== path) return new Response("Not found", { status: 404 });
+			if (!accepting()) return unavailable();
 
-			let identity;
-			if (isProxiedRemoteAgentRequest(request)) {
-				identity = await authorizeRemoteAgentUpgrade(request);
-			} else {
-				identity = await authorizeLocalAgentUpgrade(request);
-			}
+			const data = await authorize(request);
+			if (data instanceof Response) return data;
+			if (!accepting()) return unavailable();
 
-			if (identity instanceof Response) return identity;
-			if (!isRunning()) return new Response("Controller is stopping", { status: 503 });
-
-			const data: AgentConnectionData = { ...identity, id: Bun.randomUUIDv7() };
-			if (identity.agentKind === "remote") {
-				data.connectionSecurity = isSecureAgentRequest(request) ? "secure" : "insecure";
-			}
-
-			const upgraded = server.upgrade(request, { data });
-
-			return upgraded ? undefined : new Response("WebSocket upgrade failed", { status: 400 });
+			if (!server.upgrade(request, { data })) return new Response("WebSocket upgrade failed", { status: 400 });
 		},
 		websocket: {
 			open: (ws) => socket.open(ws.data, ws),
@@ -60,3 +37,19 @@ export const createAgentControllerListener = ({ isRunning, socket }: AgentContro
 			close: (ws) => socket.close(ws.data),
 		},
 	});
+
+	return {
+		url: `ws://127.0.0.1:${server.port}${path}`,
+		stop: () => {
+			stopped = true;
+			return server.stop(true);
+		},
+	};
+};
+
+export const scopedAgentListener = (listen: () => ReturnType<typeof listenForAgents>) =>
+	Effect.acquireRelease(Effect.try({ try: listen, catch: (error) => new Error(toMessage(error)) }), (listener) =>
+		Effect.tryPromise({ try: listener.stop, catch: toMessage }).pipe(
+			Effect.catch((message) => logger.effect.error(`Failed to stop agent listener: ${message}`)),
+		),
+	);

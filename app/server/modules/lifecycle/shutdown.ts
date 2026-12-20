@@ -6,7 +6,7 @@ import { LOCAL_AGENT_ID } from "../agents/constants";
 import { volumeService } from "../volumes/volume.service";
 import { toMessage } from "../../utils/errors";
 import { cleanupDanglingVolumeMountDirectories } from "../volumes/volume-host/cleanup";
-import { stopAgentController } from "../agents/agents-manager";
+import { stopAgentController } from "../agents/lifecycle";
 
 export const shutdown = async () => {
 	try {

@@ -32,6 +32,7 @@ import { getAgentUpdateRelease } from "../agent-update-release";
 import { agentUpdates } from "../agent-updates";
 import { agentsService } from "../agents.service";
 import { createAgentController } from "../controller/server";
+import { listenForRemoteAgents } from "../remote/dev-listener";
 import { getAgentRuntimeState } from "../helpers/runtime-state";
 import { validateRemoteAgentToken } from "../helpers/tokens";
 
@@ -1099,12 +1100,13 @@ test.each(["unconfirmed", "confirmed", "restored snapshot"])(
 		config.trustProxy = true;
 
 		const controller = createAgentController(vi.fn());
+		const listener = listenForRemoteAgents(controller, 0);
 		const received: string[] = [];
 		const Socket = globalThis.WebSocket as unknown as {
 			new (url: string, options: Bun.WebSocketOptions): WebSocket;
 		};
 		const connect = async (agentVersion: string, updateTrial?: typeof attempt & { locallyAccepted?: true }) => {
-			const socket = new Socket(`${controller.getControllerUrl()}/api/v1/agents/connect`, {
+			const socket = new Socket(listener.url, {
 				headers: { authorization: `Bearer ${token}`, "x-forwarded-proto": "https" },
 			});
 			socket.addEventListener("message", (event) => received.push(String(event.data)));
@@ -1237,6 +1239,7 @@ test.each(["unconfirmed", "confirmed", "restored snapshot"])(
 			expect(await dispatch()).toBe(true);
 		} finally {
 			await Effect.runPromise(controller.stop);
+			await listener.stop();
 			config.environment = originalEnvironment;
 			config.trustProxy = originalTrustProxy;
 		}
