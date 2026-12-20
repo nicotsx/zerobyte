@@ -47,24 +47,33 @@ const observeLocalAgentExit = (
 export const createLocalAgentLifetime = () => {
 	const worker: LocalAgentState = { localAgent: null };
 	let pending: Promise<void> | undefined;
+	let cleanupRequired: (() => Promise<void>) | undefined;
+
+	const runCleanup = async () => {
+		await cleanupRequired?.();
+		cleanupRequired = undefined;
+	};
 
 	const waitForCleanup = Effect.promise(async () => {
 		await pending;
 		pending = undefined;
+		await runCleanup();
 	});
 
 	const afterExit = (cleanup: () => Promise<void>) =>
 		Effect.suspend(() => {
+			cleanupRequired = cleanup;
 			const child = worker.localAgent;
-			if (!child) return Effect.promise(cleanup);
+			if (!child) return Effect.promise(runCleanup);
 
 			pending = new Promise<void>((resolve) => {
 				observeLocalAgentExit(child, () => resolve(), "wait");
-			}).then(() => {
-				worker.localAgent = null;
-				return cleanup();
-			});
-			void pending.catch((error) => logger.error("Deferred local agent cleanup failed", error));
+			})
+				.then(() => {
+					worker.localAgent = null;
+					return runCleanup();
+				})
+				.catch((error) => logger.error("Deferred local agent cleanup failed", error));
 			return Effect.void;
 		});
 
@@ -128,6 +137,9 @@ export const spawnLocalAgentProcess = (runtime: LocalAgentState, controllerUrl: 
 					detached: process.platform !== "win32",
 				});
 				runtime.localAgent = child;
+				child.once("close", () => {
+					if (runtime.localAgent === child) runtime.localAgent = null;
+				});
 
 				child.stdout?.on("data", (data: Buffer) => {
 					const line = data.toString().trim();

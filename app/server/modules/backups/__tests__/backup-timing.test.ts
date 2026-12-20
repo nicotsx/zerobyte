@@ -21,6 +21,7 @@ test("changes during execution preserve the edited run and reset retries on comp
 		{ ...failure, manual: true },
 		{ status: "success", schedule, error: null },
 		{ status: "warning", schedule, error: "warning" },
+		{ status: "deferred", schedule, error: "busy" },
 	] as const) {
 		expect(planBackupTiming(current, event, 0, 90_000)).toEqual({
 			nextBackupAt: 120_000,
@@ -28,6 +29,15 @@ test("changes during execution preserve the edited run and reset retries on comp
 			retry: null,
 		});
 	}
+});
+
+test("a busy agent keeps the scheduled run due without consuming a failure retry", () => {
+	const deferred = { status: "deferred", schedule, error: "busy" } as const;
+	expect(planBackupTiming(schedule, deferred, 0, 90_000)).toEqual({
+		nextBackupAt: null,
+		failureRetryCount: 1,
+		retry: null,
+	});
 });
 
 test("uses the saved retry count and gives the scheduled run priority on a tie", () => {

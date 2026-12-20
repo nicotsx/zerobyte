@@ -425,14 +425,15 @@ test("controller shutdown still closes the controller when worker termination ti
 	expect(spawnMock).toHaveBeenCalledOnce();
 });
 
-test("handles an asynchronous spawn error and permits a later startup", async () => {
+test.each([-2, null])("permits startup after a failed spawn closes with exitCode %s", async (exitCode) => {
 	const failedChild = createFakeChild();
+	failedChild.kill.mockImplementation(() => false);
 	const healthyChild = createFakeChild();
 	spawnMock
 		.mockImplementationOnce(() => {
 			queueMicrotask(() => {
 				failedChild.emit("error", new Error("spawn ENOENT"));
-				failedChild.exitCode = -2;
+				failedChild.exitCode = exitCode;
 				failedChild.emit("close", -2, null);
 			});
 			return failedChild;
@@ -440,6 +441,7 @@ test("handles an asynchronous spawn error and permits a later startup", async ()
 		.mockReturnValueOnce(healthyChild);
 
 	await expect(startLocalAgent()).rejects.toThrow("spawn ENOENT");
+	expect(failedChild.exitCode).toBe(exitCode);
 	await startLocalAgent();
 
 	expect(spawnMock).toHaveBeenCalledTimes(2);

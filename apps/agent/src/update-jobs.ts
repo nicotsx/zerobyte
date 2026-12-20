@@ -1,3 +1,4 @@
+import { BACKUP_SCHEDULE_BUSY_MESSAGE } from "@zerobyte/contracts/agent-protocol";
 import { Data, Effect, Exit, Scope } from "effect";
 
 export class UpdateCommitting extends Data.TaggedError("UpdateCommitting") {
@@ -5,7 +6,7 @@ export class UpdateCommitting extends Data.TaggedError("UpdateCommitting") {
 }
 
 export class BackupScheduleBusy extends Data.TaggedError("BackupScheduleBusy") {
-	override readonly message = "The previous run of this backup is still finishing. Try again shortly.";
+	override readonly message = BACKUP_SCHEDULE_BUSY_MESSAGE;
 }
 
 export class JobAlreadyRunning extends Data.TaggedError("JobAlreadyRunning") {

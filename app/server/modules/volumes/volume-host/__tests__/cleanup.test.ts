@@ -46,7 +46,10 @@ const loadCleanup = async (
 		},
 	}));
 
-	vi.doMock("../constants", () => ({ VOLUME_MOUNT_BASE: volumeRoot }));
+	vi.doMock("../constants", async () => ({
+		...(await vi.importActual<typeof import("../constants")>("../constants")),
+		VOLUME_MOUNT_BASE: volumeRoot,
+	}));
 	vi.doMock("~/server/core/constants", async () => ({
 		...(await vi.importActual<typeof import("~/server/core/constants")>("~/server/core/constants")),
 		VOLUME_MOUNT_BASE: volumeRoot,

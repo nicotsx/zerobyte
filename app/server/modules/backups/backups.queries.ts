@@ -66,12 +66,17 @@ export const scheduleQueries = {
 				const nextRun = current.cronExpression ? calculateNextRun(current.cronExpression, now) : null;
 				const { retry, ...timing } = planBackupTiming(current, transition, now, nextRun);
 				const recordTime =
-					transition.status !== "in_progress" && (transition.status !== "cancelled" || transition.recordTime);
+					transition.status !== "in_progress" &&
+					transition.status !== "deferred" &&
+					(transition.status !== "cancelled" || transition.recordTime);
 				tx.update(backupSchedulesTable)
 					.set({
 						...timing,
 						lastBackupAt: recordTime ? now : undefined,
-						lastBackupStatus: transition.status === "cancelled" ? "warning" : transition.status,
+						lastBackupStatus:
+							transition.status === "cancelled" || transition.status === "deferred"
+								? "warning"
+								: transition.status,
 						lastBackupError: transition.status === "in_progress" ? null : transition.error,
 						updatedAt: now,
 					})

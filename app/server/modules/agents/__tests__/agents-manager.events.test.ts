@@ -159,6 +159,22 @@ test("backup failed and cancelled events resolve the matching running backup", a
 	});
 });
 
+test.each([false, true])("only classifies a busy refusal before execution (started: %s)", async (started) => {
+	controllerMock.sendBackup.mockReturnValue(Effect.succeed(true));
+	const result = agentManager.runBackup("remote", {
+		scheduleId: 42,
+		payload: backupPayload,
+		signal: new AbortController().signal,
+		onProgress: vi.fn(),
+	});
+	const agent = { agentId: "remote", agentName: "Remote Agent" };
+	const job = { jobId: "job-1", scheduleId: "schedule-1" };
+	if (started) controllerMock.onEvent?.({ ...agent, type: "backup.started", payload: job });
+	const error = "The previous run of this backup is still finishing. Try again shortly.";
+	controllerMock.onEvent?.({ ...agent, type: "backup.failed", payload: { ...job, error } });
+	await expect(result).resolves.toEqual({ status: started ? "failed" : "busy", error });
+});
+
 test("agent disconnect cancels only backups owned by that agent", async () => {
 	controllerMock.sendBackup.mockImplementation(() => Effect.succeed(true));
 

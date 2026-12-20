@@ -25,7 +25,7 @@ type TaskLifecycleOptions<TResult extends TaskResult> = {
 	onStarted?: (task: ParsedTask) => void | Promise<void>;
 	onSucceeded?: (task: ParsedTask, result: TResult) => void | Promise<void>;
 	beforeFail?: (errorMessage: string) => void | Promise<void>;
-	beforeCancel?: (errorMessage: string, result: TResult | null) => void | Promise<void>;
+	beforeCancel?: (reason: TaskCancelledError<TResult>) => void | Promise<void>;
 } & (
 	| {
 			withResources?: (signal: AbortSignal, run: () => Promise<void>) => Promise<void>;
@@ -86,12 +86,11 @@ const failTask = async <TResult extends TaskResult>(options: TaskLifecycleOption
 
 const cancelTask = async <TResult extends TaskResult>(
 	options: TaskLifecycleOptions<TResult>,
-	errorMessage: string,
-	result: TResult | null,
+	reason: TaskCancelledError<TResult>,
 ) => {
 	let cancelledTask: ParsedTask;
 	try {
-		cancelledTask = taskStore.cancel(options.taskId, errorMessage, result, deferredTerminalEvent);
+		cancelledTask = taskStore.cancel(options.taskId, reason.message, reason.result, deferredTerminalEvent);
 	} catch (error) {
 		if (error instanceof TaskTransitionConflictError) {
 			logTransitionConflict(options.label, options.taskId, error);
@@ -103,7 +102,7 @@ const cancelTask = async <TResult extends TaskResult>(
 	}
 
 	try {
-		await options.beforeCancel?.(errorMessage, result);
+		await options.beforeCancel?.(reason);
 	} catch (error) {
 		logger.warn(`Failed to handle cancelled ${options.label} ${options.taskId}: ${toMessage(error)}`);
 	}
@@ -141,7 +140,7 @@ export const requestTaskCancel = (taskId: string) => {
 	try {
 		taskStore.requestCancel(taskId);
 		if (!execution) {
-			taskStore.cancel(taskId, TASK_CANCELLED_ERROR);
+			taskStore.cancelOrphan(taskId, TASK_CANCELLED_ERROR);
 			return true;
 		}
 	} catch {
@@ -176,10 +175,10 @@ export const runTaskLifecycle = async <TResult extends TaskResult>(options: Task
 
 		if (signal.aborted || isAbortError(error)) {
 			const reason = options.shutdownSignal?.aborted ? cancellation.signal.reason : error;
-			const cancelledError = isTaskCancelledError(reason) ? reason : null;
-			const errorMessage = cancelledError?.message || toMessage(error) || "Task was cancelled";
-			const result = (cancelledError?.result as TResult | null) ?? null;
-			await cancelTask(options, errorMessage, result);
+			const cancellationError = isTaskCancelledError(reason)
+				? (reason as TaskCancelledError<TResult>)
+				: new TaskCancelledError<TResult>(toMessage(error) || "Task was cancelled");
+			await cancelTask(options, cancellationError);
 			return;
 		}
 

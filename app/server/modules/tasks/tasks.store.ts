@@ -1,5 +1,6 @@
 import { and, desc, eq, inArray, lt, ne, sql, type SQL } from "drizzle-orm";
 import { db } from "~/server/db/db";
+import { asShortId } from "~/server/utils/branded";
 import { backupSchedulesTable, tasksTable, type Repository } from "~/server/db/schema";
 import type { TaskHistoryOutcome } from "~/schemas/task-history";
 import {
@@ -387,6 +388,32 @@ export const taskStore = {
 			emitTaskHistoryChanged(task, "running");
 		}
 		return task;
+	},
+
+	cancelOrphan: (taskId: string, message: string) => {
+		const task = db.transaction((tx) => {
+			const cancelled = taskStore.cancel(taskId, message, null, { emitHistoryChanged: false });
+			if (cancelled.input.kind === "backup") {
+				tx.update(backupSchedulesTable)
+					.set({
+						lastBackupStatus: "warning",
+						lastBackupError: message,
+						failureRetryCount: 0,
+						updatedAt: Date.now(),
+					})
+					.where(
+						and(
+							eq(backupSchedulesTable.organizationId, cancelled.organizationId),
+							eq(backupSchedulesTable.id, cancelled.input.scheduleId),
+							eq(backupSchedulesTable.shortId, asShortId(cancelled.input.scheduleShortId)),
+							eq(backupSchedulesTable.lastBackupStatus, "in_progress"),
+						),
+					)
+					.run();
+			}
+			return cancelled;
+		});
+		emitTaskHistoryChanged(task, "running");
 	},
 
 	publishHistoryChanged: (task: ParsedTask) => {

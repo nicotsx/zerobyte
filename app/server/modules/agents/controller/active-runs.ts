@@ -1,10 +1,11 @@
 import { logger } from "@zerobyte/core/node";
 import type { AgentManagerEvent } from "./registry";
 import type { ResticBackupOutputDto } from "@zerobyte/core/restic";
-import type {
-	BackupProgressPayload,
-	RestoreCompletedPayload,
-	RestoreProgressPayload,
+import {
+	BACKUP_SCHEDULE_BUSY_MESSAGE,
+	type BackupProgressPayload,
+	type RestoreCompletedPayload,
+	type RestoreProgressPayload,
 } from "@zerobyte/contracts/agent-protocol";
 
 export type BackupExecutionProgress = BackupProgressPayload["progress"];
@@ -16,6 +17,7 @@ export type BackupExecutionResult =
 			result: ResticBackupOutputDto | null;
 			warningDetails: string | null;
 	  }
+	| { status: "busy"; error: string }
 	| { status: "failed"; error: string }
 	| { status: "cancelled"; message?: string };
 export type RestoreExecutionProgress = RestoreProgressPayload["progress"];
@@ -30,6 +32,7 @@ type ActiveBackupRun = {
 	readonly scheduleId: number;
 	readonly jobId: string;
 	readonly scheduleShortId: string;
+	started: boolean;
 	onProgress: (progress: BackupExecutionProgress) => void;
 	resolve: (result: BackupExecutionResult) => void;
 	cancellationRequested: boolean;
@@ -48,13 +51,13 @@ export const createActiveRuns = () => {
 	const activeBackupsByJobId = new Map<string, ActiveBackupRun>();
 	const activeRestoresByRestoreId = new Map<string, ActiveRestoreRun>();
 
-	const registerBackup = (backup: Omit<ActiveBackupRun, "resolve" | "cancellationRequested">) => {
+	const registerBackup = (backup: Omit<ActiveBackupRun, "resolve" | "cancellationRequested" | "started">) => {
 		if (activeBackupsByScheduleId.has(backup.scheduleId) || activeBackupsByJobId.has(backup.jobId)) {
 			throw new Error(`Backup already active for schedule ${backup.scheduleId} or job ${backup.jobId}`);
 		}
 
 		const { promise, resolve } = Promise.withResolvers<BackupExecutionResult>();
-		const run = { ...backup, resolve, cancellationRequested: false };
+		const run = { ...backup, resolve, cancellationRequested: false, started: false };
 		activeBackupsByScheduleId.set(run.scheduleId, run);
 		activeBackupsByJobId.set(run.jobId, run);
 		return promise;
@@ -158,10 +161,7 @@ export const createActiveRuns = () => {
 				);
 				break;
 			}
-			case "backup.started": {
-				getActiveBackupRun(event.payload.jobId, event.payload.scheduleId, event.type, event.agentId);
-				break;
-			}
+			case "backup.started":
 			case "backup.progress": {
 				const activeBackupRun = getActiveBackupRun(
 					event.payload.jobId,
@@ -173,7 +173,8 @@ export const createActiveRuns = () => {
 					break;
 				}
 
-				activeBackupRun.onProgress(event.payload.progress);
+				activeBackupRun.started = true;
+				if (event.type === "backup.progress") activeBackupRun.onProgress(event.payload.progress);
 				break;
 			}
 			case "backup.completed": {
@@ -206,8 +207,12 @@ export const createActiveRuns = () => {
 					break;
 				}
 
+				const busy =
+					!activeBackupRun.started &&
+					event.payload.errorDetails === undefined &&
+					event.payload.error === BACKUP_SCHEDULE_BUSY_MESSAGE;
 				resolveActiveBackupRun(activeBackupRun, {
-					status: "failed",
+					status: busy ? "busy" : "failed",
 					error: event.payload.errorDetails ?? event.payload.error,
 				});
 				break;

@@ -21,7 +21,7 @@ export const createApplicationHost = <R>(layer: Layer.Layer<AgentState | R, Erro
 	};
 
 	const acquire = async () => {
-		while (closing) await closing;
+		while (closing) await closing.catch(() => undefined);
 		current ??= launch();
 		const app = current;
 		app.owners++;

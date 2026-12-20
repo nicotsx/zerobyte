@@ -207,6 +207,43 @@ test.each(["unmounted", "error", "mounted"] as const)(
 	},
 );
 
+test.each([true, false])("bounds a stalled directory check (cancelled: %s)", async (cancelled) => {
+	const { organizationId } = await createTestSession();
+	const volume = await createTestVolume({
+		organizationId,
+		status: "mounted",
+		config: { backend: "directory", path: os.tmpdir() },
+	});
+	const controller = new AbortController();
+	const stat = Promise.withResolvers<Awaited<ReturnType<typeof fs.stat>>>();
+	vi.spyOn(fs, "access").mockResolvedValueOnce();
+	vi.spyOn(fs, "stat").mockReturnValueOnce(stat.promise);
+	vi.useFakeTimers();
+
+	await withContext({ organizationId }, async () => {
+		const check = volumeService.ensureHealthyVolume(volume, controller.signal);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(fs.stat).toHaveBeenCalledWith(os.tmpdir());
+		if (cancelled) controller.abort(new Error("stopping"));
+
+		const reason = `Directory health check timed out after ${OPERATION_TIMEOUT}ms`;
+		const outcome = cancelled
+			? expect(check).rejects.toThrow("stopping")
+			: expect(check).resolves.toEqual({ ready: false, reason });
+		await vi.advanceTimersByTimeAsync(OPERATION_TIMEOUT);
+		await outcome;
+		stat.resolve(fromPartial({ isDirectory: () => true }));
+		await vi.advanceTimersByTimeAsync(0);
+
+		const saved = await findVolume(volume.shortId);
+		expect(saved).toMatchObject(
+			cancelled
+				? { status: volume.status, lastHealthCheck: volume.lastHealthCheck, lastError: volume.lastError }
+				: { status: "error", lastError: reason },
+		);
+	});
+});
+
 test("periodic checks recover directories while preserving manually unmounted network volumes", async () => {
 	const { organizationId } = await createTestSession();
 	const root = await fs.mkdtemp(join(os.tmpdir(), "zerobyte-controller-health-"));

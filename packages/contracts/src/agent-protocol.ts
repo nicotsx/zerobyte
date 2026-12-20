@@ -371,6 +371,8 @@ const backupCompletedSchema = z.object({
 	}),
 });
 
+export const BACKUP_SCHEDULE_BUSY_MESSAGE = "The previous run of this backup is still finishing. Try again shortly.";
+
 const backupFailedSchema = z.object({
 	type: z.literal("backup.failed"),
 	payload: z.object({

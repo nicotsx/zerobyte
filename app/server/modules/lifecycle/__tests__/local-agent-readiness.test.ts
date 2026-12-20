@@ -167,11 +167,11 @@ test.each(["exit", "close"])("a timed-out worker blocks cleanup and replacement 
 		const child = mocks.spawn.mock.results[0]!.value;
 		kill.mockImplementation(() => true);
 		const stopping = expect(app.release()).rejects.toThrow("termination was not confirmed after SIGKILL");
+		const retry = acquireApplication();
 		await vi.advanceTimersByTimeAsync(10_000);
 		await stopping;
 		expect(mocks.stopListener).toHaveBeenCalledOnce();
 		expect(mocks.stopController).toHaveBeenCalledOnce();
-		const retry = acquireApplication();
 		await vi.advanceTimersByTimeAsync(1_000);
 		expect(mocks.spawn).toHaveBeenCalledOnce();
 		expect(mocks.unmount).not.toHaveBeenCalled();
@@ -187,6 +187,35 @@ test.each(["exit", "close"])("a timed-out worker blocks cleanup and replacement 
 		await replacement.release();
 	} finally {
 		cleanup.resolve(undefined);
+		vi.useRealTimers();
+	}
+});
+
+test("failed deferred cleanup is retried before a replacement can start", async () => {
+	vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+	try {
+		const app = await acquireApplication();
+		const child = mocks.spawn.mock.results[0]!.value;
+		kill.mockImplementation(() => true);
+		const stopping = expect(app.release()).rejects.toThrow("termination was not confirmed after SIGKILL");
+		await vi.advanceTimersByTimeAsync(10_000);
+		await stopping;
+
+		mocks.unmount
+			.mockRejectedValueOnce(new Error("cleanup failed"))
+			.mockRejectedValueOnce(new Error("still unavailable"));
+		child.exitCode = 137;
+		child.emit("exit", 137, "SIGKILL");
+		await vi.advanceTimersByTimeAsync(0);
+
+		await expect(acquireApplication()).rejects.toThrow("still unavailable");
+		expect(mocks.spawn).toHaveBeenCalledOnce();
+		expect(mocks.prepareStartup).toHaveBeenCalledOnce();
+		const replacement = await acquireApplication();
+		expect(mocks.unmount).toHaveBeenCalledTimes(3);
+		expect(mocks.spawn).toHaveBeenCalledTimes(2);
+		await replacement.release();
+	} finally {
 		vi.useRealTimers();
 	}
 });
