@@ -2,7 +2,8 @@ import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
-import { db } from "~/server/db/db";
+import { db, sqlite } from "~/server/db/db";
+import { executionPlanner } from "~/server/execution/planner";
 import { agentsTable, volumesTable } from "~/server/db/schema";
 import { withContext } from "~/server/core/request-context";
 import { createTestSession } from "~/test/helpers/auth";
@@ -252,6 +253,12 @@ describe("trusted filesystem source lifecycle", () => {
 			agentId,
 			config: { backend: "local", trustedRootId: "disk", path: "repo" },
 		});
+		const checks: { agentId: string; inTransaction: boolean }[] = [];
+		const plan = executionPlanner.backup;
+		vi.spyOn(executionPlanner, "backup").mockImplementation((org, source, repo) => {
+			checks.push({ agentId: source.agentId, inTransaction: sqlite.inTransaction });
+			return plan(org, source, repo);
+		});
 		const preflight = pauseNextPreflight();
 
 		await withContext({ organizationId, userId: user.id }, async () => {
@@ -268,6 +275,10 @@ describe("trusted filesystem source lifecycle", () => {
 			});
 			preflight.resume();
 			await expect(move).rejects.toThrow("Family archive");
+			expect(checks).toEqual([
+				{ agentId, inTransaction: true },
+				{ agentId: destination, inTransaction: true },
+			]);
 			await expect(backupsService.validateBackupExecution(schedule.id)).resolves.toMatchObject({
 				type: "success",
 				context: { target: { agentId } },

@@ -5,7 +5,7 @@ import { db } from "../../db/db";
 import { backupSchedulesTable } from "../../db/schema";
 import { readVolume } from "../../db/volume";
 import { calculateNextRun } from "./backup.helpers";
-import { type BackupTransition, planBackupTiming } from "./backup-timing";
+import { type BackupTransition, isBackupDue, planBackupTiming } from "./backup-timing";
 
 export const scheduleQueries = {
 	assertExists: (organizationId: string, scheduleId: number, shortId: string) => {
@@ -41,7 +41,17 @@ export const scheduleQueries = {
 			},
 		});
 
-		return schedules.filter((s) => !s.nextBackupAt || s.nextBackupAt <= now).map((s) => s.id);
+		return schedules.filter((schedule) => isBackupDue(schedule, now)).map((schedule) => schedule.id);
+	},
+
+	isStillDue: (scheduleId: number, organizationId: string, timingRevision: number) => {
+		const current = db.query.backupSchedulesTable
+			.findFirst({
+				where: { id: scheduleId, organizationId, timingRevision },
+				columns: { enabled: true, lastBackupStatus: true, nextBackupAt: true },
+			})
+			.sync();
+		return current !== undefined && isBackupDue(current, Date.now());
 	},
 
 	updateStatus: async (scheduleId: number, organizationId: string, transition: BackupTransition) =>

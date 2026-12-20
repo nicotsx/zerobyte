@@ -135,23 +135,7 @@ export const trustedRootDescriptorSchema = z.object({
 
 export type TrustedRootDescriptor = z.infer<typeof trustedRootDescriptorSchema>;
 
-export type TrustedRootPurpose = "backup" | "repository" | "browse";
-
-export const trustedRootAllows = (
-	root: Pick<TrustedRootDescriptor, "canBackup" | "canStoreRepository">,
-	purpose: TrustedRootPurpose,
-) => {
-	const canStoreRepository = root.canStoreRepository === true;
-
-	switch (purpose) {
-		case "backup":
-			return root.canBackup;
-		case "repository":
-			return canStoreRepository;
-		case "browse":
-			return root.canBackup || canStoreRepository;
-	}
-};
+export { trustedRootAllows, type TrustedRootPurpose } from "./trusted-root-permissions";
 
 export const LOCAL_FILESYSTEM_ROOT_ID = "local-filesystem";
 

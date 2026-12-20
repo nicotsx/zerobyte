@@ -64,3 +64,19 @@ test("completion skips a cron slot that elapsed after a retry policy edit", () =
 		});
 	}
 });
+
+test("successive failures consume the retry budget once per attempt and return to cron", () => {
+	const nextRun = 300_000;
+	let current = { ...schedule, failureRetryCount: 0, nextBackupAt: nextRun };
+	for (const attempt of [1, 2]) {
+		const result = planBackupTiming(current, failure, (attempt - 1) * current.retryDelay, nextRun);
+		expect(result.retry?.attempt).toBe(attempt);
+		expect(result.nextBackupAt).toBe(attempt * current.retryDelay);
+		current = { ...current, failureRetryCount: result.failureRetryCount };
+	}
+	expect(planBackupTiming(current, failure, 120_000, nextRun)).toEqual({
+		nextBackupAt: nextRun,
+		failureRetryCount: 0,
+		retry: null,
+	});
+});

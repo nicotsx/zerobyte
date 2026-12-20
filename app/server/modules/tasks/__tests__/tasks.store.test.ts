@@ -2,7 +2,8 @@ import { beforeEach, expect, test } from "vitest";
 import { eq } from "drizzle-orm";
 import { db } from "~/server/db/db";
 import { tasksTable } from "~/server/db/schema";
-import { ensureTestOrganization, TEST_ORG_ID } from "~/test/helpers/organization";
+import { getOrganizationId, withContext } from "~/server/core/request-context";
+import { createTestOrganization, ensureTestOrganization, TEST_ORG_ID } from "~/test/helpers/organization";
 import { generateBackupOutput } from "~/test/helpers/restic";
 import { taskStore } from "../tasks.store";
 import type { TaskInput, TaskProgress, TaskResult } from "~/schemas/tasks";
@@ -284,6 +285,23 @@ test("finds the newest active task for a resource and marks only matching active
 	const completed = await db.query.tasksTable.findFirst({ where: { id: terminal.id } });
 	expect(other?.status).toBe("queued");
 	expect(completed?.status).toBe("succeeded");
+});
+
+test("concurrent background work scopes identical schedule IDs and stale transitions to their tenant", async () => {
+	const other = await createTestOrganization({ id: "other-org" });
+	const resource = { kind: "backup", resourceType: "backup_schedule", resourceId: "shared" } as const;
+	const first = createBackupTask({ resourceId: resource.resourceId });
+	const second = createBackupTask({ resourceId: resource.resourceId, organizationId: other.id });
+	const lookup = (organizationId: string) =>
+		withContext({ organizationId }, async () => {
+			await Promise.resolve();
+			return taskStore.findActiveByResource({ ...resource, organizationId: getOrganizationId() })?.id;
+		});
+
+	await expect(Promise.all([lookup(TEST_ORG_ID), lookup(other.id)])).resolves.toEqual([first.id, second.id]);
+	const stale = taskStore.markActiveStale({ ...resource, organizationId: TEST_ORG_ID, error: "restarted" });
+	expect(stale.map((task) => task.id)).toEqual([first.id]);
+	await expect(lookup(other.id)).resolves.toBe(second.id);
 });
 
 test("lists active tasks with optional filters", () => {

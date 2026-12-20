@@ -1,5 +1,8 @@
 import type { AgentCapabilities, ResticCommandPayload } from "@zerobyte/contracts/agent-protocol";
-import { trustedRootAllows, type TrustedRootPurpose } from "@zerobyte/contracts/volumes";
+import { trustedRootAllows, type TrustedRootPurpose } from "@zerobyte/contracts/trusted-root-permissions";
+
+export const allowsOrganization = (owner: string | null, organizationId: string, remoteAgents: boolean) =>
+	remoteAgents && owner === organizationId;
 
 export const allowsRoot = (capabilities: AgentCapabilities, rootId: string, purpose: TrustedRootPurpose) =>
 	capabilities.trustedRoots?.some((root) => root.id === rootId && trustedRootAllows(root, purpose)) === true;

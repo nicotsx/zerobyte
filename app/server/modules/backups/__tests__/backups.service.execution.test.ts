@@ -275,7 +275,56 @@ describe("backup execution - validation failures", () => {
 		expect(runBackupMock.mock.calls[0]?.[1].payload.jobId).toBe(task!.id);
 	});
 
-	test("rejects a concurrent backup start for the same schedule", async () => {
+	test("scheduled admission rechecks a timing edit made during validation", async () => {
+		const { runBackupMock } = setup();
+		const volume = await createTestVolume();
+		const repository = await createTestRepository();
+		const schedule = await createTestBackupSchedule({
+			volumeId: volume.id,
+			repositoryId: repository.id,
+			nextBackupAt: Date.now() - 1,
+		});
+		const read = scheduleQueries.findById;
+		vi.spyOn(scheduleQueries, "findById").mockImplementationOnce(async (...args) => {
+			const snapshot = await read(...args);
+			db.update(backupSchedulesTable)
+				.set({ timingRevision: schedule.timingRevision + 1 })
+				.where(eq(backupSchedulesTable.id, schedule.id))
+				.run();
+			return snapshot;
+		});
+
+		await backupsService.runScheduledBackup(schedule.id, new AbortController().signal);
+		expect(runBackupMock).not.toHaveBeenCalled();
+		expect(await backupsService.getSchedulesToExecute()).toContain(schedule.id);
+	});
+
+	test("a poll cannot replay a schedule advanced by a manual backup", async () => {
+		const { runBackupMock } = setup();
+		const volume = await createTestVolume();
+		const repository = await createTestRepository();
+		const schedule = await createTestBackupSchedule({
+			volumeId: volume.id,
+			repositoryId: repository.id,
+			cronExpression: "0 0 * * *",
+			nextBackupAt: Date.now() - 1,
+		});
+		const selected = await backupsService.getSchedulesToExecute();
+		expect(selected).toContain(schedule.id);
+		await backupsService.executeBackup(schedule.id, true);
+		await waitForBackupTaskStatus(schedule.id, "succeeded");
+		expect(await backupsService.getSchedulesToExecute()).not.toContain(schedule.id);
+
+		await backupsService.runScheduledBackup(schedule.id, new AbortController().signal);
+		expect(runBackupMock).toHaveBeenCalledTimes(1);
+	});
+
+	test.each([
+		[true, true],
+		[true, false],
+		[false, true],
+		[false, false],
+	])("rejects overlapping starts (first manual %s, second manual %s)", async (firstManual, secondManual) => {
 		const { resticBackupMock } = setup();
 		const volume = await createTestVolume();
 		const repository = await createTestRepository();
@@ -296,11 +345,11 @@ describe("backup execution - validation failures", () => {
 			);
 		});
 
-		const firstStart = await backupsService.executeBackup(schedule.id, true);
+		const firstStart = await backupsService.executeBackup(schedule.id, firstManual);
 		expect(firstStart).toMatchObject({ taskId: expect.any(String), status: "started" });
 		await backupStarted;
 
-		await expect(backupsService.executeBackup(schedule.id, true)).rejects.toThrow(
+		await expect(backupsService.executeBackup(schedule.id, secondManual)).rejects.toThrow(
 			"Backup is already running for this schedule",
 		);
 

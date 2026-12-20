@@ -10,6 +10,7 @@ import {
 	type RepositoryLock,
 	type RepositoryLockWaiter,
 } from "../db/schema";
+import { canAcquireRepositoryLock, promotionBatch } from "./repository-lock-policy";
 import { getProcessSingleton } from "../utils/process-singleton";
 import { Cause, Effect, Exit, Schedule, Scope } from "effect";
 
@@ -108,17 +109,6 @@ class RepositoryMutex {
 			.sync();
 	}
 
-	private canAcquireImmediately(type: LockType, activeLocks: RepositoryLock[], waiters: RepositoryLockWaiter[]) {
-		if (type === "shared") {
-			return (
-				!activeLocks.some((lock) => lock.type === "exclusive") &&
-				!waiters.some((waiter) => waiter.type === "exclusive")
-			);
-		}
-
-		return activeLocks.length === 0 && waiters.length === 0;
-	}
-
 	private insertLock(
 		tx: RepositoryMutexTransaction,
 		request: LockRequest & { id: string; ownerId: string },
@@ -150,7 +140,7 @@ class RepositoryMutex {
 				const activeLocks = this.getActiveLocks(tx, request.repositoryId, now);
 				const waiters = this.getWaiters(tx, request.repositoryId, now);
 
-				if (!this.canAcquireImmediately(request.type, activeLocks, waiters)) {
+				if (!canAcquireRepositoryLock(request.type, activeLocks, waiters)) {
 					return null;
 				}
 			}
@@ -205,17 +195,6 @@ class RepositoryMutex {
 		return this.insertLock(tx, { ...waiter, id: waiter.id }, now);
 	}
 
-	private getLeadingSharedWaiters(waiters: RepositoryLockWaiter[]) {
-		const leadingSharedWaiters: RepositoryLockWaiter[] = [];
-		for (const waiter of waiters) {
-			if (waiter.type === "exclusive") break;
-
-			leadingSharedWaiters.push(waiter);
-		}
-
-		return leadingSharedWaiters;
-	}
-
 	private tryPromoteWaiter(waiterId: string): QueueAttempt {
 		const now = Date.now();
 
@@ -235,30 +214,11 @@ class RepositoryMutex {
 			const activeLocks = this.getActiveLocks(tx, waiter.repositoryId, now);
 			const waiters = this.getWaiters(tx, waiter.repositoryId, now);
 
-			if (waiter.type === "exclusive") {
-				if (activeLocks.length > 0 || waiters[0]?.id !== waiter.id) {
-					return { status: "waiting" };
-				}
-
-				return { status: "acquired", lock: this.promoteWaiter(tx, waiter, now) };
-			}
-
-			if (activeLocks.some((lock) => lock.type === "exclusive")) {
-				return { status: "waiting" };
-			}
-
-			const leadingSharedWaiters = this.getLeadingSharedWaiters(waiters);
-			if (!leadingSharedWaiters.some((queuedWaiter) => queuedWaiter.id === waiter.id)) {
-				return { status: "waiting" };
-			}
-
+			const batch = promotionBatch(waiterId, activeLocks, waiters);
 			let acquiredLock: AcquiredLock | null = null;
-			for (const sharedWaiter of leadingSharedWaiters) {
-				const lock = this.promoteWaiter(tx, sharedWaiter, now);
-
-				if (sharedWaiter.id === waiter.id) {
-					acquiredLock = lock;
-				}
+			for (const queued of batch) {
+				const lock = this.promoteWaiter(tx, queued, now);
+				if (queued.id === waiterId) acquiredLock = lock;
 			}
 
 			if (!acquiredLock) {

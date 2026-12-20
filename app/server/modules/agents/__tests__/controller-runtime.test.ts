@@ -764,6 +764,55 @@ describe("Dispatch", () => {
 		credentialVersion: 1,
 	} satisfies AgentConnectionData;
 
+	test("queued dispatch uses the replacement connection's tenant and fence", async () => {
+		const { controller } = await startController();
+		const original = createSocket(remoteData.id, remoteData.agentId);
+		const replacement = createSocket("replacement", remoteData.agentId);
+		const payload = { ...backupPayload, organizationId: "org-2" };
+
+		try {
+			await connect(controller, original, remoteData);
+			await markReady(controller, original);
+			const stale = controller.sendBackup(remoteData.agentId, backupPayload);
+			const fresh = controller.sendBackup(remoteData.agentId, payload);
+			await connect(controller, replacement, { ...remoteData, id: replacement.data.id, organizationId: "org-2" });
+			await markReady(controller, replacement);
+			await controller.socket.close(original.data);
+
+			await expect(run(stale)).resolves.toBe(false);
+			agentsServiceMocks.isJobDispatchFenced.mockReturnValueOnce(true);
+			await expect(run(fresh)).resolves.toBe(false);
+			await expect(run(fresh)).resolves.toBe(true);
+			expect(sentMessages(original).filter((message) => message.type === "backup.run")).toHaveLength(0);
+			expect(sentMessages(replacement).filter((message) => message.type === "backup.run")).toMatchObject([
+				{ payload: { organizationId: "org-2" } },
+			]);
+		} finally {
+			await run(controller.stop);
+		}
+	});
+
+	test("a prepared backup cannot use a root revoked on reconnect", async () => {
+		const { controller } = await startController();
+		const original = createSocket(remoteData.id, remoteData.agentId);
+		const replacement = createSocket("replacement", remoteData.agentId);
+		try {
+			await connect(controller, original, remoteData);
+			await markReady(controller, original);
+			const dispatch = controller.sendBackup(remoteData.agentId, backupPayload);
+			await connect(controller, replacement, { ...remoteData, id: replacement.data.id });
+			await markReady(controller, replacement, {
+				...readyPayload,
+				capabilities: { trustedRoots: [{ id: "other", label: "Other", canBackup: true }] },
+			});
+
+			await expect(run(dispatch)).resolves.toBe(false);
+			expect(sentMessages(replacement).some((message) => message.type === "backup.run")).toBe(false);
+		} finally {
+			await run(controller.stop);
+		}
+	});
+
 	test("a backup-enabled root does not grant access to other roots", async () => {
 		const { controller } = await startController();
 		const socket = createSocket(remoteData.id, remoteData.agentId);
@@ -1651,6 +1700,42 @@ describe("Connection replacement", () => {
 		expect(second.close).not.toHaveBeenCalled();
 
 		await run(controller.stop);
+	});
+
+	test("a third connection waits for the first disconnect callback even when the middle socket never started", async () => {
+		const retiring = deferred();
+		const release = deferred();
+		const onEvent = vi.fn().mockImplementationOnce(async () => {
+			retiring.resolve();
+			await release.promise;
+		});
+		const { controller } = await startController(onEvent);
+		const first = createSocket("first");
+		const middle = createSocket("middle");
+		const newest = createSocket("newest");
+		await connect(controller, first);
+		await markReady(controller, first);
+
+		const replacing = connect(controller, middle);
+		await retiring.promise;
+		const overtaking = connect(controller, newest);
+		try {
+			await vi.waitFor(() => expect(middle.close).toHaveBeenCalledWith(1000, "connection_replaced"));
+			expect(agentsServiceMocks.markAgentConnecting).toHaveBeenCalledOnce();
+			await expect(run(controller.sendBackup(LOCAL_AGENT_ID, backupPayload))).resolves.toBe(false);
+
+			release.resolve();
+			await Promise.all([replacing, overtaking]);
+			await markReady(controller, newest);
+			expect(onEvent).toHaveBeenCalledTimes(2);
+			await expect(run(controller.sendBackup(LOCAL_AGENT_ID, backupPayload))).resolves.toBe(true);
+			await vi.waitFor(() =>
+				expect(sentMessages(newest).some((message) => message.type === "backup.run")).toBe(true),
+			);
+		} finally {
+			release.resolve();
+			await run(controller.stop);
+		}
 	});
 
 	test("a replaced connection never marks the agent offline", async () => {

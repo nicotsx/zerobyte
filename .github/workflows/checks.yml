@@ -76,6 +76,9 @@ jobs:
       - name: Install dependencies
         uses: "./.github/actions/install-dependencies"
 
+      - name: Check execution invariants
+        run: bun run test:models
+
       - name: Prepare native restore integration test
         run: |
           sudo apt-get update -qq

@@ -1,5 +1,13 @@
 import type { BackupSchedule } from "../../db/schema";
 
+export const isBackupDue = (
+	schedule: Pick<BackupSchedule, "enabled" | "lastBackupStatus" | "nextBackupAt">,
+	now: number,
+) =>
+	schedule.enabled &&
+	schedule.lastBackupStatus !== "in_progress" &&
+	(schedule.nextBackupAt === null || schedule.nextBackupAt <= now);
+
 type TimingRevision = Pick<BackupSchedule, "timingRevision">;
 type SavedTiming = TimingRevision &
 	Pick<BackupSchedule, "enabled" | "maxRetries" | "retryDelay" | "failureRetryCount" | "nextBackupAt">;

@@ -38,6 +38,11 @@
 			"import": "./src/agent-protocol.ts",
 			"default": "./src/agent-protocol.ts"
 		},
+		"./trusted-root-permissions": {
+			"types": "./src/trusted-root-permissions.ts",
+			"import": "./src/trusted-root-permissions.ts",
+			"default": "./src/trusted-root-permissions.ts"
+		},
 		"./volumes": {
 			"types": "./src/volumes.ts",
 			"import": "./src/volumes.ts",

@@ -16,7 +16,12 @@ import {
 	type ResticCommandPayload,
 	type ResticCommandResponsePayload,
 } from "@zerobyte/contracts/agent-protocol";
-import { allowsRepository, allowsRestore, allowsRoot } from "~/server/execution/machine-permissions";
+import {
+	allowsOrganization,
+	allowsRepository,
+	allowsRestore,
+	allowsRoot,
+} from "~/server/execution/machine-permissions";
 import { agentsService } from "../agents.service";
 import type { AgentIdentity } from "../helpers/tokens";
 import { serverHasRuntimeFeature } from "../../../lib/permission-service";
@@ -472,7 +477,7 @@ export const createAgentConnection = (
 
 	const ownedBy = (organizationId: string) =>
 		data.agentKind === "local" ||
-		(serverHasRuntimeFeature("remoteAgents") && data.organizationId === organizationId);
+		allowsOrganization(data.organizationId, organizationId, serverHasRuntimeFeature("remoteAgents"));
 
 	const canDispatch = (organizationId: string, allows: (current: AgentCapabilities) => boolean) => {
 		const current = readyCapabilities();

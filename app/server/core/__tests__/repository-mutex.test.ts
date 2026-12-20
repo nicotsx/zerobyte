@@ -681,6 +681,28 @@ test("a missed lease renewal cannot displace a running operation", async () => {
 	releaseNext();
 });
 
+test("a failed second insert rolls back the first lock in a batch", async () => {
+	const requests = ["rollback-a", "rollback-b"].map((repositoryId) => ({
+		repositoryId,
+		type: "exclusive" as const,
+		operation: "copy",
+	}));
+	sqlite.run(`CREATE TEMP TRIGGER fail_second_lock BEFORE INSERT ON repository_locks
+		WHEN NEW.repository_id = 'rollback-b' AND EXISTS (
+			SELECT 1 FROM repository_locks WHERE repository_id = 'rollback-a'
+		)
+		BEGIN SELECT RAISE(ABORT, 'second lock failed'); END`);
+	try {
+		await expect(repoMutex.acquireMany(requests)).rejects.toThrow();
+		expect(repoMutex.isLocked("rollback-a")).toBe(false);
+		expect(repoMutex.isLocked("rollback-b")).toBe(false);
+	} finally {
+		sqlite.run("DROP TRIGGER fail_second_lock");
+	}
+	const release = await acquireWithin(repoMutex.acquireMany(requests));
+	release();
+});
+
 test("releases all other locks even if one delete fails", async () => {
 	const release = await repoMutex.acquireMany(
 		["group-a", "group-b"].map((repositoryId) => ({ repositoryId, type: "exclusive", operation: "copy" })),
@@ -701,4 +723,23 @@ test("releases all other locks even if one delete fails", async () => {
 	} finally {
 		clock.mockRestore();
 	}
+});
+
+test("a stale release cannot unlock a later acquisition in reverse repository order", async () => {
+	const a = await createTestRepository();
+	const b = await createTestRepository();
+	const requests = [a, b].map(({ id }) => ({ repositoryId: id, type: "exclusive" as const, operation: "copy" }));
+	const release = await repoMutex.acquireMany(requests);
+	const next = repoMutex.acquireMany(requests.toReversed());
+	release();
+	const releaseNext = await acquireWithin(next, 2000);
+	try {
+		release();
+		expect(repoMutex.isLocked(a.id)).toBe(true);
+		expect(repoMutex.isLocked(b.id)).toBe(true);
+	} finally {
+		releaseNext();
+	}
+	expect(repoMutex.isLocked(a.id)).toBe(false);
+	expect(repoMutex.isLocked(b.id)).toBe(false);
 });

@@ -1,5 +1,5 @@
 {
-	"include": ["app/**/*", "e2e/**/*", "scripts/**/*", "playwright*.config.ts"],
+	"include": ["app/**/*", "e2e/**/*", "scripts/**/*", "verification/**/*.ts", "playwright*.config.ts"],
 	"compilerOptions": {
 		"plugins": [{ "name": "@effect/language-service" }],
 		"lib": ["DOM", "DOM.Iterable", "ES2023"],
@@ -15,6 +15,7 @@
 		"esModuleInterop": true,
 		"verbatimModuleSyntax": true,
 		"noEmit": true,
+		"allowImportingTsExtensions": true,
 		"resolveJsonModule": true,
 		"skipLibCheck": true,
 		"strict": true

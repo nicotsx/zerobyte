@@ -410,7 +410,10 @@ const cleanupOrphanedSchedules = async () => {
 	return { deletedSchedules: orphanScheduleIds.length };
 };
 
-const startBackup = async (scheduleId: number, manual: boolean, signal?: AbortSignal) => {
+type BackupTrigger = { kind: "direct"; manual: boolean } | { kind: "scheduled"; signal: AbortSignal };
+
+const startBackup = async (scheduleId: number, trigger: BackupTrigger) => {
+	const manual = trigger.kind === "direct" && trigger.manual;
 	const organizationId = getOrganizationId();
 	const activeBackup = taskStore
 		.listActive({ organizationId, kind: "backup", resourceType: BACKUP_TASK_RESOURCE_TYPE })
@@ -420,7 +423,11 @@ const startBackup = async (scheduleId: number, manual: boolean, signal?: AbortSi
 	}
 
 	const result = await validateBackupExecution(scheduleId, manual);
-	if (signal?.aborted) return;
+	if (trigger.kind === "scheduled") {
+		if (trigger.signal.aborted || result.type === "skipped") return;
+		const schedule = result.type === "success" ? result.context.schedule : result.partialContext?.schedule;
+		if (!schedule || !scheduleQueries.isStillDue(scheduleId, organizationId, schedule.timingRevision)) return;
+	}
 
 	if (result.type !== "success") {
 		if (result.type === "failure" && manual) {
@@ -431,18 +438,22 @@ const startBackup = async (scheduleId: number, manual: boolean, signal?: AbortSi
 	}
 
 	const { context: ctx } = result;
-	return createBackupCommand({ context: ctx, manual, shutdownSignal: signal }).start();
+	return createBackupCommand({
+		context: ctx,
+		manual,
+		shutdownSignal: trigger.kind === "scheduled" ? trigger.signal : undefined,
+	}).start();
 };
 
 const executeBackup = async (scheduleId: number, manual = false) => {
-	const started = await startBackup(scheduleId, manual);
+	const started = await startBackup(scheduleId, { kind: "direct", manual });
 	if (!started) return;
 
 	return { taskId: started.taskId, status: started.status };
 };
 
 const runScheduledBackup = async (scheduleId: number, signal: AbortSignal) => {
-	const started = await startBackup(scheduleId, false, signal);
+	const started = await startBackup(scheduleId, { kind: "scheduled", signal });
 	await started?.completion;
 };
 

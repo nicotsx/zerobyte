@@ -502,3 +502,35 @@ test("agent disconnect cancels only restores owned by that agent", async () => {
 		result: { message_type: "summary", files_restored: 1, files_skipped: 0 },
 	});
 });
+
+test("late completion of a cancelled job cannot finish its replacement on the same schedule", async () => {
+	controllerMock.sendBackup.mockImplementation(() => Effect.succeed(true));
+	const start = (jobId: string) =>
+		agentManager.runBackup("local", {
+			scheduleId: 42,
+			payload: { ...backupPayload, jobId },
+			signal: new AbortController().signal,
+			onProgress: vi.fn(),
+		});
+	const agent = { agentId: "local", agentName: "Local Agent" };
+	const first = start("first");
+	controllerMock.onEvent?.({
+		...agent,
+		type: "backup.cancelled",
+		payload: { jobId: "first", scheduleId: "schedule-1", message: "cancelled" },
+	});
+	await expect(first).resolves.toMatchObject({ status: "cancelled" });
+
+	const second = start("second");
+	controllerMock.onEvent?.({
+		...agent,
+		type: "backup.completed",
+		payload: { jobId: "first", scheduleId: "schedule-1", exitCode: 0, result: null },
+	});
+	controllerMock.onEvent?.({
+		...agent,
+		type: "backup.failed",
+		payload: { jobId: "second", scheduleId: "schedule-1", error: "second failed" },
+	});
+	await expect(second).resolves.toMatchObject({ status: "failed", error: "second failed" });
+});
