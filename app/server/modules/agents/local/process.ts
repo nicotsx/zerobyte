@@ -7,6 +7,9 @@ import { config } from "../../../core/config";
 import { deriveLocalAgentToken } from "../helpers/tokens";
 import { AGENT_BUNDLE_PATH } from "../constants";
 
+const GRACEFUL_EXIT_MS = 6_000;
+const FORCED_EXIT_MS = 4_000;
+
 type LocalAgentState = { localAgent: ChildProcess | null };
 
 const observeLocalAgentExit = (child: ChildProcess, resume: (result: Effect.Effect<void, Error>) => void) => {
@@ -47,7 +50,7 @@ export const stopLocalAgentProcess = (child: ChildProcess, exited = waitForLocal
 		}
 
 		yield* Effect.sync(() => signalAgent(child));
-		const gracefulExit = yield* exited.pipe(Effect.interruptible, Effect.timeoutOption(5_000));
+		const gracefulExit = yield* exited.pipe(Effect.interruptible, Effect.timeoutOption(GRACEFUL_EXIT_MS));
 		if (Option.isNone(gracefulExit)) {
 			yield* logger.effect.warn("Local agent did not stop gracefully; forcing shutdown");
 		}
@@ -57,7 +60,7 @@ export const stopLocalAgentProcess = (child: ChildProcess, exited = waitForLocal
 			yield* exited.pipe(
 				Effect.interruptible,
 				Effect.timeoutOrElse({
-					duration: 5_000,
+					duration: FORCED_EXIT_MS,
 					orElse: () => Effect.fail(new Error("Local agent termination was not confirmed after SIGKILL")),
 				}),
 			);

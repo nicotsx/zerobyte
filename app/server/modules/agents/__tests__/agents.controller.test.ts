@@ -4,7 +4,9 @@ import { agentsTable } from "~/server/db/schema";
 import { config } from "~/server/core/config";
 import { resolvePermissions, withContext } from "~/server/core/request-context";
 import { agentManager } from "../agents-manager";
-import { createAgentControllerListener } from "../controller/listener";
+import { listenForLocalAgent } from "../local/listener";
+import { listenForRemoteAgents } from "../remote/dev-listener";
+import type { AgentSocketHandler } from "../controller/listener";
 import { deriveLocalAgentToken } from "../helpers/tokens";
 import type { BackupRunPayload } from "@zerobyte/contracts/agent-protocol";
 import { createAgentBody } from "../agents.dto";
@@ -404,7 +406,7 @@ describe("Remote-agent feature flag", () => {
 
 		const localToken = await deriveLocalAgentToken();
 
-		const listener = createAgentControllerListener({
+		const controller: AgentSocketHandler = {
 			isRunning: () => true,
 			socket: {
 				open: async (data, transport) => {
@@ -413,10 +415,12 @@ describe("Remote-agent feature flag", () => {
 				message: async () => {},
 				close: async () => {},
 			},
-		});
+		};
+		const localListener = listenForLocalAgent(controller);
+		const remoteListener = listenForRemoteAgents(controller, 0);
 
 		try {
-			const remote = await fetch(`http://127.0.0.1:${listener.port}/api/v1/agents/connect`, {
+			const remote = await fetch(remoteListener.url.replace("ws:", "http:"), {
 				headers: { authorization: "Bearer saved-remote-credential" },
 			});
 
@@ -426,7 +430,7 @@ describe("Remote-agent feature flag", () => {
 				new (url: string, options: Bun.WebSocketOptions): WebSocket;
 			};
 
-			const socket = new Socket(`ws://127.0.0.1:${listener.port}`, {
+			const socket = new Socket(localListener.url, {
 				headers: { authorization: `Bearer ${localToken}` },
 			});
 
@@ -441,7 +445,7 @@ describe("Remote-agent feature flag", () => {
 				socket.close();
 			}
 		} finally {
-			await listener.stop(true);
+			await Promise.all([localListener.stop(), remoteListener.stop()]);
 		}
 	});
 });

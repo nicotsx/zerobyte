@@ -1,7 +1,8 @@
 import { config } from "../../../core/config";
 import { serverHasRuntimeFeature } from "../../../lib/permission-service";
 import { REMOTE_AGENTS_UNAVAILABLE } from "../constants";
-import { validateRemoteAgentToken, type AgentIdentity } from "./tokens";
+import type { AgentConnectionData } from "../controller/connection";
+import { validateRemoteAgentToken } from "./tokens";
 
 export const REMOTE_AGENT_CONNECT_PATH = "/api/v1/agents/connect";
 
@@ -19,12 +20,18 @@ export const isSecureAgentRequest = (request: Request) => {
 export const isAllowedAgentRequest = (request: Request) =>
 	isSecureAgentRequest(request) || config.flags.allowInsecureAgentHttp || config.environment === "development";
 
-export const authorizeRemoteAgentUpgrade = async (request: Request): Promise<AgentIdentity | Response> => {
+export const authorizeRemoteAgentUpgrade = async (request: Request): Promise<AgentConnectionData | Response> => {
 	if (!serverHasRuntimeFeature("remoteAgents")) return new Response(REMOTE_AGENTS_UNAVAILABLE, { status: 503 });
 	if (!isAllowedAgentRequest(request)) return new Response("TLS required", { status: 426 });
 
 	const token = getAgentBearerToken(request);
 	const identity = token ? await validateRemoteAgentToken(token) : null;
 
-	return identity ?? new Response("Unauthorized", { status: 401 });
+	if (!identity) return new Response("Unauthorized", { status: 401 });
+
+	return {
+		...identity,
+		id: Bun.randomUUIDv7(),
+		connectionSecurity: isSecureAgentRequest(request) ? "secure" : "insecure",
+	};
 };

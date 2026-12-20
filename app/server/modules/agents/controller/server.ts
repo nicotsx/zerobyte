@@ -1,4 +1,4 @@
-import { Cause, Effect, Stream, SubscriptionRef, type Duration } from "effect";
+import { Cause, Effect, Latch, Stream, SubscriptionRef, type Duration } from "effect";
 import { logger } from "@zerobyte/core/node";
 import { toMessage } from "@zerobyte/core/utils";
 import type {
@@ -19,7 +19,6 @@ import {
 	type ControllerTransport,
 	type ResticCommandRequest,
 } from "./connection";
-import { createAgentControllerListener } from "./listener";
 
 type AgentEventContext = { agentId: string; agentName: string };
 
@@ -38,7 +37,6 @@ export const createAgentController = (onEvent: (event: AgentManagerEvent) => voi
 	const connections = new Map<string, AgentConnection>();
 	const readiness = Effect.runSync(SubscriptionRef.make(0));
 
-	let listener: ReturnType<typeof createAgentControllerListener> | null = null;
 	let running = false;
 
 	const signalReadiness = SubscriptionRef.update(readiness, (version) => version + 1);
@@ -54,8 +52,6 @@ export const createAgentController = (onEvent: (event: AgentManagerEvent) => voi
 			const { agentId, agentName } = connection.data;
 
 			if (connections.get(agentId) === connection) {
-				connections.delete(agentId);
-
 				yield* Effect.tryPromise(() => agentsService.markAgentOffline(connection.data)).pipe(
 					Effect.catch((error) =>
 						logger.effect.error(`Failed to mark agent ${agentId} offline: ${toMessage(error)}`),
@@ -66,6 +62,8 @@ export const createAgentController = (onEvent: (event: AgentManagerEvent) => voi
 			yield* emit({ type: "agent.disconnected", agentId, agentName }).pipe(
 				Effect.catch((error) => logger.effect.error(toMessage(error))),
 			);
+
+			if (connections.get(agentId) === connection) connections.delete(agentId);
 			yield* signalReadiness;
 		});
 
@@ -81,17 +79,17 @@ export const createAgentController = (onEvent: (event: AgentManagerEvent) => voi
 		Effect.gen(function* () {
 			if (!running) return closeTransport(transport, 1008, "controller_stopping");
 
+			const previous = connections.get(data.agentId);
+			const previousClosed = Latch.makeUnsafe(!previous);
 			const connection: AgentConnection = createAgentConnection(data, transport, {
 				onEvent: (event) => emit({ ...event, agentId: data.agentId, agentName: data.agentName }),
 				onReady: signalReadiness,
-				onClosed: Effect.suspend(() => retire(connection)),
+				onClosed: previousClosed.whenOpen(Effect.suspend(() => retire(connection))),
 			});
-
-			const previous = connections.get(data.agentId);
 
 			connections.set(data.agentId, connection);
 
-			if (previous) yield* previous.close("connection_replaced");
+			if (previous) yield* previous.close("connection_replaced").pipe(Effect.ensuring(previousClosed.open));
 
 			yield* connection.start;
 		});
@@ -150,39 +148,17 @@ export const createAgentController = (onEvent: (event: AgentManagerEvent) => voi
 			),
 	};
 
-	const start = Effect.suspend(() => {
-		if (listener) return Effect.void;
-
-		return Effect.try({
-			try: () => createAgentControllerListener({ isRunning: () => running, socket }),
-			catch: (error) => (error instanceof Error ? error : new Error(toMessage(error))),
-		}).pipe(
-			Effect.tap((created) =>
-				Effect.sync(() => {
-					listener = created;
-					running = true;
-				}),
-			),
-			Effect.asVoid,
-		);
+	const start = Effect.sync(() => {
+		running = true;
 	});
 
 	const stop = Effect.gen(function* () {
-		const stoppingListener = listener;
-
 		running = false;
-		listener = null;
 
 		yield* Effect.forEach([...connections.values()], (connection) => connection.close("controller_shutdown"), {
 			concurrency: "unbounded",
 			discard: true,
 		});
-
-		if (stoppingListener) {
-			yield* Effect.tryPromise(() => stoppingListener.stop(false)).pipe(
-				Effect.catch((error) => logger.effect.error(`Failed to stop agent listener: ${toMessage(error)}`)),
-			);
-		}
 
 		yield* signalReadiness;
 	});
@@ -191,7 +167,6 @@ export const createAgentController = (onEvent: (event: AgentManagerEvent) => voi
 		start,
 		stop,
 		isRunning: () => running,
-		getControllerUrl: () => (listener ? `ws://127.0.0.1:${listener.port}` : null),
 		socket,
 		disconnect,
 		isReady,

@@ -45,7 +45,8 @@ test("creates one controller and runs start and stop transitions in invocation o
 		}),
 	);
 
-	const { getAgentController, startAgentController, stopAgentController } = await import("../agents-manager");
+	const { getAgentController } = await import("../agents-manager");
+	const { startAgentController, stopAgentController } = await import("../lifecycle");
 
 	const start = startAgentController();
 	const stop = stopAgentController();
@@ -60,6 +61,7 @@ test("creates one controller and runs start and stop transitions in invocation o
 	expect(transitions).toEqual(["start", "stop", "start"]);
 	expect(createAgentController).toHaveBeenCalledOnce();
 	expect(getAgentController()).toBe(getAgentController());
+	await stopAgentController();
 });
 
 test("a failed start rejects its caller without blocking later transitions", async () => {
@@ -75,7 +77,7 @@ test("a failed start rejects its caller without blocking later transitions", asy
 		}),
 	);
 
-	const { startAgentController, stopAgentController } = await import("../agents-manager");
+	const { startAgentController, stopAgentController } = await import("../lifecycle");
 
 	await expect(startAgentController()).rejects.toThrow("start failed");
 	await expect(startAgentController()).resolves.toBeUndefined();

@@ -1,5 +1,3 @@
-import type { ChildProcess } from "node:child_process";
-import { Semaphore, type Deferred, type Fiber } from "effect";
 import type { ResticBackupOutputDto } from "@zerobyte/core/restic";
 import type {
 	BackupProgressPayload,
@@ -45,14 +43,8 @@ type ActiveRestoreRun = {
 	cancellationRequested: boolean;
 };
 
-export type AgentRuntimeState = {
+type AgentRuntimeState = {
 	controller: AgentController | null;
-	lifecycleSemaphore: Semaphore.Semaphore;
-	localAgent: ChildProcess | null;
-	localAgentSupervisor: {
-		fiber: Fiber.Fiber<void, Error>;
-		readiness: { current: Deferred.Deferred<void, Error> };
-	} | null;
 	activeBackupsByScheduleId: Map<number, ActiveBackupRun>;
 	activeBackupScheduleIdsByJobId: Map<string, number>;
 	activeRestoresByRestoreId: Map<string, ActiveRestoreRun>;
@@ -60,9 +52,6 @@ export type AgentRuntimeState = {
 
 export const createAgentRuntimeState = (): AgentRuntimeState => ({
 	controller: null,
-	lifecycleSemaphore: Semaphore.makeUnsafe(1),
-	localAgent: null,
-	localAgentSupervisor: null,
 	activeBackupsByScheduleId: new Map(),
 	activeBackupScheduleIdsByJobId: new Map(),
 	activeRestoresByRestoreId: new Map(),

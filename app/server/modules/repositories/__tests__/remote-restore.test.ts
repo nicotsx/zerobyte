@@ -14,7 +14,7 @@ import { config } from "~/server/core/config";
 import { resticDeps } from "~/server/core/restic";
 import { agentsService } from "~/server/modules/agents/agents.service";
 import { getAgentController } from "~/server/modules/agents/agents-manager";
-import { REMOTE_AGENT_CONNECT_PATH } from "~/server/modules/agents/helpers/auth";
+import { listenForRemoteAgents } from "~/server/modules/agents/remote/dev-listener";
 import { taskStore } from "~/server/modules/tasks/tasks.store";
 import { createTestSession } from "~/test/helpers/auth";
 import { createTestBackupSchedule } from "~/test/helpers/backup";
@@ -34,15 +34,17 @@ const connectAgent = async (organizationId: string) => {
 	config.environment = "development";
 	vi.spyOn(config, "flags", "get").mockReturnValue({ ...config.flags, enableRemoteAgents: true });
 	const controller = getAgentController();
+	const listener = listenForRemoteAgents(controller, 0);
 	onTestFinished(async () => {
 		config.environment = environment;
 		await Effect.runPromise(controller.stop);
+		await listener.stop();
 	});
 	await Effect.runPromise(controller.start);
 	const Socket = globalThis.WebSocket as unknown as {
 		new (url: string, options: Bun.WebSocketOptions): Bun.WebSocket;
 	};
-	const socket = new Socket(controller.getControllerUrl() + REMOTE_AGENT_CONNECT_PATH, {
+	const socket = new Socket(listener.url, {
 		headers: { authorization: `Bearer ${token}` },
 	});
 	onTestFinished(() => socket.close());
