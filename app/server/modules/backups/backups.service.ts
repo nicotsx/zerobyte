@@ -96,27 +96,6 @@ const createSchedule = async (data: CreateBackupScheduleBody) => {
 		throw new BadRequestError(error);
 	}
 
-	const volume = await db.query.volumesTable.findFirst({
-		where: {
-			AND: [
-				{
-					OR: [{ id: Number(data.volumeId) }, { shortId: { eq: asShortId(String(data.volumeId)) } }],
-				},
-				{ organizationId },
-			],
-		},
-	});
-
-	if (!volume) {
-		throw new NotFoundError("Volume not found");
-	}
-
-	const repository = await repositoryQueries.findByIdOrShortId(data.repositoryId, organizationId);
-	if (!repository) {
-		throw new NotFoundError("Repository not found");
-	}
-	requirePlan(executionPlanner.backup(organizationId, volume, repository));
-
 	if (data.customResticParams && data.customResticParams.length > 0) {
 		const paramError = validateCustomResticParams(data.customResticParams);
 		if (paramError) throw new BadRequestError(paramError);
@@ -127,8 +106,8 @@ const createSchedule = async (data: CreateBackupScheduleBody) => {
 
 	const values = {
 		name: data.name,
-		volumeId: volume.id,
-		repositoryId: repository.id,
+		volumeId: data.volumeId,
+		repositoryId: data.repositoryId,
 		enabled: data.enabled,
 		cronExpression: data.cronExpression,
 		retentionPolicy: retentionPolicy ?? null,

@@ -110,8 +110,8 @@ export const mirrorQueries = {
 };
 
 export const repositoryQueries = {
-	findByIdOrShortId: (id: string, organizationId: string) =>
-		db.query.repositoriesTable.findFirst({
+	findByIdOrShortId: (id: string, organizationId: string, tx: Pick<typeof db, "query"> = db) =>
+		tx.query.repositoriesTable.findFirst({
 			where: { AND: [{ organizationId }, { OR: [{ id }, { shortId: { eq: asShortId(id) } }] }] },
 		}),
 

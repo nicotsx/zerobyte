@@ -20,7 +20,22 @@ vi.mock("../../agents/agents-manager", () => ({
 	agentManager: agentManagerMock,
 }));
 
+import { backupsService } from "../../backups/backups.service";
 import { volumeService } from "../volume.service";
+
+const pauseNextPreflight = () => {
+	const started = Promise.withResolvers<void>();
+	const resume = Promise.withResolvers<void>();
+	const result = { name: "filesystem.statfs", result: { total: 100, used: 10, free: 90 } };
+	agentManagerMock.runFilesystemCommand.mockReturnValue(Effect.succeed(result)).mockReturnValueOnce(
+		Effect.promise(async () => {
+			started.resolve();
+			await resume.promise;
+			return result;
+		}),
+	);
+	return { started: started.promise, resume: resume.resolve };
+};
 
 afterEach(() => {
 	vi.restoreAllMocks();
@@ -226,6 +241,72 @@ describe("trusted filesystem source lifecycle", () => {
 		} else {
 			await expect(move).resolves.toMatchObject({ volume: { agentId: destination } });
 		}
+	});
+
+	test("rejects a move when a schedule is created during preflight", async () => {
+		const { organizationId, user } = await createTestSession();
+		const { volume, agentId } = await createTrustedFilesystemSource(organizationId);
+		const { agentId: destination } = await createTrustedFilesystemSource(organizationId);
+		const repository = await createTestRepository({
+			organizationId,
+			agentId,
+			config: { backend: "local", trustedRootId: "disk", path: "repo" },
+		});
+		const preflight = pauseNextPreflight();
+
+		await withContext({ organizationId, userId: user.id }, async () => {
+			const move = volumeService.updateVolume(volume.shortId, { agentId: destination });
+			await preflight.started;
+			const schedule = await backupsService.createSchedule({
+				name: "Family archive",
+				volumeId: volume.shortId,
+				repositoryId: repository.shortId,
+				enabled: true,
+				cronExpression: "0 2 * * *",
+				retryDelay: 0,
+				maxRetries: 0,
+			});
+			preflight.resume();
+			await expect(move).rejects.toThrow("Family archive");
+			await expect(backupsService.validateBackupExecution(schedule.id)).resolves.toMatchObject({
+				type: "success",
+				context: { target: { agentId } },
+			});
+		});
+	});
+
+	test("a move blocks schedules on the old agent and cannot be undone by a stale path edit", async () => {
+		const { organizationId, user } = await createTestSession();
+		const { volume, agentId } = await createTrustedFilesystemSource(organizationId);
+		const { agentId: destination } = await createTrustedFilesystemSource(organizationId);
+		const repository = await createTestRepository({
+			organizationId,
+			agentId,
+			config: { backend: "local", trustedRootId: "disk", path: "repo" },
+		});
+		const preflight = pauseNextPreflight();
+
+		await withContext({ organizationId, userId: user.id }, async () => {
+			const edit = volumeService.updateVolume(volume.shortId, { relativePath: "archive" });
+			await preflight.started;
+			await volumeService.updateVolume(volume.shortId, { agentId: destination });
+			await expect(
+				backupsService.createSchedule({
+					name: "Family archive",
+					volumeId: volume.id,
+					repositoryId: repository.id,
+					enabled: true,
+					cronExpression: "0 2 * * *",
+					retryDelay: 0,
+					maxRetries: 0,
+				}),
+			).rejects.toThrow("another machine");
+			preflight.resume();
+			await expect(edit).rejects.toThrow("source changed");
+			expect(await db.query.volumesTable.findFirst({ where: { id: volume.id } })).toMatchObject({
+				agentId: destination,
+			});
+		});
 	});
 
 	test("resets stale health atomically after a changed location passes preflight", async () => {

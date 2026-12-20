@@ -2,6 +2,8 @@ import { and, eq, ne } from "drizzle-orm";
 import { ConflictError, NotFoundError } from "http-errors-enhanced";
 import { db } from "../../db/db";
 import { backupSchedulesTable, type BackupSchedule, type BackupScheduleInsert, type Repository } from "../../db/schema";
+import { asShortId } from "~/server/utils/branded";
+import { repositoryQueries } from "./backups.queries";
 import type { UpdateBackupScheduleBody } from "./backups.dto";
 import { calculateNextRun } from "./backup.helpers";
 import { executionPlanner } from "~/server/execution/planner";
@@ -27,11 +29,30 @@ const assertScheduleNameAvailable = (
 	if (existing) throw new ConflictError("A backup schedule with this name already exists");
 };
 
-export const insertSchedule = (values: BackupScheduleInsert) =>
+type NewSchedule = Omit<BackupScheduleInsert, "volumeId"> & { volumeId: number | string };
+
+export const insertSchedule = (values: NewSchedule) =>
 	db.transaction(
 		(tx) => {
-			assertScheduleNameAvailable(tx, values.organizationId, values.name);
-			const created = tx.insert(backupSchedulesTable).values(values).returning().get();
+			const { organizationId, volumeId, repositoryId } = values;
+			const volume = tx.query.volumesTable
+				.findFirst({
+					where: { organizationId, OR: [{ id: Number(volumeId) }, { shortId: asShortId(String(volumeId)) }] },
+					columns: { id: true, organizationId: true, sourceKind: true, agentId: true },
+				})
+				.sync();
+			if (!volume) throw new NotFoundError("Volume not found");
+
+			const repository = repositoryQueries.findByIdOrShortId(repositoryId, organizationId, tx).sync();
+			if (!repository) throw new NotFoundError("Repository not found");
+			requirePlan(executionPlanner.backup(organizationId, volume, repository));
+
+			assertScheduleNameAvailable(tx, organizationId, values.name);
+			const created = tx
+				.insert(backupSchedulesTable)
+				.values({ ...values, volumeId: volume.id, repositoryId: repository.id })
+				.returning()
+				.get();
 			if (!created) throw new Error("Failed to create backup schedule");
 			return created;
 		},
