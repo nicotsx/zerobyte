@@ -6,9 +6,10 @@ import { unquote } from "@zerobyte/core/utils";
 
 export const getResticCommand = () => unquote(process.env.RESTIC_COMMAND ?? "restic");
 
-export const getResticPaths = (excludedPaths: string[] = []) => {
-	const local = process.env.ZEROBYTE_BUILTIN_LOCAL_AGENT === "1";
-	const stateDirectory = local ? "/var/lib/zerobyte" : path.join(homedir(), ".cache", "zerobyte-agent");
+export const getResticPaths = (
+	excludedPaths: string[] = [],
+	stateDirectory = path.join(homedir(), ".cache", "zerobyte-agent"),
+) => {
 	const repositoryBase = process.env.ZEROBYTE_REPOSITORIES_DIR || path.join(stateDirectory, "repositories");
 	const resticCacheDir = process.env.RESTIC_CACHE_DIR || path.join(stateDirectory, "restic", "cache");
 	const resticPassFile = process.env.RESTIC_PASS_FILE || path.join(stateDirectory, "data", "restic.pass");

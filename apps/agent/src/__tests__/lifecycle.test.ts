@@ -1,3 +1,4 @@
+import { remoteAgent } from "../environment";
 import { Effect, Fiber } from "effect";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { runAgent, type AgentOptions } from "../agent";
@@ -53,7 +54,7 @@ const options = (overrides: Partial<AgentOptions["configuration"]> = {}): AgentO
 		...overrides,
 	},
 	restic: { command: "restic", version: "0.18.1" },
-	builtinLocal: false,
+	environment: remoteAgent,
 });
 
 const start = async (agentOptions = options()) => {
@@ -158,13 +159,13 @@ test("each connection gets a session with the configured roots and versions", as
 	await expectReconnectAfter(1_000);
 
 	expect(createTrustedRootRegistry).toHaveBeenCalledOnce();
-	expect(createTrustedRootRegistry).toHaveBeenCalledWith({ roots: [], builtinLocal: false });
+	expect(createTrustedRootRegistry).toHaveBeenCalledWith({ roots: [] });
 	expect(createControllerSession).toHaveBeenCalledTimes(2);
 	expect(createControllerSession).toHaveBeenLastCalledWith(expect.any(TestWebSocket), {
 		resticVersion: "0.18.1",
 		resticCommand: "restic",
 		trustedRoots: roots,
-		builtinLocal: false,
+		configure: remoteAgent.configure,
 		excludedPaths: ["/var/lib/zerobyte-agent/agent.json"],
 	});
 

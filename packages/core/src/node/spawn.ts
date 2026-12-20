@@ -1,17 +1,34 @@
-import { spawn, execFile, type ExecException, type ExecFileOptions } from "node:child_process";
+import { spawn, execFile, type ChildProcess, type ExecException, type ExecFileOptions } from "node:child_process";
 import { existsSync } from "node:fs";
 import { setPriority } from "node:os";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 
+const ensureChildStopsOnAbort = (child: ChildProcess, signal: AbortSignal, graceMs: number) => {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const onAbort = () => {
+		timer = setTimeout(() => {
+			if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+		}, graceMs);
+	};
+
+	if (signal.aborted) onAbort();
+	else signal.addEventListener("abort", onAbort, { once: true });
+	child.once("close", () => {
+		signal.removeEventListener("abort", onAbort);
+		clearTimeout(timer);
+	});
+};
+
 type ExecProps = {
 	command: string;
+	forceKillAfterMs?: number;
 	args?: string[];
 	env?: NodeJS.ProcessEnv;
 	input?: string | Uint8Array;
 } & ExecFileOptions;
 
-export const safeExec = async ({ command, args = [], env = {}, input, ...rest }: ExecProps) => {
+export const safeExec = async ({ command, args = [], env = {}, input, forceKillAfterMs, ...rest }: ExecProps) => {
 	let closed: Promise<void> | undefined;
 
 	try {
@@ -23,6 +40,7 @@ export const safeExec = async ({ command, args = [], env = {}, input, ...rest }:
 		});
 
 		if (rest.signal) {
+			if (forceKillAfterMs !== undefined) ensureChildStopsOnAbort(execution.child, rest.signal, forceKillAfterMs);
 			closed = new Promise<void>((resolve) => execution.child.once("close", () => resolve()));
 		}
 
@@ -55,6 +73,7 @@ interface SafeSpawnParamsBase {
 	/** Open descriptors mapped to child fds starting at 3. */
 	extraFds?: number[];
 	command: string;
+	forceKillAfterMs?: number;
 	args: string[];
 	env?: NodeJS.ProcessEnv;
 	signal?: AbortSignal;
@@ -128,6 +147,9 @@ export function safeSpawn(params: SafeSpawnParams): Promise<SpawnResult> {
 			signal: signal,
 			stdio: ["ignore", "pipe", "pipe", ...(params.extraFds ?? [])],
 		});
+
+		if (signal && params.forceKillAfterMs !== undefined)
+			ensureChildStopsOnAbort(child, signal, params.forceKillAfterMs);
 
 		if (priority === "background") {
 			setBackgroundPriority(child.pid);

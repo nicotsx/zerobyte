@@ -1,4 +1,5 @@
-import type { RestoreSandbox } from "./restic/restore-sandbox";
+import type { ResolveRestoreTarget } from "./restic/restore-target";
+import type { RepositoryAccess } from "./repository-access";
 import type { AgentMessage } from "@zerobyte/contracts/agent-protocol";
 import type { Cause, Effect, Queue } from "effect";
 import type { ResticDeps } from "@zerobyte/core/restic";
@@ -13,8 +14,9 @@ export type RunningJob =
 type JobAdmissionError = UpdateCommitting | BackupScheduleBusy | JobAlreadyRunning;
 
 export type ControllerCommandContext = {
-	builtinLocal: boolean;
-	restore?: { sandbox: RestoreSandbox; protectedPaths: string[] };
+	repositories: RepositoryAccess;
+	resolveRestoreTarget?: ResolveRestoreTarget;
+	protectedPaths?: string[];
 	trustedRoots: TrustedRootRegistry;
 	resticDeps: (password: string) => ResticDeps;
 	startJob: (
@@ -23,5 +25,6 @@ export type ControllerCommandContext = {
 		run: Effect.Effect<unknown, Cause.UnknownError>,
 	) => Effect.Effect<void, JobAdmissionError>;
 	getRunningJob: (jobId: string) => Effect.Effect<RunningJob | undefined, never, never>;
-	offerOutbound: (message: AgentMessage) => Effect.Effect<boolean, Cause.UnknownError, never>;
+
+	send: (message: AgentMessage) => Effect.Effect<void, Cause.UnknownError>;
 };

@@ -17,8 +17,8 @@ import {
 	type AgentConnectionData,
 	type ConnectionEvent,
 	type ControllerTransport,
-	type ResticCommandRequest,
 } from "./connection";
+import type { ResticCommandRequest } from "./restic-commands";
 
 type AgentEventContext = { agentId: string; agentName: string };
 
@@ -100,7 +100,7 @@ export const createAgentController = (onEvent: (event: AgentManagerEvent) => voi
 
 			if (!connection) return Effect.succeed(false);
 
-			return connection.close("disconnected_by_controller").pipe(Effect.as(true));
+			return connection.disconnect.pipe(Effect.as(true));
 		});
 
 	const dispatch = (

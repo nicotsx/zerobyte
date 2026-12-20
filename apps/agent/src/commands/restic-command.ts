@@ -1,28 +1,41 @@
+import { progressReporter } from "./progress";
 import { Effect, Queue } from "effect";
-import { RESTIC_COMMAND_RESULT_CHUNK_SIZE, type ResticCommandPayload } from "@zerobyte/contracts/agent-protocol";
+import {
+	encodeResticFailure,
+	RESTIC_COMMAND_RESULT_CHUNK_SIZE,
+	RESTIC_PROGRESS_MESSAGE_LIMIT,
+	type ResticCommandPayload,
+} from "@zerobyte/contracts/agent-protocol";
 import { createRestic } from "@zerobyte/core/restic/server";
-import { isResticError, type ResticDeps } from "@zerobyte/core/restic";
 import { failOnAbort, logger } from "@zerobyte/core/node";
 
 import type { ControllerCommandContext } from "../context";
-import { resolveRepositoryConfig } from "../trusted-roots";
+import type { RepositoryAccess } from "../repository-access";
 
-const runResticCommand = (deps: ResticDeps, payload: ResticCommandPayload, signal: AbortSignal) => {
-	const restic = createRestic(deps);
+type CommandOptions = {
+	diagnostic: RepositoryAccess["diagnostic"];
+	signal?: AbortSignal;
+	onMessage?: (message: string) => void;
+};
+
+export const runResticCommand = (
+	restic: ReturnType<typeof createRestic>,
+	payload: Pick<ResticCommandPayload, "command" | "organizationId" | "repositoryConfig">,
+	{ signal, onMessage, diagnostic }: CommandOptions,
+) => {
 	const { organizationId, repositoryConfig, command } = payload;
 	const options = { organizationId, signal };
 
 	switch (command.name) {
 		case "restic.init":
-			return restic
-				.init(repositoryConfig, options)
-				.pipe(
-					Effect.map((result) =>
-						result.success
-							? result
-							: { success: false, error: "Repository initialization failed on the machine" },
-					),
-				);
+			return restic.init(repositoryConfig, options).pipe(
+				Effect.map((result) => {
+					if (result.success) return result;
+					const error =
+						(result.error && diagnostic(result.error)) || "Repository initialization failed on the machine";
+					return { success: false, error };
+				}),
+			);
 		case "restic.snapshots":
 			return restic.snapshots(repositoryConfig, { ...options, tags: command.tags });
 		case "restic.ls":
@@ -52,18 +65,12 @@ const runResticCommand = (deps: ResticDeps, payload: ResticCommandPayload, signa
 				...options,
 				tag: command.tag,
 				snapshotIds: command.snapshotIds,
+				customResticParams: command.customResticParams,
+				onMessage,
 			});
 		case "restic.stats":
 			return restic.stats(repositoryConfig, options);
 	}
-};
-
-const toResticFailure = (error: unknown) => {
-	if (isResticError(error)) {
-		return { error: error.summary, resticExitCode: error.code };
-	}
-
-	return { error: "Repository operation failed on the machine" };
 };
 
 export const handleResticCommand = (context: ControllerCommandContext, payload: ResticCommandPayload) => {
@@ -74,19 +81,26 @@ export const handleResticCommand = (context: ControllerCommandContext, payload: 
 		const { signal } = abortController;
 		const resultAcks = yield* Queue.dropping<void>(1);
 		const run = Effect.gen(function* () {
-			const repositoryConfig = yield* Effect.tryPromise({
-				try: async () => {
-					if (payload.repositoryConfig.backend !== "local") throw new Error("Expected an agent repository");
-					return resolveRepositoryConfig(context.trustedRoots, payload.repositoryConfig);
-				},
-				catch: (error) => error,
-			});
+			const { repositoryConfig: source, command } = payload;
+			const repositoryConfig = yield* Effect.tryPromise(() =>
+				context.repositories.resolveCommand(context.trustedRoots, source, command),
+			);
 
 			yield* Effect.try(() => signal.throwIfAborted());
+			const report = yield* progressReporter(context);
+			const onMessage = (text: string) =>
+				report({
+					type: "restic.commandResult",
+					payload: { commandId, status: "progress", message: text.slice(0, RESTIC_PROGRESS_MESSAGE_LIMIT) },
+				});
 			const result = yield* runResticCommand(
-				context.resticDeps(payload.runtime.password),
+				createRestic(context.resticDeps(payload.runtime.password)),
 				{ ...payload, repositoryConfig },
-				signal,
+				{
+					signal,
+					diagnostic: context.repositories.diagnostic,
+					onMessage: payload.reportProgress ? onMessage : undefined,
+				},
 			);
 
 			yield* Effect.try(() => signal.throwIfAborted());
@@ -98,7 +112,7 @@ export const handleResticCommand = (context: ControllerCommandContext, payload: 
 				const last = serialized.charCodeAt(end - 1);
 				if (last >= 0xd800 && last <= 0xdbff) end--;
 
-				yield* context.offerOutbound({
+				yield* context.send({
 					type: "restic.commandResult",
 					payload: { commandId, status: "chunk", data: serialized.slice(offset, end) },
 				});
@@ -108,15 +122,17 @@ export const handleResticCommand = (context: ControllerCommandContext, payload: 
 				offset = end;
 			}
 
-			yield* context.offerOutbound({
+			yield* context.send({
 				type: "restic.commandResult",
 				payload: { commandId, status: "success", data: serialized.slice(offset) },
 			});
 		}).pipe(
 			Effect.catch((error) => {
-				const failure = signal.aborted ? { error: "Restic command was cancelled" } : toResticFailure(error);
+				const failure = signal.aborted
+					? { error: "Restic command was cancelled" }
+					: encodeResticFailure(error, context.repositories.diagnostic(error));
 				if (!signal.aborted) logger.error(failure.error);
-				return context.offerOutbound({
+				return context.send({
 					type: "restic.commandResult",
 					payload: {
 						commandId,
@@ -128,7 +144,7 @@ export const handleResticCommand = (context: ControllerCommandContext, payload: 
 		);
 		yield* context.startJob(commandId, { kind: "restic", abortController, resultAcks }, run).pipe(
 			Effect.catch((error) =>
-				context.offerOutbound({
+				context.send({
 					type: "restic.commandResult",
 					payload: { commandId, status: "error", error: error.message },
 				}),

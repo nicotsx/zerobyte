@@ -1,8 +1,10 @@
 import { isAgentMirrorBackend } from "./backup-context";
 import { z } from "zod";
 import { backupWebhooksSchema } from "@zerobyte/core/backup-hooks";
-import { safeJsonParse } from "@zerobyte/core/utils";
+import { safeJsonParse, redactSensitiveData } from "@zerobyte/core/utils";
 import {
+	createResticError,
+	isResticError,
 	repositoryConfigSchema,
 	retentionPolicySchema,
 	resticBackupOutputSchema,
@@ -117,8 +119,20 @@ const filesystemCommandResponseSchema = z.object({
  * and backslashes take 2, non-ASCII text up to 3), so one chunk stays below 384 KiB on the wire.
  */
 export const RESTIC_COMMAND_RESULT_CHUNK_SIZE = 128 * 1024;
+export const RESTIC_PROGRESS_MESSAGE_LIMIT = 4096;
 
 const resticCommandSchema = z.discriminatedUnion("name", [
+	z
+		.object({
+			name: z.literal("restic.copy"),
+			destinationConfig: repositoryConfigSchema.refine(
+				(config) => config.backend !== "local" || config.trustedRootId === undefined,
+			),
+			tag: z.string().optional(),
+			snapshotIds: z.array(z.string().min(1)).optional(),
+			customResticParams: z.array(z.string()).optional(),
+		})
+		.strict(),
 	z.object({ name: z.literal("restic.init") }),
 	z.object({ name: z.literal("restic.snapshots"), tags: z.array(z.string()).optional() }),
 	z.object({
@@ -148,14 +162,6 @@ const resticCommandSchema = z.discriminatedUnion("name", [
 	z.object({ name: z.literal("restic.unlock") }),
 	z.object({ name: z.literal("restic.repairIndex") }),
 	z.object({ name: z.literal("restic.stats") }),
-	z
-		.object({
-			name: z.literal("restic.copy"),
-			destinationConfig: repositoryConfigSchema.refine((config) => isAgentMirrorBackend(config.backend)),
-			tag: z.string().min(1),
-			snapshotIds: z.array(z.string().min(1)).min(1).optional(),
-		})
-		.strict(),
 ]);
 
 const resticCommandRequestSchema = z.object({
@@ -166,6 +172,7 @@ const resticCommandRequestSchema = z.object({
 		repositoryConfig: repositoryConfigSchema,
 		runtime: commandRuntimeSchema,
 		command: resticCommandSchema,
+		reportProgress: z.literal(true).optional(),
 	}),
 });
 
@@ -179,6 +186,29 @@ const resticCommandResultAckSchema = z.object({
 	payload: z.object({ commandId: z.string() }),
 });
 
+const MAX_RESTIC_DIAGNOSTIC_LENGTH = 4096;
+export const resticDiagnostic = (message: string) =>
+	redactSensitiveData(message).slice(0, MAX_RESTIC_DIAGNOSTIC_LENGTH);
+
+const resticFailureSchema = z.object({
+	error: z.string(),
+	resticExitCode: z.number().optional(),
+	details: z.string().max(MAX_RESTIC_DIAGNOSTIC_LENGTH).optional(),
+});
+type ResticFailure = z.infer<typeof resticFailureSchema>;
+
+export const encodeResticFailure = (error: unknown, details?: string): ResticFailure =>
+	isResticError(error)
+		? { error: error.summary, resticExitCode: error.code, details }
+		: { error: "Repository operation failed on the machine", details };
+
+export const decodeResticFailure = (payload: ResticFailure) => {
+	const details = payload.details ? resticDiagnostic(payload.details) : "";
+	return payload.resticExitCode === undefined
+		? new Error(details || payload.error)
+		: createResticError(payload.resticExitCode, details);
+};
+
 /**
  * Results are JSON-encoded and split into ordered chunks of at most RESTIC_COMMAND_RESULT_CHUNK_SIZE characters.
  * "chunk" messages are followed by exactly one terminal "success" (carrying the last chunk) or "error" message. The
@@ -188,14 +218,14 @@ const resticCommandResultAckSchema = z.object({
 const resticCommandResponseSchema = z.object({
 	type: z.literal("restic.commandResult"),
 	payload: z.discriminatedUnion("status", [
-		z.object({ commandId: z.string(), status: z.literal("chunk"), data: z.string() }),
-		z.object({ commandId: z.string(), status: z.literal("success"), data: z.string() }),
 		z.object({
 			commandId: z.string(),
-			status: z.literal("error"),
-			error: z.string(),
-			resticExitCode: z.number().optional(),
+			status: z.literal("progress"),
+			message: z.string().max(RESTIC_PROGRESS_MESSAGE_LIMIT),
 		}),
+		z.object({ commandId: z.string(), status: z.literal("chunk"), data: z.string() }),
+		z.object({ commandId: z.string(), status: z.literal("success"), data: z.string() }),
+		resticFailureSchema.extend({ commandId: z.string(), status: z.literal("error") }),
 	]),
 });
 
@@ -438,6 +468,12 @@ export type FilesystemCommand = z.infer<typeof filesystemCommandSchema>;
 export type FilesystemCommandResult = z.infer<typeof filesystemCommandResultSchema>;
 export type FilesystemCommandResponsePayload = z.infer<typeof filesystemCommandResponseSchema>["payload"];
 export type ResticCommand = z.infer<typeof resticCommandSchema>;
+export const isRemoteMirrorCommand = (command: Extract<ResticCommand, { name: "restic.copy" }>) =>
+	isAgentMirrorBackend(command.destinationConfig.backend) &&
+	!!command.tag &&
+	command.snapshotIds?.length !== 0 &&
+	command.customResticParams === undefined;
+
 export type ResticCommandPayload = z.infer<typeof resticCommandRequestSchema>["payload"];
 export type ResticCommandCancelPayload = z.infer<typeof resticCommandCancelSchema>["payload"];
 export type ResticCommandResultAckPayload = z.infer<typeof resticCommandResultAckSchema>["payload"];

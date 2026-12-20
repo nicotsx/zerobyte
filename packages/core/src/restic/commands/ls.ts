@@ -1,3 +1,4 @@
+import { resticProcess } from "../helpers/restic-process";
 import { lsNodeSchema, lsSnapshotInfoSchema, type ResticLsResult } from "../snapshot-schemas";
 import type { z } from "zod";
 import { addCommonArgs } from "../helpers/add-common-args";
@@ -52,7 +53,7 @@ export const ls = (
 			logger.debug(`Running restic ls with args: ${args.join(" ")}`);
 
 			const res = await safeSpawn({
-				command: deps.resticCommand ?? "restic",
+				...resticProcess(deps),
 				args,
 				env,
 				signal: options.signal,

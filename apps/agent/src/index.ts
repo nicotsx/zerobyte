@@ -1,3 +1,4 @@
+import { builtinAgent, remoteAgent } from "./environment";
 import { AGENT_PROTOCOL_VERSION, restoreSandboxIssues } from "@zerobyte/contracts/agent-protocol";
 import { basename, resolve } from "node:path";
 import { logger } from "@zerobyte/core/node";
@@ -45,22 +46,20 @@ const requireServiceHost = Effect.suspend(() => {
 	return Effect.void;
 });
 
-const waitForShutdown = (builtinLocal: boolean) =>
+const waitForShutdown = (parent?: NodeJS.ReadStream) =>
 	Effect.callback<void>((resume) => {
 		const stop = () => resume(Effect.void);
 
 		process.once("SIGINT", stop);
 		process.once("SIGTERM", stop);
 
-		if (builtinLocal) {
-			process.stdin.once("end", stop);
-			process.stdin.resume();
-		}
+		parent?.once("end", stop);
+		parent?.resume();
 
 		return Effect.sync(() => {
 			process.off("SIGINT", stop);
 			process.off("SIGTERM", stop);
-			process.stdin.off("end", stop);
+			parent?.off("end", stop);
 		});
 	});
 
@@ -86,9 +85,15 @@ program
 		await runCommand(
 			Effect.gen(function* () {
 				const startupStartedAt = yield* Clock.monotonicTimeNanos;
-				const managedService = detectManagedSystemd(options.config, builtinLocal);
+				const managedService = builtinLocal ? undefined : detectManagedSystemd(options.config);
 				const restic = yield* prepareRestic(managedService);
 				const configuration = yield* loadStartupConfiguration(options.config, options.allowInsecure);
+
+				if (!builtinLocal && new URL(configuration.controllerUrl).protocol === "ws:") {
+					yield* logger.effect.warn(
+						"Insecure HTTP connection to controller: credentials and controller traffic are sent without TLS. Use HTTPS/WSS to secure this connection.",
+					);
+				}
 
 				const bubblewrap =
 					!builtinLocal && configuration.roots.some((root) => root.allowRestore)
@@ -99,7 +104,7 @@ program
 						bubblewrap,
 						configuration,
 						restic,
-						builtinLocal,
+						environment: builtinLocal ? builtinAgent : remoteAgent,
 						managedService: managedService && { ...managedService, startupStartedAt },
 					}).pipe(
 						Effect.tap((committed) =>
@@ -108,7 +113,7 @@ program
 							}),
 						),
 					),
-					waitForShutdown(builtinLocal),
+					waitForShutdown(builtinLocal ? process.stdin : undefined),
 				).pipe(
 					Effect.ensuring(
 						Effect.sync(() => {

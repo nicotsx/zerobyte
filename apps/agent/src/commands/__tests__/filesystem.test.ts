@@ -13,7 +13,7 @@ import {
 	type AgentMessage,
 } from "@zerobyte/contracts/agent-protocol";
 import { handleFilesystemCommand } from "../filesystem";
-import { createTrustedRootRegistry } from "../../trusted-roots";
+import { createBuiltinRootRegistry, createTrustedRootRegistry } from "../../trusted-roots";
 import type { ControllerCommandContext } from "../../context";
 
 test.each([false, true])(
@@ -24,17 +24,15 @@ test.each([false, true])(
 		fs.mkdirSync(path.join(root, "photos"));
 		fs.writeFileSync(path.join(root, "photos", "picture.txt"), "hello");
 		fs.symlinkSync(outside, path.join(root, "escape"));
-		const registry = createTrustedRootRegistry({
+		const registry = (builtinLocal ? createBuiltinRootRegistry : createTrustedRootRegistry)({
 			roots: [{ id: "data", label: "Data", path: root, allowBackup: true }],
-			builtinLocal,
 		});
 		const messages: AgentWireMessage[] = [];
 		const context = fromPartial<ControllerCommandContext>({
 			trustedRoots: registry,
-			offerOutbound: (message: AgentMessage) =>
+			send: (message: AgentMessage) =>
 				Effect.sync(() => {
 					messages.push(createAgentMessage(message.type, message.payload));
-					return true;
 				}),
 		});
 		const run = async (command: FilesystemCommand) => {
@@ -131,14 +129,13 @@ test.each([false, true])(
 		fs.mkdirSync(path.join(root, "photos"));
 		fs.writeFileSync(path.join(root, "photos", "picture.txt"), "hello");
 
-		const registry = createTrustedRootRegistry({ roots: [], builtinLocal });
+		const registry = (builtinLocal ? createBuiltinRootRegistry : createTrustedRootRegistry)({ roots: [] });
 		const messages: AgentWireMessage[] = [];
 		const context = fromPartial<ControllerCommandContext>({
 			trustedRoots: registry,
-			offerOutbound: (message: AgentMessage) =>
+			send: (message: AgentMessage) =>
 				Effect.sync(() => {
 					messages.push(createAgentMessage(message.type, message.payload));
-					return true;
 				}),
 		});
 		const source = {

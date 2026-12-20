@@ -1,3 +1,4 @@
+import { builtinAgent } from "../environment";
 import { Effect, Fiber } from "effect";
 import { expect, test, vi } from "vitest";
 import { parseAgentMessage } from "@zerobyte/contracts/agent-protocol";
@@ -35,7 +36,7 @@ test("a silent WebSocket is replaced and the agent announces readiness again", a
 	const agent = Effect.runFork(
 		runAgent({
 			configuration: { controllerUrl: `ws://127.0.0.1:${server.port}/agents/connect`, roots: [], token: "test" },
-			builtinLocal: true,
+			environment: builtinAgent,
 			restic: { command: "restic", version: "0.18.1" },
 		}),
 	);

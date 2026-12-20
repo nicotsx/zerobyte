@@ -1,3 +1,4 @@
+import { resticProcess } from "../helpers/restic-process";
 import { safeJsonParse } from "../../utils/json";
 import { addCommonArgs } from "../helpers/add-common-args";
 import { buildEnv } from "../helpers/build-env";
@@ -29,7 +30,7 @@ export const stats = (
 			const args = ["--repo", repoUrl, "stats", "--mode", "raw-data"];
 			addCommonArgs(args, env, config);
 
-			const res = await safeExec({ command: deps.resticCommand ?? "restic", args, env, signal: options.signal });
+			const res = await safeExec({ ...resticProcess(deps), args, env, signal: options.signal });
 			await cleanupTemporaryKeys(env, deps);
 
 			if (res.exitCode !== 0) {

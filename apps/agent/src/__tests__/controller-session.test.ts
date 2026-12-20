@@ -1,3 +1,4 @@
+import { builtinAgent, remoteAgent } from "../environment";
 import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -11,7 +12,7 @@ import * as resticServer from "@zerobyte/core/restic/server";
 import { CONTROLLER_SILENCE_TIMEOUT_MS, createControllerSession } from "../controller-session";
 import * as sandbox from "../restic/restore-sandbox";
 import { createUpdateJobs } from "../update-jobs";
-import { createTrustedRootRegistry } from "../trusted-roots";
+import { createBuiltinRootRegistry, createTrustedRootRegistry } from "../trusted-roots";
 import { createRunPayload } from "../commands/__tests__/backup-run.harness";
 
 afterEach(() => {
@@ -61,14 +62,14 @@ test("emits backup.failed when a backup command hits a restic error", async () =
 	);
 
 	const outboundMessages: string[] = [];
-	const registry = createTrustedRootRegistry({ builtinLocal: true });
+	const registry = createBuiltinRootRegistry();
 	const session = createControllerSession(
 		fromPartial({
 			send: (message: string) => {
 				outboundMessages.push(message);
 			},
 		}),
-		{ trustedRoots: registry, builtinLocal: true },
+		{ trustedRoots: registry, configure: builtinAgent.configure },
 	);
 
 	try {
@@ -128,8 +129,8 @@ test("rejects a duplicate job ID even without an update coordinator", async () =
 	vi.spyOn(resticServer, "createRestic").mockReturnValue(fromPartial({ backup }));
 	const messages: string[] = [];
 	const session = createControllerSession(fromPartial({ send: (wire: string) => messages.push(wire) }), {
-		trustedRoots: createTrustedRootRegistry({ builtinLocal: true }),
-		builtinLocal: true,
+		trustedRoots: createBuiltinRootRegistry(),
+		configure: builtinAgent.configure,
 	});
 	try {
 		const message = createControllerMessage("backup.run", createRunPayload({ jobId: "duplicate" }));
@@ -166,7 +167,7 @@ test("an invalid completion reports job failure without aborting another backup"
 	const outboundMessages: string[] = [];
 	const session = createControllerSession(
 		fromPartial({ send: (message: string) => outboundMessages.push(message), close }),
-		{ trustedRoots: createTrustedRootRegistry({ builtinLocal: true }), builtinLocal: true },
+		{ trustedRoots: createBuiltinRootRegistry(), configure: builtinAgent.configure },
 	);
 
 	try {
@@ -235,7 +236,7 @@ test("continues processing inbound messages after a filesystem command fails", a
 				outboundMessages.push(message);
 			},
 		}),
-		{ trustedRoots: registry, builtinLocal: false },
+		{ trustedRoots: registry, configure: remoteAgent.configure },
 	);
 
 	try {
@@ -322,8 +323,8 @@ test.each([true, false])(
 		vi.spyOn(resticServer, "createRestic").mockReturnValue(fromPartial({ restore }));
 		const messages: string[] = [];
 		const session = createControllerSession(fromPartial({ send: (wire: string) => messages.push(wire) }), {
-			trustedRoots: createTrustedRootRegistry({ builtinLocal }),
-			builtinLocal,
+			trustedRoots: (builtinLocal ? createBuiltinRootRegistry : createTrustedRootRegistry)({}),
+			configure: (builtinLocal ? builtinAgent : remoteAgent).configure,
 		});
 		onTestFinished(() => session.close());
 
@@ -447,11 +448,11 @@ test.each([
 			allowBackup === undefined
 				? []
 				: [{ id: "data", label: "Data", path: os.tmpdir(), allowBackup, allowRestore }];
-		const trustedRoots = createTrustedRootRegistry({ roots, builtinLocal });
+		const trustedRoots = (builtinLocal ? createBuiltinRootRegistry : createTrustedRootRegistry)({ roots });
 		const messages: string[] = [];
 		const session = createControllerSession(fromPartial({ send: (message: string) => messages.push(message) }), {
 			trustedRoots,
-			builtinLocal,
+			configure: (builtinLocal ? builtinAgent : remoteAgent).configure,
 			resticVersion: "0.18.1",
 		});
 
@@ -827,7 +828,12 @@ test("defers an agent update during restore and rejects restores once the update
 	const roots = createTrustedRootRegistry({
 		roots: [{ id: "data", label: "Data", path: directory, allowBackup: true, allowRestore: true }],
 	});
-	const session = createControllerSession(fromPartial({ send: (wire: string) => messages.push(wire) }), {
+	let idleAtCompletion: boolean | undefined;
+	const send = (wire: string) => {
+		if (parseAgentMessage(wire)?.data?.type === "restore.completed") idleAtCompletion = jobs.isIdle();
+		messages.push(wire);
+	};
+	const session = createControllerSession(fromPartial({ send }), {
 		trustedRoots: roots,
 		updateJobs: jobs,
 	});
@@ -863,6 +869,7 @@ test("defers an agent update during restore and rejects restores once the update
 
 		finishRestore.resolve();
 		await vi.waitFor(() => expect(jobs.isIdle()).toBe(true));
+		expect(idleAtCompletion).toBe(false);
 		expect(parsedMessages()).toContainEqual(
 			expect.objectContaining({
 				type: "restore.completed",
@@ -892,7 +899,7 @@ test("defers an agent update during restore and rejects restores once the update
 	}
 });
 
-test.each(["failed", "cancelled"])(
+test.each(["failed", "cancelled", "disconnected"])(
 	"cleans up both repositories' credentials after a %s mirror copy",
 	async (outcome) => {
 		const password = "fixture-source-secret";
@@ -936,7 +943,7 @@ test.each(["failed", "cancelled"])(
 		);
 
 		await vi.waitFor(() => expect(spawn).toHaveBeenCalledOnce());
-		const { args, env } = spawn.mock.calls[0]![0];
+		const { args, env, signal } = spawn.mock.calls[0]![0];
 		const source = env!.RESTIC_FROM_PASSWORD_FILE!;
 		const destination = env!.RESTIC_PASSWORD_FILE!;
 		const cloud = env!.GOOGLE_APPLICATION_CREDENTIALS!;
@@ -944,22 +951,28 @@ test.each(["failed", "cancelled"])(
 		expect(await fs.readFile(destination, "utf8")).toBe(customPassword);
 		expect(await fs.readFile(cloud, "utf8")).toBe(credentialsJson);
 
-		if (outcome === "cancelled") {
-			session.onMessage(createControllerMessage("restic.cancel", { commandId }));
+		if (outcome === "disconnected") {
+			session.close();
+			await vi.waitFor(() => expect(signal?.aborted).toBe(true));
+			expect(messages).toHaveLength(0);
 		} else {
-			finish.resolve({ exitCode: 12, summary: "", error: password, stderr: credentialsJson });
+			if (outcome === "cancelled") {
+				session.onMessage(createControllerMessage("restic.cancel", { commandId }));
+			} else {
+				finish.resolve({ exitCode: 12, summary: "", error: password, stderr: credentialsJson });
+			}
+			await vi.waitFor(() => expect(messages).toHaveLength(1));
+			expect(JSON.parse(messages[0]!)).toMatchObject({
+				type: "restic.commandResult",
+				payload: {
+					commandId,
+					status: "error",
+					error: expect.stringContaining(outcome === "cancelled" ? "cancelled" : "Wrong repository password"),
+				},
+			});
 		}
-		await vi.waitFor(() => expect(messages).toHaveLength(1));
-		expect(JSON.parse(messages[0]!)).toMatchObject({
-			type: "restic.commandResult",
-			payload: {
-				commandId,
-				status: "error",
-				error: expect.stringContaining(outcome === "cancelled" ? "cancelled" : "Wrong repository password"),
-			},
-		});
 		for (const dir of new Set([source, destination, cloud].map((file) => path.dirname(file)))) {
-			await expect(fs.stat(dir)).rejects.toMatchObject({ code: "ENOENT" });
+			await vi.waitFor(async () => expect(fs.stat(dir)).rejects.toMatchObject({ code: "ENOENT" }));
 		}
 		const output = JSON.stringify([args, messages, logs.map((log) => log.mock.calls)]);
 		for (const secret of [password, customPassword, "fixture-cloud-secret"]) expect(output).not.toContain(secret);

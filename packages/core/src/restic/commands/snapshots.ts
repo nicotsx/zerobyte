@@ -1,3 +1,4 @@
+import { resticProcess } from "../helpers/restic-process";
 import { snapshotInfoSchema } from "../snapshot-schemas";
 import { addCommonArgs } from "../helpers/add-common-args";
 import { buildEnv } from "../helpers/build-env";
@@ -39,7 +40,7 @@ export const snapshots = (
 
 				const stdoutLines: string[] = [];
 				const res = await safeSpawn({
-					command: deps.resticCommand ?? "restic",
+					...resticProcess(deps),
 					args,
 					env,
 					signal,

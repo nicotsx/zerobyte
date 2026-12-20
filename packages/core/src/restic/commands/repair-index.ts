@@ -1,3 +1,4 @@
+import { resticProcess } from "../helpers/restic-process";
 import { Data, Effect } from "effect";
 import { logger, safeExec } from "../../node";
 import { createResticError, isResticError } from "../error";
@@ -28,7 +29,7 @@ export const repairIndex = (
 			addCommonArgs(args, env, config);
 
 			const res = await safeExec({
-				command: deps.resticCommand ?? "restic",
+				...resticProcess(deps),
 				args,
 				env,
 				signal: options.signal,

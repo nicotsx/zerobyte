@@ -7,7 +7,8 @@ import { fromPartial } from "@total-typescript/shoehorn";
 import { createControllerMessage, parseAgentMessage, type FilesystemCommand } from "@zerobyte/contracts/agent-protocol";
 import { createControllerSession } from "../controller-session";
 import * as resticServer from "@zerobyte/core/restic/server";
-import { createTrustedRootRegistry } from "../trusted-roots";
+import { builtinAgent } from "../environment";
+import { createBuiltinRootRegistry, createTrustedRootRegistry } from "../trusted-roots";
 import { createRunPayload } from "../commands/__tests__/backup-run.harness";
 
 vi.mock("node:fs/promises", async (original) => ({ ...(await original<typeof fs>()) }));
@@ -20,10 +21,10 @@ test("the local session returns filesystem listing, browse and stats through the
 	await fs.writeFile(path.join(root, "photos", "picture.txt"), "hello");
 
 	const messages: string[] = [];
-	const trustedRoots = createTrustedRootRegistry({ roots: [], builtinLocal: true });
+	const trustedRoots = createBuiltinRootRegistry();
 	const session = createControllerSession(fromPartial({ send: (message: string) => messages.push(message) }), {
 		trustedRoots,
-		builtinLocal: true,
+		configure: builtinAgent.configure,
 	});
 	const commands = [
 		{
@@ -138,10 +139,10 @@ test.each(["source resolution", "filesystem read"])(
 		);
 
 		const messages: string[] = [];
-		const trustedRoots = createTrustedRootRegistry({ roots: [], builtinLocal: true });
+		const trustedRoots = createBuiltinRootRegistry();
 		const session = createControllerSession(fromPartial({ send: (message: string) => messages.push(message) }), {
 			trustedRoots,
-			builtinLocal: true,
+			configure: builtinAgent.configure,
 		});
 
 		try {

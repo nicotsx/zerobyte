@@ -1,3 +1,4 @@
+import { resticProcess } from "../helpers/restic-process";
 import { formatBandwidthLimit } from "../helpers/bandwidth";
 import { addCommonArgs } from "../helpers/add-common-args";
 import { buildEnv } from "../helpers/build-env";
@@ -82,7 +83,7 @@ export const copy = (
 			const progressEnv = { ...env, RESTIC_PROGRESS_FPS: resticProgressFps };
 			const res = yield* Effect.tryPromise(() =>
 				safeSpawn({
-					command: deps.resticCommand ?? "restic",
+					...resticProcess(deps),
 					args,
 					env: progressEnv,
 					signal: options.signal,
