@@ -1,6 +1,6 @@
 import type { ResticForgetResponse } from "@zerobyte/core/restic";
 
-export type RetentionCategory = "last" | "hourly" | "daily" | "weekly" | "monthly" | "yearly";
+export type RetentionCategory = "last" | "hourly" | "daily" | "weekly" | "monthly" | "yearly" | "within";
 
 const MATCH_TO_CATEGORY: Record<string, RetentionCategory> = {
 	"last snapshot": "last",
@@ -25,7 +25,8 @@ export const parseRetentionCategories = (dryRunResults: ResticForgetResponse) =>
 			const categoryList: RetentionCategory[] = [];
 
 			for (const match of reason.matches) {
-				const category = MATCH_TO_CATEGORY[match];
+				// restic reports keep-within as "within <duration>", e.g. "within 90d"
+				const category = match.startsWith("within ") ? "within" : MATCH_TO_CATEGORY[match];
 				if (category && !categoryList.includes(category)) {
 					categoryList.push(category);
 				}

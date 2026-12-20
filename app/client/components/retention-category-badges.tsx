@@ -14,6 +14,7 @@ const categoryColors: Record<string, string> = {
 	weekly: "bg-orange-500/20 text-orange-700 dark:text-orange-300 border-orange-500/30",
 	monthly: "bg-purple-500/20 text-purple-700 dark:text-purple-300 border-purple-500/30",
 	yearly: "bg-red-500/20 text-red-700 dark:text-red-300 border-red-500/30",
+	within: "bg-teal-500/20 text-teal-700 dark:text-teal-300 border-teal-500/30",
 };
 
 const categoryLabels: Record<string, string> = {
@@ -23,6 +24,7 @@ const categoryLabels: Record<string, string> = {
 	weekly: "Weekly",
 	monthly: "Monthly",
 	yearly: "Yearly",
+	within: "Within",
 };
 
 function Badge({ category }: { category: string }) {
@@ -45,7 +47,7 @@ export function RetentionCategoryBadges({ categories, className }: RetentionCate
 		return null;
 	}
 
-	const order = ["last", "hourly", "daily", "weekly", "monthly", "yearly"];
+	const order = ["last", "within", "hourly", "daily", "weekly", "monthly", "yearly"];
 	const sortedCategories = [...categories].sort((a, b) => {
 		const indexA = order.indexOf(a);
 		const indexB = order.indexOf(b);
