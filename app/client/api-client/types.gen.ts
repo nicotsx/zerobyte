@@ -7523,6 +7523,7 @@ export type ListAgentsResponse = ListAgentsResponses[keyof ListAgentsResponses];
 
 export type CreateRemoteAgentData = {
     body: {
+        repositoryIds?: Array<string>;
         name: string;
     };
     path?: never;
@@ -7594,6 +7595,52 @@ export type CreateRemoteAgentResponses = {
 };
 
 export type CreateRemoteAgentResponse = CreateRemoteAgentResponses[keyof CreateRemoteAgentResponses];
+
+export type ChangeAgentRepositoriesData = {
+    body: {
+        grant: Array<string>;
+        revoke: Array<string>;
+    };
+    path: {
+        agentId: string;
+    };
+    query?: never;
+    url: '/api/v1/agents/{agentId}/repositories';
+};
+
+export type ChangeAgentRepositoriesErrors = {
+    /**
+     * Invalid repository selection
+     */
+    400: {
+        message: string;
+    };
+    /**
+     * Machine or repository not found
+     */
+    404: {
+        message: string;
+    };
+    /**
+     * Repository access conflict
+     */
+    409: {
+        message: string;
+    };
+};
+
+export type ChangeAgentRepositoriesError = ChangeAgentRepositoriesErrors[keyof ChangeAgentRepositoriesErrors];
+
+export type ChangeAgentRepositoriesResponses = {
+    /**
+     * Repository access updated
+     */
+    200: {
+        success: boolean;
+    };
+};
+
+export type ChangeAgentRepositoriesResponse = ChangeAgentRepositoriesResponses[keyof ChangeAgentRepositoriesResponses];
 
 export type RotateRemoteAgentTokenData = {
     body?: never;

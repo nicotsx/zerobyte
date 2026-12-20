@@ -1,4 +1,7 @@
-import { assertMachineRemovableFromRepositories } from "../repositories/machine-repository-access";
+import {
+	assertMachineRemovableFromRepositories,
+	grantInitialRepositories,
+} from "../repositories/machine-repository-access";
 import { and, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SQLiteUpdateSetSource } from "drizzle-orm/sqlite-core";
@@ -72,7 +75,7 @@ const ensureLocalAgent = async () => {
 
 const getControllerUrl = () => toAgentConnectionUrl(config.baseUrl).toString();
 
-const createRemoteAgent = async (organizationId: string, name: string) => {
+const createRemoteAgent = async (organizationId: string, name: string, repositoryIds: string[] = []) => {
 	const id = Bun.randomUUIDv7();
 	const credentialVersion = 1;
 	const credentials = await createAgentToken(id, credentialVersion);
@@ -80,24 +83,32 @@ const createRemoteAgent = async (organizationId: string, name: string) => {
 	const now = Date.now();
 	const expiresAt = now + ENROLLMENT_LIFETIME_MS;
 
-	const [agent] = await db
-		.insert(agentsTable)
-		.values({
-			id,
-			organizationId,
-			name: name.trim(),
-			kind: "remote",
-			status: "offline",
-			capabilities: {},
-			credentialHash: credentials.credentialHash,
-			enrollmentExpiresAt: expiresAt,
-			credentialVersion,
-			revokedAt: null,
-			updatedAt: now,
-		})
-		.returning();
+	const agent = db.transaction(
+		(tx) => {
+			const created = tx
+				.insert(agentsTable)
+				.values({
+					id,
+					organizationId,
+					name: name.trim(),
+					kind: "remote",
+					status: "offline",
+					capabilities: {},
+					credentialHash: credentials.credentialHash,
+					enrollmentExpiresAt: expiresAt,
+					credentialVersion,
+					revokedAt: null,
+					updatedAt: now,
+				})
+				.returning()
+				.get();
 
-	if (!agent) throw new Error("Failed to create remote agent");
+			if (!created) throw new Error("Failed to create remote agent");
+			grantInitialRepositories(tx, organizationId, id, repositoryIds);
+			return created;
+		},
+		{ behavior: "immediate" },
+	);
 
 	return { agent: presentAgent(agent), controllerUrl: getControllerUrl(), token: credentials.token, expiresAt };
 };

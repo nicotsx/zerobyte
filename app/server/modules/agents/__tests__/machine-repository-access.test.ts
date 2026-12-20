@@ -1,0 +1,145 @@
+import { eq } from "drizzle-orm";
+import { expect, test, vi } from "vitest";
+import { createApp } from "~/server/app";
+import { repoMutex } from "~/server/core/repository-mutex";
+import { db } from "~/server/db/db";
+import { member, repositoriesTable, repositoryAgentAccessTable } from "~/server/db/schema";
+import { createTestSession, createTestSessionWithRegularMember } from "~/test/helpers/auth";
+import { createTestRepository } from "~/test/helpers/repository";
+import { assertAgentAccess } from "../../repositories/repository-access";
+import { agentsService } from "../agents.service";
+
+const app = createApp();
+
+const fixture = async () => {
+	const { organizationId, headers, user } = await createTestSession();
+	const repository = (allowedAgentIds = ["local"]) =>
+		createTestRepository({
+			organizationId,
+			type: "rest",
+			config: { backend: "rest", url: "https://repo.example.test" },
+			allowedAgentIds,
+		});
+	const request = (path: string, method: string, body: unknown) =>
+		app.request("/api/v1/" + path, {
+			method,
+			headers: { ...headers, "content-type": "application/json" },
+			body: JSON.stringify(body),
+		});
+	const grants = async (shortId: string) => {
+		const result = await app.request("/api/v1/repositories/" + shortId, { headers });
+		expect(result.status).toBe(200);
+		return (await result.json()).allowedAgentIds;
+	};
+	const change = (agentId: string, grant: string[], revoke: string[]) =>
+		request("agents/" + agentId + "/repositories", "PATCH", { grant, revoke });
+	const enroll = (repositoryIds: string[]) => request("agents", "POST", { name: "Studio", repositoryIds });
+	return { organizationId, user, repository, grants, request, change, enroll };
+};
+
+test("enrollment and both editors share grants, including before the new machine connects", async () => {
+	const { repository, grants, request, change, enroll } = await fixture();
+	const a = await repository();
+	const b = await repository();
+	const response = await enroll([a.id]);
+	expect(response.status).toBe(201);
+	const { agent, token } = await response.json();
+	expect(new Set(await grants(a.shortId))).toEqual(new Set([agent.id, "local"]));
+	expect(() => assertAgentAccess(a, "local")).not.toThrow();
+	expect(await grants(b.shortId)).toEqual(["local"]);
+	await agentsService.exchangeEnrollmentToken(token);
+	expect((await change(agent.id, [a.id], [])).status).toBe(409);
+	expect((await change(agent.id, [], [b.id])).status).toBe(409);
+	expect((await change(agent.id, [b.id], [a.id])).status).toBe(200);
+	expect(await grants(a.shortId)).toEqual(["local"]);
+	expect(new Set(await grants(b.shortId))).toEqual(new Set([agent.id, "local"]));
+
+	const edit = (expectedAgentIds: string[]) =>
+		request("repositories/" + b.shortId, "PATCH", { expectedAgentIds, allowedAgentIds: [agent.id] });
+	expect((await edit(["local"])).status).toBe(409);
+	expect((await edit((await grants(b.shortId)).toReversed())).status).toBe(200);
+	expect(await grants(b.shortId)).toEqual([agent.id]);
+	expect((await change(agent.id, [a.id], [b.id])).status).toBe(409);
+	expect(await grants(a.shortId)).toEqual(["local"]);
+	expect((await change("local", [b.id], [])).status).toBe(200);
+	expect((await change(agent.id, [], [b.id])).status).toBe(200);
+	expect(await grants(b.shortId)).toEqual(["local"]);
+});
+
+test("invalid selections roll back machine creation and all grants", async () => {
+	const { organizationId, repository, enroll, grants } = await fixture();
+	const a = await repository();
+	const disk = await createTestRepository({ organizationId });
+	const managed = await createTestRepository({ organizationId, type: "s3", provisioningId: "managed" });
+	const other = await createTestRepository({
+		organizationId: (await createTestSession()).organizationId,
+		type: "rest",
+	});
+	for (const invalid of [disk.id, managed.id, a.id]) {
+		expect((await enroll([a.id, invalid])).status).toBe(400);
+	}
+	expect((await enroll([a.id, other.id])).status).toBe(404);
+	expect(await db.query.agentsTable.findMany({ where: { organizationId } })).toEqual([]);
+	expect(await grants(a.shortId)).toEqual(["local"]);
+});
+
+test("scopes edits to administrators, machines and repositories in the active organization", async () => {
+	const { organizationId, repository, change, grants } = await fixture();
+	const a = await repository();
+	const { agent } = await agentsService.createRemoteAgent(organizationId, "NAS");
+	const member = await createTestSessionWithRegularMember();
+	const foreign = await agentsService.createRemoteAgent(member.organizationId, "Other");
+	const b = await createTestRepository({ organizationId: member.organizationId, type: "rest" });
+	expect((await change(foreign.agent.id, [a.id], [])).status).toBe(404);
+	expect((await change(agent.id, [a.id, b.id], [])).status).toBe(404);
+	const denied = await app.request("/api/v1/agents/" + foreign.agent.id + "/repositories", {
+		method: "PATCH",
+		headers: { ...member.headers, "content-type": "application/json" },
+		body: JSON.stringify({ grant: [b.id], revoke: [] }),
+	});
+	expect(denied.status).toBe(403);
+	await agentsService.revokeRemoteAgentToken(organizationId, agent.id);
+	expect((await change(agent.id, [a.id], [])).status).toBe(400);
+	expect(await grants(a.shortId)).toEqual(["local"]);
+});
+
+test("concurrent machine edits preserve each other and repository deletion cascades", async () => {
+	const { repository, enroll, change, grants } = await fixture();
+	const a = await repository();
+	const enrollMachine = async () => {
+		const response = await enroll([]);
+		expect(response.status).toBe(201);
+		return (await response.json()).agent.id as string;
+	};
+	const agents = await Promise.all([enrollMachine(), enrollMachine()]);
+	const results = await Promise.all(agents.map((id) => change(id, [a.id], [])));
+	expect(results.map((result) => result.status)).toEqual([200, 200]);
+	expect((await grants(a.shortId)).sort()).toEqual(["local", ...agents].sort());
+	await db.delete(repositoriesTable).where(eq(repositoriesTable.id, a.id));
+	expect(
+		await db.select().from(repositoryAgentAccessTable).where(eq(repositoryAgentAccessTable.repositoryId, a.id)),
+	).toEqual([]);
+});
+
+test.each(["machine", "repository"])("rechecks the administrator after a queued %s edit", async (editor) => {
+	const { organizationId, user, repository, request, change, grants } = await fixture();
+	const repo = await repository();
+	const { agent } = await agentsService.createRemoteAgent(organizationId, "Studio");
+
+	const release = await repoMutex.acquireShared(repo.id, "backup");
+	const acquire = vi.spyOn(repoMutex, editor === "machine" ? "acquireMany" : "acquireExclusive");
+	const response =
+		editor === "machine"
+			? change(agent.id, [repo.id], [])
+			: request("repositories/" + repo.shortId, "PATCH", { allowedAgentIds: ["local", agent.id] });
+	try {
+		await vi.waitFor(() => expect(acquire).toHaveBeenCalledOnce());
+		await db.update(member).set({ role: "member" }).where(eq(member.userId, user.id));
+	} finally {
+		acquire.mockRestore();
+		release();
+	}
+
+	expect((await response).status).toBe(403);
+	expect(await grants(repo.shortId)).toEqual(["local"]);
+});

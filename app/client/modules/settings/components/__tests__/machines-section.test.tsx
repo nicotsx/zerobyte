@@ -1,5 +1,5 @@
 import { onlineManager } from "@tanstack/react-query";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { beforeEach, afterEach, describe, expect, test, vi } from "vitest";
 import { listAgentsOptions } from "~/client/api-client/@tanstack/react-query.gen";
 import type { ListAgentsResponse } from "~/client/api-client/types.gen";
 import { HttpResponse, http, server } from "~/test/msw/server";
@@ -58,6 +58,10 @@ const localAgent = createAgent({
 	name: "Zerobyte server",
 	kind: "local",
 	status: "online",
+});
+
+beforeEach(() => {
+	server.use(http.get("/api/v1/repositories", () => HttpResponse.json([])));
 });
 
 afterEach(() => {
@@ -694,4 +698,35 @@ test("shows the server error if the target machine is removed and restores focus
 
 	await userEvent.keyboard("{Escape}");
 	await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("link", { name: "Connect machine" })));
+});
+
+test("edits only the selected machine's grants and protects the last machine", async () => {
+	const machine = createAgent();
+	let submitted: unknown;
+	server.use(
+		http.get("/api/v1/agents", () => HttpResponse.json([localAgent, machine])),
+		http.get("/api/v1/repositories", () =>
+			HttpResponse.json([
+				{ id: "a", name: "Offsite", type: "s3", allowedAgentIds: ["local", machine.id] },
+				{ id: "b", name: "Archive", type: "rest", allowedAgentIds: ["local"] },
+				{ id: "c", name: "Private", type: "rest", allowedAgentIds: [machine.id] },
+				{ id: "d", name: "Disk", type: "local", allowedAgentIds: [machine.id] },
+			]),
+		),
+		http.patch("/api/v1/agents/agent-remote/repositories", async ({ request }) => {
+			submitted = await request.json();
+			return HttpResponse.json({ success: true });
+		}),
+	);
+	render(<MachinesSection organizationId="org-one" />);
+	await userEvent.click(await screen.findByRole("button", { name: "Actions for Archive node" }));
+	await userEvent.click(await screen.findByRole("menuitem", { name: "Repository access" }));
+	const dialog = within(await screen.findByRole("alertdialog"));
+	expect(dialog.getAllByRole("checkbox")).toHaveLength(3);
+	expect(dialog.getByRole("checkbox", { name: /Private/, checked: true }).hasAttribute("disabled")).toBe(true);
+	await userEvent.click(dialog.getByRole("checkbox", { name: /Offsite/, checked: true }));
+	await userEvent.click(dialog.getByRole("checkbox", { name: /Archive/, checked: false }));
+	await userEvent.click(dialog.getByRole("button", { name: "Save access" }));
+	await waitFor(() => expect(submitted).toEqual({ grant: ["b"], revoke: ["a"] }));
+	await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
 });

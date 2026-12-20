@@ -1,4 +1,4 @@
-import { afterEach, expect, test, vi } from "vitest";
+import { beforeEach, afterEach, expect, test, vi } from "vitest";
 import { listAgentsOptions } from "~/client/api-client/@tanstack/react-query.gen";
 import type { ListAgentsResponse } from "~/client/api-client/types.gen";
 import { HttpResponse, http, server } from "~/test/msw/server";
@@ -58,6 +58,10 @@ const getCachedMutationData = (queryClient: ReturnType<typeof render>["queryClie
 		.map((mutation) => mutation.state.data);
 };
 
+beforeEach(() => {
+	server.use(http.get("/api/v1/repositories", () => HttpResponse.json([])));
+});
+
 afterEach(() => {
 	cleanup();
 	vi.restoreAllMocks();
@@ -72,6 +76,7 @@ const credential = (agent = createAgent(), expiresAt = Date.now() + 900_000) => 
 
 const startNewMachine = async () => {
 	await userEvent.type(screen.getByRole("textbox", { name: "Machine name" }), "  Archive node  ");
+	await waitFor(() => expect(screen.getByRole("button", { name: "Continue" }).hasAttribute("disabled")).toBe(false));
 	await userEvent.click(screen.getByRole("button", { name: "Continue" }));
 	await screen.findByRole("textbox", { name: "Connection command" });
 };
@@ -318,6 +323,9 @@ test.each(["create", "rotate"])("reports a failed %s without advancing", async (
 	render(<MachineSetupPage organizationId="org-one" agentId={action === "rotate" ? "agent-remote" : undefined} />);
 	if (action === "create") {
 		await userEvent.type(screen.getByRole("textbox", { name: "Machine name" }), "Archive node");
+		await waitFor(() =>
+			expect(screen.getByRole("button", { name: "Continue" }).hasAttribute("disabled")).toBe(false),
+		);
 		await userEvent.click(screen.getByRole("button", { name: "Continue" }));
 	} else {
 		await userEvent.click(await screen.findByRole("button", { name: /Get new connection code/ }));
@@ -347,3 +355,34 @@ test("clipboard rejection selects the complete command for manual copying", asyn
 	expect(command.selectionStart).toBe(0);
 	expect(command.selectionEnd).toBe(command.value.length);
 });
+
+test.each([true, false])(
+	"preselects only editable network repositories and submits the selection (keep one: %s)",
+	async (keepOne) => {
+		let submitted: unknown;
+		server.use(
+			http.get("/api/v1/agents", () => HttpResponse.json(submitted ? [localAgent, createAgent()] : [localAgent])),
+			http.get("/api/v1/repositories", () =>
+				HttpResponse.json([
+					{ id: "a", name: "Offsite", type: "s3" },
+					{ id: "b", name: "Archive", type: "rest" },
+					{ id: "c", name: "Disk", type: "local" },
+					{ id: "d", name: "Drive", type: "rclone" },
+					{ id: "e", name: "Managed", type: "s3", provisioningId: "managed" },
+				]),
+			),
+			http.post("/api/v1/agents", async ({ request }) => {
+				submitted = await request.json();
+				return HttpResponse.json(credential(), { status: 201 });
+			}),
+		);
+		render(<MachineSetupPage organizationId="org-one" />);
+		const first = await screen.findByRole("checkbox", { name: /Offsite/, checked: true });
+		const second = screen.getByRole("checkbox", { name: /Archive/, checked: true });
+		expect(screen.getAllByRole("checkbox")).toHaveLength(2);
+		await userEvent.click(second);
+		if (!keepOne) await userEvent.click(first);
+		await startNewMachine();
+		expect(submitted).toEqual({ name: "Archive node", repositoryIds: keepOne ? ["a"] : [] });
+	},
+);
