@@ -1,3 +1,4 @@
+import { isSharedRepositoryBackend } from "@zerobyte/contracts/backup-context";
 import { isRemoteMirrorCommand, resticDiagnostic, type ResticCommand } from "@zerobyte/contracts/agent-protocol";
 import { isResticError, type RepositoryConfig } from "@zerobyte/core/restic";
 import { toMessage } from "@zerobyte/core/utils";
@@ -29,7 +30,8 @@ export const builtinRepositories: RepositoryAccess = {
 export const remoteRepositories: RepositoryAccess = {
 	resolveBackup: resolveRepositoryConfig,
 	async resolveCommand(roots, source, command) {
-		if (source.backend !== "local") throw new Error("Expected an agent repository");
+		if (source.backend !== "local" && !isSharedRepositoryBackend(source.backend))
+			throw new Error("Expected an agent repository");
 		if (command.name === "restic.copy" && !isRemoteMirrorCommand(command))
 			throw new Error("Unsupported mirror destination or options");
 		return resolveRepositoryConfig(roots, source);

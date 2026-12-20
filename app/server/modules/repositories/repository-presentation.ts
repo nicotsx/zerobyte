@@ -1,3 +1,4 @@
+import { repositoryAgentIds } from "@zerobyte/contracts/backup-context";
 import { getSafeMachinePresentationLabel } from "~/lib/safe-presentation-label";
 import { db } from "~/server/db/db";
 import type { Repository } from "~/server/db/schema";
@@ -28,6 +29,7 @@ export const presentRepositories = async (repositories: readonly Repository[]): 
 		name: repository.name,
 		type: repository.type,
 		agentId: repository.agentId,
+		allowedAgentIds: [...repositoryAgentIds(repository)],
 		agentName: repository.agentId === LOCAL_AGENT_ID ? null : (agentNames.get(repository.agentId) ?? null),
 		config: redactRepositoryConfig(repository.config),
 		compressionMode: repository.compressionMode,

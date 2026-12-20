@@ -1,3 +1,4 @@
+import { assertRepositoryAccessUnchanged } from "../repositories/repository-access";
 import { and, eq, ne } from "drizzle-orm";
 import { ConflictError, NotFoundError } from "http-errors-enhanced";
 import { db } from "../../db/db";
@@ -130,6 +131,7 @@ export const saveScheduleEdit = (schedule: BackupSchedule, { repository, validat
 			if (!volume) throw new NotFoundError("Volume not found");
 			requirePlan(executionPlanner.backup(organizationId, volume, repository));
 
+			assertRepositoryAccessUnchanged(repository, tx);
 			assertMirrorsUnchanged(tx, schedule.id, validatedMirrors);
 
 			const edit = {

@@ -1,4 +1,4 @@
-import { isAgentMirrorBackend } from "./backup-context";
+import { isSharedRepositoryBackend } from "./backup-context";
 import { z } from "zod";
 import { backupWebhooksSchema } from "@zerobyte/core/backup-hooks";
 import { safeJsonParse, redactSensitiveData } from "@zerobyte/core/utils";
@@ -333,6 +333,7 @@ export const agentCapabilitiesSchema = z
 		resticVersion: z.string().optional(),
 		restore: z.boolean().optional(),
 		repositoryMirror: z.literal(true).optional().catch(undefined),
+		networkRepositories: z.literal(true).optional().catch(undefined),
 		checkRestore: z.literal(true).optional().catch(undefined),
 		restoreSandboxIssue: restoreSandboxIssueSchema.optional().catch(undefined),
 		restoreSandbox: z.enum(["bubblewrap", "container"]).optional().catch(undefined),
@@ -469,7 +470,7 @@ export type FilesystemCommandResult = z.infer<typeof filesystemCommandResultSche
 export type FilesystemCommandResponsePayload = z.infer<typeof filesystemCommandResponseSchema>["payload"];
 export type ResticCommand = z.infer<typeof resticCommandSchema>;
 export const isRemoteMirrorCommand = (command: Extract<ResticCommand, { name: "restic.copy" }>) =>
-	isAgentMirrorBackend(command.destinationConfig.backend) &&
+	isSharedRepositoryBackend(command.destinationConfig.backend) &&
 	!!command.tag &&
 	command.snapshotIds?.length !== 0 &&
 	command.customResticParams === undefined;

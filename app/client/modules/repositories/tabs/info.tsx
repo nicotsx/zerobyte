@@ -76,10 +76,12 @@ export const RepositoryInfoTabContent = ({ repository, initialStats, isDoctorRun
 							<div className="text-sm font-medium text-muted-foreground">Backend</div>
 							<p className="text-sm">{repository.type}</p>
 						</div>
-						<div className="flex flex-col gap-1">
-							<div className="text-sm font-medium text-muted-foreground">Machine</div>
-							<p className="text-sm">{repository.agentName ?? "This server"}</p>
-						</div>
+						{repository.type === "local" && (
+							<div className="flex flex-col gap-1">
+								<div className="text-sm font-medium text-muted-foreground">Machine</div>
+								<p className="text-sm">{repository.agentName ?? "This server"}</p>
+							</div>
+						)}
 						<div className="flex flex-col gap-1">
 							<div className="text-sm font-medium text-muted-foreground">Management</div>
 							<p className="text-sm">{repository.provisioningId ? "Provisioned" : "Manual"}</p>

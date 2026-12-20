@@ -19,8 +19,10 @@ export class RepositoryHealthCheckJob extends Job {
 
 		for (const repository of repositories) {
 			if (signal.aborted) break;
-			if (!isRepositoryMachineOnline(repository.agentId)) {
-				logger.debug(`Skipping health check for repository ${repository.name}: its machine is offline`);
+			if (!isRepositoryMachineOnline(repository)) {
+				logger.debug(
+					`Skipping health check for repository ${repository.name}: no authorized machine is available`,
+				);
 				continue;
 			}
 

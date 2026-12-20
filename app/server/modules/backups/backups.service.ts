@@ -1,4 +1,5 @@
 import { repositoryWithAccess } from "~/server/db/repository-access";
+import { assertRepositoryAccessUnchanged } from "../repositories/repository-access";
 import { insertSchedule, matchSchedulePrimary, saveScheduleEdit, saveScheduleEnabled } from "./schedule-writes";
 import { and, eq, inArray, lt } from "drizzle-orm";
 import { NotFoundError, BadRequestError, ConflictError } from "http-errors-enhanced";
@@ -27,7 +28,7 @@ import type { ParsedTask } from "~/schemas/tasks";
 import { executionPlanner } from "~/server/execution/planner";
 import { requirePlan } from "~/server/execution/require-plan";
 import { presentRepositories } from "../repositories/repository-presentation";
-import { assertAgentOnline } from "../repositories/repository-restic";
+import { assertRepositoryOnline } from "../repositories/repository-restic";
 import { presentBackupSchedule, presentBackupSchedules } from "./backup-presentation";
 
 const BACKUP_TASK_RESOURCE_TYPE = "backup_schedule";
@@ -301,7 +302,7 @@ const updateMirrors = async (scheduleIdOrShortId: number | string, data: UpdateS
 			}
 
 			await assertMirrorCompatible(schedule.repository, repo);
-			return { scheduleId: schedule.id, repositoryId: repo.id, enabled: mirror.enabled };
+			return { scheduleId: schedule.id, repositoryId: repo.id, enabled: mirror.enabled, repository: repo };
 		}),
 	);
 
@@ -317,9 +318,16 @@ const updateMirrors = async (scheduleIdOrShortId: number | string, data: UpdateS
 				.where(matchSchedulePrimary(schedule))
 				.get();
 			if (!current) throw primaryChanged();
+			assertRepositoryAccessUnchanged(schedule.repository, tx);
 
 			tx.delete(backupScheduleMirrorsTable).where(eq(backupScheduleMirrorsTable.scheduleId, schedule.id)).run();
-			if (normalizedMirrors.length) tx.insert(backupScheduleMirrorsTable).values(normalizedMirrors).run();
+			if (normalizedMirrors.length) {
+				const values = normalizedMirrors.map(({ repository, ...mirror }) => {
+					assertRepositoryAccessUnchanged(repository, tx);
+					return mirror;
+				});
+				tx.insert(backupScheduleMirrorsTable).values(values).run();
+			}
 			return readMirrors(tx, schedule.id);
 		},
 		{ behavior: "immediate" },
@@ -560,7 +568,7 @@ const getMirrorSyncContext = async (scheduleIdOrShortId: number | string, mirror
 
 	const reason = await getMirrorIncompatibility(schedule.repository, mirrorRepo);
 	if (reason) throw new BadRequestError(reason);
-	assertAgentOnline(schedule.repository.agentId);
+	assertRepositoryOnline(schedule.repository, mirrorRepo);
 	return { organizationId, schedule, mirrorRepository: mirrorRepo };
 };
 
@@ -625,7 +633,7 @@ const runForget = async (scheduleId: number, repositoryId?: string) => {
 		throw new NotFoundError("Repository not found");
 	}
 
-	assertAgentOnline(repository.agentId);
+	assertRepositoryOnline(repository);
 
 	const plan = {
 		organizationId,

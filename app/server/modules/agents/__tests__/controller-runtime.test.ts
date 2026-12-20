@@ -1067,9 +1067,78 @@ describe("Restic commands", () => {
 			{ ...resticRequest, command: localMirror },
 			{ ...resticRequest, repositoryConfig: { backend: "rest", url: "https://source.test" } as const },
 		]) {
-			await expect(run(controller.runResticCommand(remoteData.agentId, request))).resolves.toBeNull();
+			await expect(run(controller.runResticCommand(remoteData.agentId, request))).rejects.toMatchObject({
+				_tag: "ResticNotDispatched",
+			});
 		}
 		expect(sentResticCommands(socket)).toEqual([]);
+		await run(controller.stop);
+	});
+
+	test.each([
+		["secure", undefined, "org-1", false],
+		["insecure", true, "org-1", false],
+		["secure", true, "foreign", false],
+		["secure", true, "org-1", true],
+	] as const)(
+		"network management checks %s transport, capability %s and tenant %s",
+		async (connectionSecurity, networkRepositories, organizationId, allowed) => {
+			const { controller } = await startController();
+			const socket = createSocket(remoteData.id, remoteData.agentId);
+			await connect(controller, socket, { ...remoteData, connectionSecurity });
+			await markReady(controller, socket, { ...readyPayload, capabilities: { networkRepositories } });
+			const target = { kind: "agent" as const, agentId: remoteData.agentId, organizationId };
+			expect(controller.findRepositoryAgent([target], "rest")).toEqual(allowed ? target : undefined);
+			const result = run(
+				controller.runResticCommand(remoteData.agentId, {
+					...resticRequest,
+					organizationId,
+					repositoryConfig: { backend: "rest", url: "https://repo.test" },
+				}),
+			);
+			if (allowed) {
+				await vi.waitFor(() => expect(sentResticCommands(socket)).toHaveLength(1));
+				await deliverResticResult(controller, socket, {
+					commandId: sentResticCommands(socket)[0]!.commandId,
+					status: "success",
+					data: "[]",
+				});
+				await expect(result).resolves.toEqual([]);
+			} else {
+				await expect(result).rejects.toMatchObject({ _tag: "ResticNotDispatched" });
+				expect(sentResticCommands(socket)).toEqual([]);
+			}
+			await run(controller.stop);
+		},
+	);
+
+	test("network repository access includes copies between network repositories", async () => {
+		const { controller } = await startController();
+		const socket = createSocket(remoteData.id, remoteData.agentId);
+		await connect(controller, socket, { ...remoteData, connectionSecurity: "secure" });
+		await markReady(controller, socket, { ...readyPayload, capabilities: { networkRepositories: true } });
+		const source = { ...resticRequest, repositoryConfig: { backend: "rest", url: "https://source.test" } as const };
+		await expect(
+			run(controller.runResticCommand(remoteData.agentId, { ...source, command: localMirror })),
+		).rejects.toMatchObject({ _tag: "ResticNotDispatched" });
+		expect(sentResticCommands(socket)).toEqual([]);
+		const result = run(
+			controller.runResticCommand(remoteData.agentId, {
+				...source,
+				command: {
+					name: "restic.copy",
+					tag: "daily",
+					destinationConfig: { backend: "rest", url: "https://mirror.test" },
+				},
+			}),
+		);
+		await vi.waitFor(() => expect(sentResticCommands(socket)).toHaveLength(1));
+		await deliverResticResult(controller, socket, {
+			commandId: sentResticCommands(socket)[0]!.commandId,
+			status: "success",
+			data: '{"success":true}',
+		});
+		await expect(result).resolves.toEqual({ success: true });
 		await run(controller.stop);
 	});
 
@@ -1133,7 +1202,7 @@ describe("Restic commands", () => {
 				});
 				await expect(result).resolves.toEqual({ success: true });
 			} else {
-				await expect(result).resolves.toBeNull();
+				await expect(result).rejects.toMatchObject({ _tag: "ResticNotDispatched" });
 				expect(sentResticCommands(socket)).toEqual([]);
 			}
 			await run(controller.stop);
@@ -1291,12 +1360,14 @@ describe("Restic commands", () => {
 		const socket = createSocket(remoteData.id, remoteData.agentId);
 
 		await connect(controller, socket, remoteData);
-		await expect(run(controller.runResticCommand(remoteData.agentId, resticRequest))).resolves.toBeNull();
+		await expect(run(controller.runResticCommand(remoteData.agentId, resticRequest))).rejects.toMatchObject({
+			_tag: "ResticNotDispatched",
+		});
 
 		await markReady(controller, socket);
 		await expect(
 			run(controller.runResticCommand(remoteData.agentId, { ...resticRequest, organizationId: "org-2" })),
-		).resolves.toBeNull();
+		).rejects.toMatchObject({ _tag: "ResticNotDispatched" });
 		expect(sentResticCommands(socket)).toEqual([]);
 
 		await run(controller.stop);

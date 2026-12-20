@@ -1,6 +1,7 @@
 import { BadRequestError, ServiceUnavailableError } from "http-errors-enhanced";
 import { normalizeTrustedSourceRelativePath } from "@zerobyte/contracts/volumes";
 import nodePath from "node:path";
+import { isAgentDisk, hasServerAccess } from "@zerobyte/contracts/backup-context";
 import { Result } from "effect";
 import { allowsRestore, restoreRoots } from "~/server/execution/machine-permissions";
 import { executionPlanner, type AgentTarget } from "~/server/execution/planner";
@@ -20,7 +21,7 @@ import { runEffectPromise, toMessage } from "~/server/utils/errors";
 import type { Snapshot } from "@zerobyte/core/restic";
 import type { GetSnapshotDetailsDto, RestoreSnapshotBody } from "../repositories.dto";
 
-type RestoreRepository = Pick<Repository, "id" | "organizationId" | "type" | "agentId">;
+type RestoreRepository = Pick<Repository, "id" | "organizationId" | "type" | "agentId" | "allowedAgentIds">;
 export type RestoreSnapshot = Pick<Snapshot, "id" | "short_id" | "paths" | "tags">;
 
 type RestoreLocation =
@@ -88,7 +89,7 @@ type LinkedSchedules = Awaited<ReturnType<typeof getLinkedSchedules>>;
 const unavailable = (reason: string) => ({ status: "unavailable" as const, reason });
 
 const resolveSource = async (repository: RestoreRepository, snapshot: RestoreSnapshot, schedules: LinkedSchedules) => {
-	const hosted = repository.agentId !== LOCAL_AGENT_ID;
+	const hosted = isAgentDisk(repository);
 	const agentId = hosted ? repository.agentId : schedules[0]?.volume.agentId;
 	if (!agentId) return unavailable("Zerobyte could not link this snapshot to a backup job.");
 	if (!hosted && schedules.some((schedule) => schedule.volume.agentId !== agentId)) {
@@ -217,11 +218,13 @@ export const getSnapshotRestorePlan = async (repository: RestoreRepository, snap
 	const source = await resolveSource(repository, snapshot, schedules);
 	return {
 		queryBasePath: getRestoreBrowsePath(snapshot.paths),
-		...(repository.agentId === LOCAL_AGENT_ID
+		...(hasServerAccess(repository)
 			? serverLocations(schedules, snapshot.paths)
 			: {
 					displayBasePath: null,
-					serverOriginalLocationUnavailableReason: "Restore on the machine that stores this repository.",
+					serverOriginalLocationUnavailableReason: isAgentDisk(repository)
+						? "Restore on the machine that stores this repository."
+						: "This server does not have access to the repository.",
 				}),
 		sourceMachine: await presentSource(source, snapshot.paths),
 	};

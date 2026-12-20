@@ -1632,6 +1632,7 @@ export type ListRepositoriesResponses = {
         name: string;
         type: 'local' | 's3' | 'r2' | 'gcs' | 'azure' | 'rclone' | 'rest' | 'sftp';
         agentId: string;
+        allowedAgentIds: Array<string>;
         agentName: string | null;
         config: {
             backend: 's3';
@@ -2077,6 +2078,7 @@ export type GetRepositoryResponses = {
         name: string;
         type: 'local' | 's3' | 'r2' | 'gcs' | 'azure' | 'rclone' | 'rest' | 'sftp';
         agentId: string;
+        allowedAgentIds: Array<string>;
         agentName: string | null;
         config: {
             backend: 's3';
@@ -2461,6 +2463,7 @@ export type UpdateRepositoryResponses = {
         name: string;
         type: 'local' | 's3' | 'r2' | 'gcs' | 'azure' | 'rclone' | 'rest' | 'sftp';
         agentId: string;
+        allowedAgentIds: Array<string>;
         agentName: string | null;
         config: {
             backend: 's3';
@@ -3320,6 +3323,7 @@ export type ListBackupSchedulesResponses = {
             name: string;
             type: 'local' | 's3' | 'r2' | 'gcs' | 'azure' | 'rclone' | 'rest' | 'sftp';
             agentId: string;
+            allowedAgentIds: Array<string>;
             agentName: string | null;
             config: {
                 backend: 's3';
@@ -3804,6 +3808,7 @@ export type GetBackupScheduleResponses = {
             name: string;
             type: 'local' | 's3' | 'r2' | 'gcs' | 'azure' | 'rclone' | 'rest' | 'sftp';
             agentId: string;
+            allowedAgentIds: Array<string>;
             agentName: string | null;
             config: {
                 backend: 's3';
@@ -4261,6 +4266,7 @@ export type GetBackupScheduleForVolumeResponses = {
             name: string;
             type: 'local' | 's3' | 'r2' | 'gcs' | 'azure' | 'rclone' | 'rest' | 'sftp';
             agentId: string;
+            allowedAgentIds: Array<string>;
             agentName: string | null;
             config: {
                 backend: 's3';
@@ -4781,6 +4787,7 @@ export type GetScheduleMirrorsResponses = {
             name: string;
             type: 'local' | 's3' | 'r2' | 'gcs' | 'azure' | 'rclone' | 'rest' | 'sftp';
             agentId: string;
+            allowedAgentIds: Array<string>;
             agentName: string | null;
             config: {
                 backend: 's3';
@@ -5015,6 +5022,7 @@ export type UpdateScheduleMirrorsResponses = {
             name: string;
             type: 'local' | 's3' | 'r2' | 'gcs' | 'azure' | 'rclone' | 'rest' | 'sftp';
             agentId: string;
+            allowedAgentIds: Array<string>;
             agentName: string | null;
             config: {
                 backend: 's3';

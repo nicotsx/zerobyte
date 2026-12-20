@@ -172,12 +172,18 @@ const importRepositories = (
 				...bandwidth,
 				organizationId,
 				agentId:
-					repository.machineRef === null
-						? LOCAL_AGENT_ID
-						: getRequiredId(machineIds, repository.machineRef, "machine"),
+					repository.config.backend === "local" && repository.allowedMachineRefs[0] != null
+						? getRequiredId(machineIds, repository.allowedMachineRefs[0], "machine")
+						: LOCAL_AGENT_ID,
 			})
 			.run();
-		replaceRepositoryAccess(tx, { id, type: repository.config.backend }, [LOCAL_AGENT_ID, ...machineIds.values()]);
+		replaceRepositoryAccess(
+			tx,
+			{ id, type: repository.config.backend },
+			repository.allowedMachineRefs.map((ref) =>
+				ref === null ? LOCAL_AGENT_ID : getRequiredId(machineIds, ref, "machine"),
+			),
+		);
 		ids.set(repository.ref, id);
 	}
 

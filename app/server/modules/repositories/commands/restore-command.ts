@@ -5,6 +5,7 @@ import {
 	type RestoreDestination,
 	type RestoreSnapshot,
 } from "../helpers/restore-plan";
+import { assertAgentAccess } from "../repository-access";
 import { prepareRepositoryExecution } from "../helpers/repository-execution";
 import type { RestoreRunPayload } from "@zerobyte/contracts/agent-protocol";
 import type { TaskResult } from "~/schemas/tasks";
@@ -41,6 +42,8 @@ const runRestoreTask: RestoreExecution = async ({ repository, snapshot, destinat
 			}
 
 			const { agentId, organizationId } = destination.agent;
+			const credentials = await prepareRepositoryExecution(repository);
+			assertAgentAccess(repository, agentId);
 			const started = await agentManager.startRestore(agentId, {
 				payload: {
 					restoreId,
@@ -49,7 +52,7 @@ const runRestoreTask: RestoreExecution = async ({ repository, snapshot, destinat
 					snapshotId: snapshot.id,
 					target: destination.target,
 					targetRootId: destination.targetRootId,
-					...(await prepareRepositoryExecution(repository)),
+					...credentials,
 					options: { ...options, organizationId, basePath: getRestoreBrowsePath(snapshot.paths) },
 				},
 				signal,

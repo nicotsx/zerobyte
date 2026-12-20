@@ -51,7 +51,8 @@ export const remoteAgent: AgentEnvironment = {
 			restore: !!sandbox,
 			restoreSandbox: sandbox?.kind,
 			checkRestore: sandbox ? true : undefined,
-			repositoryMirror: roots.some((root) => root.canStoreRepository) ? true : undefined,
+			networkRepositories: true,
+			repositoryMirror: true,
 			selfUpdate: updateJobs ? "systemd" : undefined,
 		};
 		const commands: Pick<ControllerCommandContext, "repositories" | "resolveRestoreTarget" | "protectedPaths"> = {

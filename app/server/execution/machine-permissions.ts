@@ -1,8 +1,28 @@
-import type { AgentCapabilities, ResticCommandPayload } from "@zerobyte/contracts/agent-protocol";
+import { isSharedRepositoryBackend } from "@zerobyte/contracts/backup-context";
+import {
+	isRemoteMirrorCommand,
+	type AgentCapabilities,
+	type ResticCommandPayload,
+} from "@zerobyte/contracts/agent-protocol";
 import { trustedRootAllows, type TrustedRootPurpose } from "@zerobyte/contracts/volumes";
 
 export const allowsRoot = (capabilities: AgentCapabilities, rootId: string, purpose: TrustedRootPurpose) =>
 	capabilities.trustedRoots?.some((root) => root.id === rootId && trustedRootAllows(root, purpose)) === true;
+
+export const allowsRemoteRestic = (
+	capabilities: AgentCapabilities,
+	security: "secure" | "insecure" | null | undefined,
+	backend: ResticCommandPayload["repositoryConfig"]["backend"],
+	command?: ResticCommandPayload["command"],
+) => {
+	if (command?.name === "restic.copy" && !isRemoteMirrorCommand(command)) return false;
+	if (backend === "local") {
+		if (command?.name !== "restic.copy") return true;
+		return security === "secure" && capabilities.repositoryMirror === true;
+	}
+	if (!isSharedRepositoryBackend(backend)) return false;
+	return security === "secure" && capabilities.networkRepositories === true;
+};
 
 export const allowsRepository = (
 	kind: "local" | "remote",

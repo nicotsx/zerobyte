@@ -1,3 +1,4 @@
+import { replaceRepositoryAccess } from "~/server/db/repository-access";
 import { AgentCommandFailed } from "../../agents/agents-manager";
 import { Effect } from "effect";
 import { afterEach, expect, test, vi } from "vitest";
@@ -23,6 +24,7 @@ test("keeps the captured source and machine together when a queued source is edi
 	const repository = await createTestRepository({
 		organizationId,
 		type: "s3",
+		allowedAgentIds: [original.agentId],
 		config: {
 			backend: "s3",
 			endpoint: "https://s3.example.com",
@@ -72,4 +74,38 @@ test("keeps the captured source and machine together when a queued source is edi
 		agentId: replacement.agentId,
 		relativePath: "new/location",
 	});
+});
+
+test("a queued backup cannot dispatch credentials after the source loses repository access", async () => {
+	const { organizationId } = await createTestSession();
+	const { agentId, volume } = await createTrustedFilesystemSource(organizationId);
+	const repository = await createTestRepository({
+		organizationId,
+		type: "rest",
+		config: { backend: "rest", url: "https://repo.test" },
+		allowedAgentIds: ["local", agentId],
+	});
+	const schedule = await createTestBackupSchedule({
+		organizationId,
+		volumeId: volume.id,
+		repositoryId: repository.id,
+	});
+	const target = requirePlan(executionPlanner.backup(organizationId, volume, repository));
+	const dispatch = vi.spyOn(agentManager, "runBackup");
+	db.transaction((tx) => replaceRepositoryAccess(tx, repository, ["local"]));
+
+	await expect(
+		withContext({ organizationId }, () =>
+			backupExecutor.execute({
+				jobId: "queued-revocation",
+				target,
+				schedule,
+				volume,
+				repository,
+				signal: new AbortController().signal,
+				onProgress: () => {},
+			}),
+		),
+	).rejects.toThrow("access changed");
+	expect(dispatch).not.toHaveBeenCalled();
 });

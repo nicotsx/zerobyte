@@ -12,7 +12,7 @@ import { mapNotificationConfigSecrets } from "~/server/modules/notifications/not
 import { assertNotificationTargetAllowed } from "~/server/modules/notifications/utils/notification-target-policy";
 import { mapRepositoryConfigSecrets } from "~/server/modules/repositories/repository-config-secrets";
 import { mapVolumeConfigSecrets } from "~/server/modules/volumes/volume-config-secrets";
-import { getMirrorIncompatibility } from "~/server/utils/backend-compatibility";
+import { getMirrorCredentialConflict } from "~/server/utils/backend-compatibility";
 import { cryptoUtils } from "~/server/utils/crypto";
 import { normalizeRequiredName } from "~/server/utils/names";
 import type { SystemInfoDto } from "../system.dto";
@@ -65,7 +65,7 @@ const validateBackendReferences = (payload: ConfigTransferModel) => {
 		for (const repository of payload.repositories) {
 			if (repository.config.backend === "rclone") rcloneRemoteNameSchema.parse(repository.config.remote);
 			if (repository.config.backend === "local") {
-				const onAnotherMachine = repository.machineRef !== null;
+				const onAnotherMachine = repository.allowedMachineRefs[0] !== null;
 				if (onAnotherMachine !== (repository.config.trustedRootId !== undefined)) throw new Error();
 				if (onAnotherMachine) normalizeTrustedSourceRelativePath(repository.config.path);
 			}
@@ -124,9 +124,14 @@ const planImport = async (payload: ConfigTransferModel, organizationId: string) 
 			repository.ref,
 			{
 				id: repository.ref,
+				name: repository.name,
 				config: repository.config,
 				organizationId,
-				agentId: importedAgentId(repository.machineRef),
+				agentId:
+					repository.config.backend === "local"
+						? importedAgentId(repository.allowedMachineRefs[0] ?? null)
+						: LOCAL_AGENT_ID,
+				allowedAgentIds: repository.allowedMachineRefs.map(importedAgentId),
 				type: repository.config.backend,
 			},
 		]),
@@ -135,13 +140,13 @@ const planImport = async (payload: ConfigTransferModel, organizationId: string) 
 	const preflight = executionPlanner.preflight(sources.values(), repositories.values());
 	if (Result.isFailure(preflight)) throw new BadRequestError(preflight.failure.message);
 
-	const conflicts = new Map<string, string>();
+	const conflicts = new Map<string, string[]>();
 	for (const schedule of payload.backupSchedules) {
 		const volume = sources.get(schedule.volumeRef);
 		const repository = repositories.get(schedule.repositoryRef);
 		if (!volume || !repository) throw new InvalidConfigTransferError();
 		const plan = executionPlanner.backup(organizationId, volume, repository);
-		if (Result.isFailure(plan)) conflicts.set(schedule.ref, plan.failure.message);
+		if (Result.isFailure(plan)) conflicts.set(schedule.ref, [plan.failure.message]);
 	}
 
 	const schedulesByRef = new Map(payload.backupSchedules.map((schedule) => [schedule.ref, schedule]));
@@ -159,7 +164,15 @@ const planImport = async (payload: ConfigTransferModel, organizationId: string) 
 			throw new InvalidConfigTransferError();
 		}
 
-		if (await getMirrorIncompatibility(primaryRepository, mirrorRepository)) throw new InvalidConfigTransferError();
+		const plan = executionPlanner.mirror(primaryRepository, mirrorRepository);
+		if (Result.isFailure(plan)) {
+			if (plan.failure.reason !== "no-common-agent") throw new InvalidConfigTransferError();
+			const reasons = conflicts.get(schedule.ref) ?? [];
+			reasons.push(`Review access to mirror "${mirrorRepository.name}". ${plan.failure.message}`);
+			conflicts.set(schedule.ref, reasons);
+		}
+		if (await getMirrorCredentialConflict(primaryRepository, mirrorRepository))
+			throw new InvalidConfigTransferError();
 	}
 	return conflicts;
 };
@@ -167,7 +180,7 @@ const planImport = async (payload: ConfigTransferModel, organizationId: string) 
 const createWarnings = (
 	payload: ConfigTransferModel,
 	capabilities: SystemInfoDto["capabilities"],
-	conflicts: Map<string, string>,
+	conflicts: Map<string, string[]>,
 ) => {
 	const warnings: string[] = [];
 	const volumeRequirements = new Map<string, string>();
@@ -210,10 +223,13 @@ const createWarnings = (
 		if (repository.config.backend === "local") {
 			repositoryRequirements.set(repository.ref, `repository "${repository.name}"`);
 			const location =
-				repository.machineRef === null
+				repository.allowedMachineRefs[0] === null
 					? `uses local path "${repository.config.path}". Verify that this repository exists on this server`
-					: `uses path "${repository.config.path}" in location "${repository.config.trustedRootId}". Verify that this repository exists on machine "${machineNamesByRef.get(repository.machineRef)}"`;
+					: `uses path "${repository.config.path}" in location "${repository.config.trustedRootId}". Verify that this repository exists on machine "${machineNamesByRef.get(repository.allowedMachineRefs[0])}"`;
 			warnings.push(`Repository "${repository.name}" ${location} before using it.`);
+		} else if (!repository.allowedMachineRefs.includes(null)) {
+			repositoryRequirements.set(repository.ref, `repository "${repository.name}"`);
+			warnings.push(`Reconnect an authorized machine over HTTPS to use repository "${repository.name}".`);
 		} else if (!repositoryBackends.has(repository.config.backend)) {
 			repositoryRequirements.set(repository.ref, `repository "${repository.name}"`);
 			warnings.push(
@@ -236,10 +252,12 @@ const createWarnings = (
 	const schedulesRequiringReview = new Set<string>();
 
 	for (const schedule of payload.backupSchedules) {
-		const conflict = conflicts.get(schedule.ref);
-		if (conflict) {
+		const reasons = conflicts.get(schedule.ref);
+		if (reasons) {
 			schedulesRequiringReview.add(schedule.ref);
-			warnings.push(`Schedule "${schedule.name}" cannot run until its source or repository changes. ${conflict}`);
+			warnings.push(
+				`Schedule "${schedule.name}" cannot run until its source or repository changes. ${reasons.join(" ")}`,
+			);
 			continue;
 		}
 		const requirements = new Set<string>();

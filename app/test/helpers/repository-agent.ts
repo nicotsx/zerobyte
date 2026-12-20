@@ -12,6 +12,9 @@ export const mockBuiltinRepositoryAgent = () => {
 	const readiness = vi
 		.spyOn(agentManager, "isAgentReady")
 		.mockImplementation((id) => id === LOCAL_AGENT_ID || ready(id));
+	const selection = vi
+		.spyOn(agentManager, "findRepositoryAgent")
+		.mockImplementation((targets) => targets.find((target) => agentManager.isAgentReady(target.agentId)));
 	const dispatch = agentManager.runResticCommand;
 	const spy = vi.spyOn(agentManager, "runResticCommand").mockImplementation((id, request) => {
 		if (id !== LOCAL_AGENT_ID) return dispatch(id, request);
@@ -28,6 +31,7 @@ export const mockBuiltinRepositoryAgent = () => {
 	});
 	return () => {
 		spy.mockRestore();
+		selection.mockRestore();
 		readiness.mockRestore();
 	};
 };

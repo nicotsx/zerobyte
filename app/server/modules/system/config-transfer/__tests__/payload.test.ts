@@ -13,9 +13,8 @@ import {
 import { configTransferPayloadV1Schema } from "../v1/payload";
 import { decodeConfigTransferPayloadV2, encodeConfigTransferPayloadV2 } from "../v2/codec";
 import { configTransferPayloadV2Schema } from "../v2/payload";
-import { migrateConfigTransferV3ToV4 } from "../v4/migrate-v3";
-import { decodeConfigTransferPayloadV4, encodeConfigTransferPayloadV4 } from "../v4/codec";
-import { configTransferPayloadV4Schema } from "../v4/payload";
+import { decodeConfigTransferPayloadV3, encodeConfigTransferPayloadV3 } from "../v3/codec";
+import { configTransferPayloadV3Schema } from "../v3/payload";
 import { loadPayload, loadV2Payload, loadV3Payload, loadV4Payload } from "./config-transfer-test-helpers";
 
 type CurrentEncodedModel = Omit<ReturnType<typeof encodeCurrentConfigTransferPayload>, "version">;
@@ -130,7 +129,7 @@ const createVariantCoveragePayload = (): ConfigTransferModel => ({
 	repositories: Object.entries(repositoryConfigs).map(([backend, config]) => ({
 		ref: `repository:${backend}`,
 		name: `${backend} repository`,
-		machineRef: null,
+		allowedMachineRefs: [null],
 		config,
 		compressionMode: "auto",
 		autoCheckEnabled: false,
@@ -167,7 +166,10 @@ describe("config transfer payload graph", () => {
 			...decodeConfigTransferPayloadV1(configTransferPayloadV1Schema.parse(fixture)),
 			machines: [],
 			volumes: fixture.volumes.map((volume: object) => ({ ...volume, sourceKind: "managed", machineRef: null })),
-			repositories: fixture.repositories.map((repository: object) => ({ ...repository, machineRef: null })),
+			repositories: fixture.repositories.map((repository: object) => ({
+				...repository,
+				allowedMachineRefs: [null],
+			})),
 		});
 	});
 
@@ -325,18 +327,17 @@ describe("config transfer payload graph", () => {
 
 		expect(parseConfigTransferPayload(fixture)).toEqual({
 			...rest,
-			repositories: repositories.map((repository: object) => ({ ...repository, machineRef: null })),
+			repositories: repositories.map((repository: object) => ({ ...repository, allowedMachineRefs: [null] })),
 		});
 	});
 
 	test("round-trips the permanent v3 recovery artifact", async () => {
 		const fixture = await loadV3Payload();
 
-		expect(encodeCurrentConfigTransferPayload(parseConfigTransferPayload(fixture))).toEqual(fixture);
-	});
-
-	test("migrates shared repositories to all machines in v4", async () => {
-		const migrated = migrateConfigTransferV3ToV4(parseConfigTransferPayload(await loadV3Payload()));
+		expect(
+			encodeConfigTransferPayloadV3(decodeConfigTransferPayloadV3(configTransferPayloadV3Schema.parse(fixture))),
+		).toEqual(fixture);
+		const migrated = parseConfigTransferPayload(fixture);
 		expect(migrated.repositories.map((repo) => repo.allowedMachineRefs)).toEqual([
 			[null],
 			[null],
@@ -347,9 +348,12 @@ describe("config transfer payload graph", () => {
 
 	test("round-trips machine access in the permanent v4 recovery artifact", async () => {
 		const fixture = await loadV4Payload();
-		expect(
-			encodeConfigTransferPayloadV4(decodeConfigTransferPayloadV4(configTransferPayloadV4Schema.parse(fixture))),
-		).toEqual(fixture);
+		expect(encodeCurrentConfigTransferPayload(parseConfigTransferPayload(fixture))).toEqual(fixture);
+		fixture.repositories[0].allowedMachineRefs = ["machine:1"];
+		expect(() => parseConfigTransferPayload(fixture)).toThrow("Rclone");
+		fixture.repositories[0].allowedMachineRefs = [null];
+		fixture.repositories[3].allowedMachineRefs = ["missing"];
+		expect(() => parseConfigTransferPayload(fixture)).toThrow("Unknown machine reference");
 	});
 
 	test.each([

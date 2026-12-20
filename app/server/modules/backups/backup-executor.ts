@@ -3,6 +3,7 @@ import type { BackupSchedule, Volume, Repository } from "../../db/schema";
 import { config } from "../../core/config";
 import type { BackupRunPayload } from "@zerobyte/contracts/agent-protocol";
 import { agentManager, type BackupExecutionProgress, type BackupExecutionResult } from "../agents/agents-manager";
+import { assertAgentAccess } from "../repositories/repository-access";
 import { prepareRepositoryExecution } from "../repositories/helpers/repository-execution";
 import { volumeService } from "../volumes/volume.service";
 import { assembleVolumeExecutionSource } from "../volumes/volume-execution-source";
@@ -75,6 +76,7 @@ export const backupExecutor: BackupExecution = {
 
 		request.signal.throwIfAborted();
 
+		assertAgentAccess(request.repository, request.target.agentId);
 		return agentManager.runBackup(request.target.agentId, {
 			scheduleId: request.schedule.id,
 			payload,
