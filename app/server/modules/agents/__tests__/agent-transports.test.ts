@@ -2,6 +2,8 @@ import { getAgentRuntimeState } from "~/server/modules/agents/helpers/runtime-st
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createTestRepository } from "~/test/helpers/repository";
+import { withRepositoryRestic } from "../../repositories/repository-restic";
 import { once } from "node:events";
 import { AGENT_PROTOCOL_VERSION, createAgentMessage, parseControllerMessage } from "@zerobyte/contracts/agent-protocol";
 import { Effect } from "effect";
@@ -127,6 +129,54 @@ setTimeout(() => process.exit(1), 20000);
 		if (stop === "application shutdown") app = undefined;
 	},
 	30_000,
+);
+
+test.skipIf(!Bun.which("restic"))(
+	"the built-in agent initializes repositories and mirrors snapshots with independent passwords",
+	async () => {
+		const directory = await mkdtemp(join(tmpdir(), "zerobyte-mirror-"));
+		onTestFinished(() => rm(directory, { recursive: true, force: true }));
+		vi.stubEnv("RESTIC_CACHE_DIR", join(directory, "cache"));
+		onTestFinished(() => {
+			vi.unstubAllEnvs();
+		});
+		const { organizationId } = await createTestSession();
+		await agentsService.ensureLocalAgent();
+		app = await startTestAgents();
+		await app.startLocalAgent();
+
+		const password = crypto.randomUUID();
+		const path = join(directory, "source");
+		const source = await createTestRepository({
+			organizationId,
+			config: { backend: "local", path, isExistingRepository: true, customPassword: password },
+		});
+		const destination = await createTestRepository({
+			organizationId,
+			config: { backend: "local", path: join(directory, "destination") },
+		});
+		await expect(Effect.runPromise(withRepositoryRestic(source, (ops) => ops.snapshots()))).rejects.toThrow(
+			"Restic snapshots retrieval failed",
+		);
+		for (const repository of [source, destination]) {
+			const result = await Effect.runPromise(withRepositoryRestic(repository, (ops) => ops.init()));
+			expect(result).toEqual({ success: true, error: null });
+		}
+		const file = join(directory, "data.txt");
+		await writeFile(file, "snapshot contents");
+		const backup = Bun.spawn(["restic", "--repo", path, "backup", file], {
+			env: { ...process.env, RESTIC_PASSWORD: password, RESTIC_CACHE_DIR: join(directory, "cache") },
+			stderr: "pipe",
+		});
+		expect(await backup.exited, await new Response(backup.stderr).text()).toBe(0);
+
+		const onMessage = vi.fn();
+		await Effect.runPromise(withRepositoryRestic(source, (ops) => ops.copy(destination, { onMessage })));
+		expect(onMessage).toHaveBeenCalled();
+		const snapshots = await Effect.runPromise(withRepositoryRestic(destination, (ops) => ops.snapshots()));
+		expect(snapshots).toHaveLength(1);
+	},
+	60_000,
 );
 
 test.skipIf(!Bun.which("restic"))(

@@ -87,11 +87,12 @@ test("reload during startup shares one worker and waits for readiness before sch
 	const state = await import("../../agents/helpers/runtime-state");
 	expect(state.getAgentRuntimeState().controller).toBe(original.controller);
 	expect(state.getAgentRuntimeState().hasActiveBackup("local")).toBe(true);
-	expect(mocks.prepareStartup).toHaveBeenCalledOnce();
+	expect(mocks.prepareStartup).not.toHaveBeenCalled();
 	expect(mocks.activateScheduledJobs).not.toHaveBeenCalled();
 
 	ready.resolve(true);
 	await Promise.all([first, second]);
+	expect(mocks.prepareStartup).toHaveBeenCalledBefore(mocks.activateScheduledJobs);
 	expect(mocks.spawn).toHaveBeenCalledOnce();
 	expect(mocks.activateScheduledJobs).toHaveBeenCalledOnce();
 	await firstHooks.mock.calls[0]![1]();
@@ -105,6 +106,7 @@ test("reload during startup shares one worker and waits for readiness before sch
 test("failed readiness releases the worker and controller before returning", async () => {
 	mocks.waitForReady.mockResolvedValueOnce(false);
 	await expect(acquireApplication()).rejects.toThrow("did not become ready");
+	expect(mocks.prepareStartup).not.toHaveBeenCalled();
 	expect(mocks.activateScheduledJobs).not.toHaveBeenCalled();
 	expect(kill).toHaveBeenCalledOnce();
 	expect(mocks.stopListener).toHaveBeenCalledOnce();

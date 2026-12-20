@@ -36,10 +36,10 @@ const createApplication = () => {
 				const agents = yield* AgentState;
 				const scheduler = new Scheduler();
 				yield* Scope.addFinalizer(hostScope, host.cleanup(scheduler));
-				yield* startupTask(() => withAgentRuntime(agents, () => prepareStartup(startedAt)));
 
 				const local = yield* makeLocalAgentSupervisor(host.worker);
 				yield* local.start;
+				yield* startupTask(() => withAgentRuntime(agents, () => prepareStartup(startedAt)));
 
 				yield* Effect.addFinalizer(() => Effect.sync(() => scheduler.stop()));
 				yield* startupTask(() => withAgentRuntime(agents, () => activateScheduledJobs(scheduler)));

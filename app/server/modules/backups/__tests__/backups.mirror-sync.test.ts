@@ -1,3 +1,5 @@
+import { generateBackupSummary } from "~/test/helpers/restic";
+import { useBuiltinRepositoryAgent } from "~/test/helpers/repository-agent";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import waitForExpect from "wait-for-expect";
 import { eq } from "drizzle-orm";
@@ -21,6 +23,8 @@ import { db } from "~/server/db/db";
 import { backupSchedulesTable, backupScheduleNotificationsTable } from "~/server/db/schema";
 import { notificationsService } from "~/server/modules/notifications/notifications.service";
 import * as shoutrrr from "~/server/utils/shoutrrr";
+
+useBuiltinRepositoryAgent();
 
 const subscribeToMirrorFailures = async (scheduleId: number) => {
 	const destination = await notificationsService.createDestination("Mirror failures", {
@@ -68,6 +72,11 @@ afterEach(() => {
 describe("startMirrorStatus", () => {
 	test("persists the missing snapshots as the task result", async () => {
 		const { mockSnapshots } = setup();
+		const summary = {
+			...generateBackupSummary(),
+			backup_start: "2025-01-01T10:00:00Z",
+			backup_end: "2025-01-01T10:01:00Z",
+		};
 		const volume = await createTestVolume();
 		const repository = await createTestRepository();
 		const mirrorRepository = await createTestRepository();
@@ -84,21 +93,24 @@ describe("startMirrorStatus", () => {
 					short_id: "aaa",
 					time: "2025-01-01T10:00:00Z",
 					paths: ["/data"],
-					summary: { total_bytes_processed: 100 },
+					hostname: "nas",
+					summary: { ...summary, total_bytes_processed: 100 },
 				},
 				{
 					id: "bbb",
 					short_id: "bbb",
 					time: "2025-01-02T10:00:00Z",
 					paths: ["/data"],
-					summary: { total_bytes_processed: 200 },
+					hostname: "nas",
+					summary: { ...summary, total_bytes_processed: 200 },
 				},
 				{
 					id: "ccc",
 					short_id: "ccc",
 					time: "2025-01-03T10:00:00Z",
 					paths: ["/data"],
-					summary: { total_bytes_processed: 300 },
+					hostname: "nas",
+					summary: { ...summary, total_bytes_processed: 300 },
 				},
 			],
 			[
@@ -107,7 +119,8 @@ describe("startMirrorStatus", () => {
 					short_id: "xxx",
 					time: "2025-01-01T10:00:00Z",
 					paths: ["/data"],
-					summary: { total_bytes_processed: 100 },
+					hostname: "nas",
+					summary: { ...summary, total_bytes_processed: 100 },
 				},
 			],
 		);
@@ -544,7 +557,7 @@ describe("syncMirror", () => {
 		await waitForExpect(() => {
 			expect(copyMock).toHaveBeenCalledWith(
 				repository.config,
-				mirrorRepository.config,
+				expect.objectContaining(mirrorRepository.config),
 				expect.objectContaining({
 					tag: schedule.shortId,
 					organizationId: TEST_ORG_ID,

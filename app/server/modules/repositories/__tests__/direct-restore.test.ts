@@ -1,3 +1,4 @@
+import { useBuiltinRepositoryAgent } from "~/test/helpers/repository-agent";
 import { eq } from "drizzle-orm";
 import { Effect } from "effect";
 import { afterEach, expect, test, vi } from "vitest";
@@ -22,6 +23,8 @@ import { createTestRepository } from "~/test/helpers/repository";
 import { createTestVolume } from "~/test/helpers/volume";
 import { encryptRepositoryConfig } from "../repository-config-secrets";
 import { repositoriesService } from "../repositories.service";
+
+useBuiltinRepositoryAgent();
 
 afterEach(() => vi.restoreAllMocks());
 

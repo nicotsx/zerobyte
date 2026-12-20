@@ -193,6 +193,6 @@ test("failed startup preparation drains connections before cleaning up mounts", 
 	mocks.startup.mockRejectedValueOnce(new Error("preparation failed"));
 
 	await expect(acquireApplication()).rejects.toThrow("preparation failed");
-	expect(mocks.startLocalAgent).not.toHaveBeenCalled();
+	expect(mocks.startLocalAgent).toHaveBeenCalledBefore(mocks.startup);
 	expect(mocks.stopAgentController).toHaveBeenCalledBefore(mocks.unmountVolume);
 });

@@ -62,9 +62,7 @@ export const createExecutionPlanner = (capabilities: ExecutionCapabilities) => {
 			const location = getRepositoryLocation(repo);
 			if (!location) return yield* reject("incompatible", INVALID_AGENT_REPOSITORY_REASON);
 			if (location.kind === "agent-disk") return yield* agent(repo.organizationId, location.agentId);
-			if (!capabilities.serverRestic)
-				return yield* reject("unsupported", "This repository requires Restic on the server.");
-			return server(repo.organizationId);
+			return yield* agent(repo.organizationId, BUILT_IN_LOCAL_AGENT_ID);
 		});
 
 	const backup = (organizationId: string, volume: SourcePlacement, repo: ScopedRepository) =>
@@ -81,8 +79,8 @@ export const createExecutionPlanner = (capabilities: ExecutionCapabilities) => {
 
 	const restore = (repo: ScopedRepository, agentId: string) =>
 		Result.gen(function* () {
-			const owner = yield* repository(repo);
-			if (owner.kind === "agent" && agentId !== owner.agentId) {
+			yield* repository(repo);
+			if (isAgentRepository(repo) && agentId !== repo.agentId) {
 				return yield* reject("incompatible", "Restore this repository on the machine that stores it.");
 			}
 			if (!getBackupRepositoryCompatibility({ agentId }, repo).compatible) {
@@ -106,7 +104,7 @@ export const createExecutionPlanner = (capabilities: ExecutionCapabilities) => {
 			}
 			const target = yield* repository(source);
 			yield* repository(destination);
-			if (target.kind === "agent" && !isAgentMirrorBackend(destination.type)) {
+			if (isAgentRepository(source) && !isAgentMirrorBackend(destination.type)) {
 				return yield* reject(
 					"incompatible",
 					"Choose a network repository that the source machine can reach. Server disks and rclone are unavailable.",
@@ -117,8 +115,8 @@ export const createExecutionPlanner = (capabilities: ExecutionCapabilities) => {
 
 	const serverOperation = (repo: ScopedRepository, operation: "download" | "console") =>
 		Result.gen(function* () {
-			const target = yield* repository(repo);
-			if (target.kind === "agent") {
+			yield* repository(repo);
+			if (isAgentRepository(repo)) {
 				return yield* reject(
 					"incompatible",
 					operation === "download"
@@ -126,7 +124,9 @@ export const createExecutionPlanner = (capabilities: ExecutionCapabilities) => {
 						: "Restic commands are not available for repositories stored on another machine.",
 				);
 			}
-			return target;
+			if (!capabilities.serverRestic)
+				return yield* reject("unsupported", "This operation requires Restic on the server.");
+			return server(repo.organizationId);
 		});
 
 	const preflight = (sources: Iterable<SourcePlacement>, repositories: Iterable<ScopedRepository>) =>
