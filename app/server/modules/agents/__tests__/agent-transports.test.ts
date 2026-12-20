@@ -1,3 +1,4 @@
+import { getAgentRuntimeState } from "~/server/modules/agents/helpers/runtime-state";
 import { once } from "node:events";
 import { AGENT_PROTOCOL_VERSION, createAgentMessage, parseControllerMessage } from "@zerobyte/contracts/agent-protocol";
 import { Effect } from "effect";
@@ -9,15 +10,17 @@ import { agentsService } from "../agents.service";
 import { LOCAL_AGENT_ID } from "../constants";
 import { REMOTE_AGENT_CONNECT_PATH } from "../helpers/auth";
 import { deriveLocalAgentToken } from "../helpers/tokens";
-import { startAgentController, startLocalAgent, stopAgentController, stopLocalAgent } from "../lifecycle";
+import { startTestAgents } from "~/test/helpers/agent-lifecycle";
 
+let app: Awaited<ReturnType<typeof startTestAgents>> | undefined;
 const originalEnvironment = config.environment;
 const originalPort = config.devAgentPort;
 
 afterEach(async () => {
 	try {
-		await stopAgentController();
+		await app?.release();
 	} finally {
+		app = undefined;
 		config.environment = originalEnvironment;
 		config.devAgentPort = originalPort;
 		vi.restoreAllMocks();
@@ -28,9 +31,9 @@ test("the controller can run without any built-in agent resources", async () => 
 	const serve = vi.spyOn(Bun, "serve");
 	const seed = vi.spyOn(agentsService, "ensureLocalAgent");
 
-	await startAgentController();
+	app = await startTestAgents();
 
-	expect(getAgentController().isRunning()).toBe(true);
+	expect(getAgentController()?.isRunning()).toBe(true);
 	expect(serve).not.toHaveBeenCalled();
 	expect(seed).not.toHaveBeenCalled();
 });
@@ -41,28 +44,28 @@ test("a failed Vite listener releases the controller and permits a retry", async
 	config.devAgentPort = occupied.port;
 
 	try {
-		await expect(startAgentController()).rejects.toThrow();
-		expect(getAgentController().isRunning()).toBe(false);
+		await expect(startTestAgents()).rejects.toThrow();
+		expect(getAgentController()).toBeUndefined();
 	} finally {
 		occupied.stop(true);
 	}
 
-	await startAgentController();
-	expect(getAgentController().isRunning()).toBe(true);
+	app = await startTestAgents();
+	expect(getAgentController()?.isRunning()).toBe(true);
 });
 
 test.skipIf(!Bun.which("restic"))(
 	"starting a running local worker waits for its socket to reconnect",
 	async () => {
 		await agentsService.ensureLocalAgent();
-		await startAgentController();
-		await startLocalAgent();
-		const controller = getAgentController();
+		app = await startTestAgents();
+		await app.startLocalAgent();
+		const { controller } = getAgentRuntimeState();
 
 		await Effect.runPromise(controller.disconnect(LOCAL_AGENT_ID));
 		expect(controller.isReady(LOCAL_AGENT_ID)).toBe(false);
 
-		await startLocalAgent();
+		await app.startLocalAgent();
 		expect(controller.isReady(LOCAL_AGENT_ID)).toBe(true);
 	},
 	20_000,
@@ -79,8 +82,8 @@ test.skipIf(!Bun.which("restic"))(
 		config.devAgentPort = reservation.port;
 		reservation.stop(true);
 
-		await startAgentController();
-		const controller = getAgentController();
+		app = await startTestAgents();
+		const { controller } = getAgentRuntimeState();
 		expect(controller.isReady(LOCAL_AGENT_ID)).toBe(false);
 		const address = `127.0.0.1:${config.devAgentPort}${REMOTE_AGENT_CONNECT_PATH}`;
 		const localAttempt = await fetch(`http://${address}`, {
@@ -120,9 +123,9 @@ test.skipIf(!Bun.which("restic"))(
 		const commandId = await command.promise;
 
 		await agentsService.ensureLocalAgent();
-		await startLocalAgent();
+		await app.startLocalAgent();
 		expect(controller.isReady(LOCAL_AGENT_ID)).toBe(true);
-		await stopLocalAgent();
+		await app.stopLocalAgent();
 		expect(controller.isReady(LOCAL_AGENT_ID)).toBe(false);
 		expect(controller.isReady(agent.id)).toBe(true);
 
@@ -138,7 +141,7 @@ test.skipIf(!Bun.which("restic"))(
 			value: { status: "success", command: { result: { free: 42 } } },
 		});
 		const closed = once(socket, "close");
-		await stopAgentController();
+		await app?.release();
 		expect((await closed)[0]).toMatchObject({ code: 1000, reason: "controller_shutdown" });
 		expect(controller.isReady(agent.id)).toBe(false);
 	},

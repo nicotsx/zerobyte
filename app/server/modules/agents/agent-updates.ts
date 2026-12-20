@@ -135,12 +135,7 @@ const maintainAgent = (identity: AgentIdentity, request: AgentMaintenanceRequest
 				request,
 				now: Date.now(),
 				nextRequestId: () => Bun.randomUUIDv7(),
-				hasActiveBackup: () => {
-					for (const run of getAgentRuntimeState().activeBackupsByScheduleId.values()) {
-						if (run.agentId === identity.agentId) return true;
-					}
-					return false;
-				},
+				hasActiveBackup: () => getAgentRuntimeState().hasActiveBackup(identity.agentId),
 			});
 			if (update !== agent.updateRequest) {
 				tx.update(agentsTable).set({ updateRequest: update }).where(scope).run();

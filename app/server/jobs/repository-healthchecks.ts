@@ -1,4 +1,4 @@
-import { Job } from "../core/scheduler";
+import { Job, type JobContext } from "../core/scheduler";
 import { repositoriesService } from "../modules/repositories/repositories.service";
 import { isRepositoryMachineOnline } from "../modules/repositories/repository-restic";
 import { logger } from "@zerobyte/core/node";
@@ -6,7 +6,7 @@ import { db } from "../db/db";
 import { withContext } from "../core/request-context";
 
 export class RepositoryHealthCheckJob extends Job {
-	async run() {
+	async run({ signal }: JobContext) {
 		logger.debug("Running health check for all repositories...");
 
 		const repositories = await db.query.repositoriesTable.findMany({
@@ -16,6 +16,7 @@ export class RepositoryHealthCheckJob extends Job {
 		});
 
 		for (const repository of repositories) {
+			if (signal.aborted) break;
 			if (!isRepositoryMachineOnline(repository.agentId)) {
 				logger.debug(`Skipping health check for repository ${repository.name}: its machine is offline`);
 				continue;
@@ -23,9 +24,10 @@ export class RepositoryHealthCheckJob extends Job {
 
 			try {
 				await withContext({ organizationId: repository.organizationId }, async () => {
-					await repositoriesService.checkHealth(repository.shortId);
+					await repositoriesService.checkHealth(repository.shortId, signal);
 				});
 			} catch (error) {
+				if (signal.aborted) break;
 				logger.error(`Health check failed for repository ${repository.name}:`, error);
 			}
 		}

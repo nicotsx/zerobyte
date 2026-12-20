@@ -38,7 +38,7 @@ let db: (typeof import("~/server/db/db"))["db"];
 let schema: typeof import("~/server/db/schema");
 let cryptoUtils: typeof import("~/server/utils/crypto").cryptoUtils;
 let session: Awaited<ReturnType<typeof import("~/test/helpers/auth").createTestSession>>;
-let agentLifecycle: typeof import("~/server/modules/agents/lifecycle");
+let agentLifecycle: Awaited<ReturnType<typeof import("~/test/helpers/agent-lifecycle").startTestAgents>>;
 
 const resticPassword = `restore-route-${crypto.randomBytes(16).toString("hex")}`;
 const snapshotTime = new Date("2025-01-01T00:00:00.000Z");
@@ -85,16 +85,16 @@ beforeAll(async () => {
 		.where(eq(organizationSecretsTable.organizationId, session.organizationId));
 
 	const { agentsService } = await import("~/server/modules/agents/agents.service");
-	agentLifecycle = await import("~/server/modules/agents/lifecycle");
+	const { startTestAgents } = await import("~/test/helpers/agent-lifecycle");
 
 	await agentsService.ensureLocalAgent();
-	await agentLifecycle.startAgentController();
+	agentLifecycle = await startTestAgents();
 	await agentLifecycle.startLocalAgent();
 });
 
 afterAll(async () => {
 	await agentLifecycle.stopLocalAgent();
-	await agentLifecycle.stopAgentController();
+	await agentLifecycle.release();
 });
 
 const writeFile = async (filePath: string, content: string, mtime = snapshotTime) => {

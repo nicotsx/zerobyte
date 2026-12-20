@@ -8,16 +8,15 @@ import type {
 import { Data, Effect } from "effect";
 import { ServiceUnavailableError } from "http-errors-enhanced";
 import { runEffectPromise, toMessage } from "../../utils/errors";
-import { createAgentController, type AgentController, type AgentManagerEvent } from "./controller/server";
 import { AgentSessionClosed, type ResticCommandRequest } from "./controller/connection";
 import { AGENT_OFFLINE_MESSAGE } from "./constants";
+import { type AgentState, findAgentRuntimeState, getAgentRuntimeState } from "./helpers/runtime-state";
 import {
-	getAgentRuntimeState,
 	type BackupExecutionProgress,
 	type BackupExecutionResult,
 	type RestoreExecutionProgress,
 	type RestoreExecutionResult,
-} from "./helpers/runtime-state";
+} from "./controller/active-runs";
 import { agentsService } from "./agents.service";
 
 export type {
@@ -25,8 +24,7 @@ export type {
 	BackupExecutionResult,
 	RestoreExecutionProgress,
 	RestoreExecutionResult,
-} from "./helpers/runtime-state";
-export type { ProcessWithAgentRuntime } from "./helpers/runtime-state";
+} from "./controller/active-runs";
 
 type AgentRunBackupRequest = {
 	scheduleId: number;
@@ -52,121 +50,8 @@ const mutateRemoteAgent = <A>(agentId: string, mutate: () => A | Promise<A>) =>
 		),
 	);
 
-const getActiveBackupsByScheduleId = () => getAgentRuntimeState().activeBackupsByScheduleId;
-const getActiveBackupScheduleIdsByJobId = () => getAgentRuntimeState().activeBackupScheduleIdsByJobId;
-const getActiveRestoresByRestoreId = () => getAgentRuntimeState().activeRestoresByRestoreId;
-
-const clearActiveBackupRun = (scheduleId: number) => {
-	const activeBackupsByScheduleId = getActiveBackupsByScheduleId();
-	const activeBackupScheduleIdsByJobId = getActiveBackupScheduleIdsByJobId();
-	const activeBackupRun = activeBackupsByScheduleId.get(scheduleId);
-	if (!activeBackupRun) {
-		return null;
-	}
-
-	activeBackupsByScheduleId.delete(scheduleId);
-	activeBackupScheduleIdsByJobId.delete(activeBackupRun.jobId);
-	return activeBackupRun;
-};
-
-const resolveActiveBackupRun = (scheduleId: number, result: BackupExecutionResult) => {
-	const activeBackupRun = clearActiveBackupRun(scheduleId);
-	if (!activeBackupRun) {
-		return false;
-	}
-
-	activeBackupRun.resolve(result);
-	return true;
-};
-
-const clearActiveRestoreRun = (restoreId: string) => {
-	const activeRestoresByRestoreId = getActiveRestoresByRestoreId();
-	const activeRestoreRun = activeRestoresByRestoreId.get(restoreId);
-	if (!activeRestoreRun) {
-		return null;
-	}
-
-	activeRestoresByRestoreId.delete(restoreId);
-	return activeRestoreRun;
-};
-
-const resolveActiveRestoreRun = (restoreId: string, result: RestoreExecutionResult) => {
-	const activeRestoreRun = clearActiveRestoreRun(restoreId);
-	if (!activeRestoreRun) {
-		return false;
-	}
-
-	activeRestoreRun.resolve(result);
-	return true;
-};
-
-const cancelActiveBackupRunsForAgent = (agentId: string, message: string) => {
-	const activeBackupsByScheduleId = getActiveBackupsByScheduleId();
-	const matchingScheduleIds = [...activeBackupsByScheduleId.values()]
-		.filter((activeBackupRun) => activeBackupRun.agentId === agentId)
-		.map((activeBackupRun) => activeBackupRun.scheduleId);
-
-	for (const scheduleId of matchingScheduleIds) {
-		resolveActiveBackupRun(scheduleId, { status: "cancelled", message });
-	}
-};
-
-const cancelActiveRestoreRunsForAgent = (agentId: string, message: string) => {
-	const activeRestoresByRestoreId = getActiveRestoresByRestoreId();
-	const matchingRestoreIds = [...activeRestoresByRestoreId.values()]
-		.filter((activeRestoreRun) => activeRestoreRun.agentId === agentId)
-		.map((activeRestoreRun) => activeRestoreRun.restoreId);
-
-	for (const restoreId of matchingRestoreIds) {
-		resolveActiveRestoreRun(restoreId, { status: "cancelled", message });
-	}
-};
-
-const getActiveBackupRun = (jobId: string, scheduleId: string, eventName: string, agentId: string) => {
-	const trackedScheduleId = getActiveBackupScheduleIdsByJobId().get(jobId);
-	if (trackedScheduleId === undefined) {
-		logger.warn(`Received ${eventName} for unknown job ${jobId} from agent ${agentId}`);
-		return null;
-	}
-
-	const activeBackupRun = getActiveBackupsByScheduleId().get(trackedScheduleId);
-	if (!activeBackupRun) {
-		logger.warn(`Received ${eventName} for inactive job ${jobId} from agent ${agentId}`);
-		return null;
-	}
-
-	if (activeBackupRun.scheduleShortId !== scheduleId) {
-		logger.warn(
-			`Ignoring ${eventName} for job ${jobId} due to schedule mismatch ${scheduleId} from agent ${agentId}`,
-		);
-		return null;
-	}
-
-	if (activeBackupRun.agentId !== agentId) {
-		logger.warn(`Ignoring ${eventName} for job ${jobId} from unexpected agent ${agentId}`);
-		return null;
-	}
-
-	return activeBackupRun;
-};
-
-const getActiveRestoreRun = (restoreId: string, eventName: string, agentId: string) => {
-	const activeRestoreRun = getActiveRestoresByRestoreId().get(restoreId);
-	if (!activeRestoreRun) {
-		logger.warn(`Received ${eventName} for unknown restore ${restoreId} from agent ${agentId}`);
-		return null;
-	}
-
-	if (activeRestoreRun.agentId !== agentId) {
-		logger.warn(`Ignoring ${eventName} for restore ${restoreId} from unexpected agent ${agentId}`);
-		return null;
-	}
-
-	return activeRestoreRun;
-};
-
-const requestBackupCancellation = async (agentId: string, scheduleId: number) => {
-	const activeBackupRun = getActiveBackupsByScheduleId().get(scheduleId);
+const requestBackupCancellation = async (state: AgentState["Service"], agentId: string, scheduleId: number) => {
+	const activeBackupRun = state.findBackup(scheduleId);
 	if (!activeBackupRun) {
 		return false;
 	}
@@ -178,7 +63,7 @@ const requestBackupCancellation = async (agentId: string, scheduleId: number) =>
 	activeBackupRun.cancellationRequested = true;
 
 	const cancelResult = await Effect.runPromise(
-		getAgentController().cancelBackup(agentId, {
+		state.controller.cancelBackup(agentId, {
 			jobId: activeBackupRun.jobId,
 			scheduleId: activeBackupRun.scheduleShortId,
 		}),
@@ -193,8 +78,8 @@ const requestBackupCancellation = async (agentId: string, scheduleId: number) =>
 	return false;
 };
 
-const requestRestoreCancellation = async (agentId: string, restoreId: string) => {
-	const activeRestoreRun = getActiveRestoresByRestoreId().get(restoreId);
+const requestRestoreCancellation = async (state: AgentState["Service"], agentId: string, restoreId: string) => {
+	const activeRestoreRun = state.findRestore(restoreId);
 	if (!activeRestoreRun) {
 		return false;
 	}
@@ -205,154 +90,13 @@ const requestRestoreCancellation = async (agentId: string, restoreId: string) =>
 
 	activeRestoreRun.cancellationRequested = true;
 
-	if (await Effect.runPromise(getAgentController().cancelRestore(agentId, { restoreId }))) return true;
+	if (await Effect.runPromise(state.controller.cancelRestore(agentId, { restoreId }))) return true;
 
 	logger.warn(`Failed to send restore cancellation for ${restoreId}; waiting for the agent to report its outcome`);
 	return false;
 };
 
-const handleAgentManagerEvent = (event: AgentManagerEvent) => {
-	switch (event.type) {
-		case "agent.disconnected": {
-			cancelActiveBackupRunsForAgent(
-				event.agentId,
-				"The connection to the backup agent was lost. Restart the backup to ensure it completes.",
-			);
-			cancelActiveRestoreRunsForAgent(
-				event.agentId,
-				"The connection to the restore agent was lost. Restart the restore to ensure it completes.",
-			);
-			break;
-		}
-		case "backup.started": {
-			getActiveBackupRun(event.payload.jobId, event.payload.scheduleId, event.type, event.agentId);
-			break;
-		}
-		case "backup.progress": {
-			const activeBackupRun = getActiveBackupRun(
-				event.payload.jobId,
-				event.payload.scheduleId,
-				event.type,
-				event.agentId,
-			);
-			if (!activeBackupRun) {
-				break;
-			}
-
-			activeBackupRun.onProgress(event.payload.progress);
-			break;
-		}
-		case "backup.completed": {
-			const activeBackupRun = getActiveBackupRun(
-				event.payload.jobId,
-				event.payload.scheduleId,
-				event.type,
-				event.agentId,
-			);
-			if (!activeBackupRun) {
-				break;
-			}
-
-			resolveActiveBackupRun(activeBackupRun.scheduleId, {
-				status: "completed",
-				exitCode: event.payload.exitCode,
-				result: event.payload.result,
-				warningDetails: event.payload.warningDetails ?? null,
-			});
-			break;
-		}
-		case "backup.failed": {
-			const activeBackupRun = getActiveBackupRun(
-				event.payload.jobId,
-				event.payload.scheduleId,
-				event.type,
-				event.agentId,
-			);
-			if (!activeBackupRun) {
-				break;
-			}
-
-			resolveActiveBackupRun(activeBackupRun.scheduleId, {
-				status: "failed",
-				error: event.payload.errorDetails ?? event.payload.error,
-			});
-			break;
-		}
-		case "backup.cancelled": {
-			const activeBackupRun = getActiveBackupRun(
-				event.payload.jobId,
-				event.payload.scheduleId,
-				event.type,
-				event.agentId,
-			);
-			if (!activeBackupRun) {
-				break;
-			}
-
-			resolveActiveBackupRun(activeBackupRun.scheduleId, {
-				status: "cancelled",
-				message: activeBackupRun.cancellationRequested ? undefined : event.payload.message,
-			});
-			break;
-		}
-		case "restore.started": {
-			getActiveRestoreRun(event.payload.restoreId, event.type, event.agentId);
-			break;
-		}
-		case "restore.progress": {
-			const activeRestoreRun = getActiveRestoreRun(event.payload.restoreId, event.type, event.agentId);
-			if (!activeRestoreRun) {
-				break;
-			}
-
-			activeRestoreRun.onProgress(event.payload.progress);
-			break;
-		}
-		case "restore.completed": {
-			const activeRestoreRun = getActiveRestoreRun(event.payload.restoreId, event.type, event.agentId);
-			if (!activeRestoreRun) {
-				break;
-			}
-
-			resolveActiveRestoreRun(activeRestoreRun.restoreId, {
-				status: "completed",
-				result: event.payload.result,
-			});
-			break;
-		}
-		case "restore.failed": {
-			const activeRestoreRun = getActiveRestoreRun(event.payload.restoreId, event.type, event.agentId);
-			if (!activeRestoreRun) {
-				break;
-			}
-
-			resolveActiveRestoreRun(activeRestoreRun.restoreId, {
-				status: "failed",
-				error: event.payload.errorDetails ?? event.payload.error,
-			});
-			break;
-		}
-		case "restore.cancelled": {
-			const activeRestoreRun = getActiveRestoreRun(event.payload.restoreId, event.type, event.agentId);
-			if (!activeRestoreRun) {
-				break;
-			}
-
-			resolveActiveRestoreRun(activeRestoreRun.restoreId, {
-				status: "cancelled",
-				message: activeRestoreRun.cancellationRequested ? undefined : event.payload.message,
-			});
-			break;
-		}
-	}
-};
-
-export const getAgentController = (): AgentController => {
-	const runtime = getAgentRuntimeState();
-
-	runtime.controller ??= createAgentController(handleAgentManagerEvent);
-	return runtime.controller;
-};
+export const getAgentController = () => findAgentRuntimeState()?.controller;
 
 export class AgentUnavailable extends Data.TaggedError("AgentUnavailable")<{ message: string }> {}
 export class AgentCommandFailed extends Data.TaggedError("AgentCommandFailed")<{ message: string }> {}
@@ -368,9 +112,10 @@ const runAgentFilesystemCommand = <TCommand extends FilesystemCommand>(
 	command: TCommand,
 ) =>
 	Effect.gen(function* () {
-		const response = yield* getAgentController()
-			.runFilesystemCommand(agentId, organizationId, command)
-			.pipe(Effect.mapError((error) => new AgentCommandFailed({ message: toMessage(error) })));
+		const dispatch = getAgentController()?.runFilesystemCommand(agentId, organizationId, command);
+		const response = yield* (dispatch ?? Effect.succeed(null)).pipe(
+			Effect.mapError((error) => new AgentCommandFailed({ message: toMessage(error) })),
+		);
 
 		if (!response) {
 			return yield* Effect.fail(
@@ -391,7 +136,10 @@ const runAgentFilesystemCommand = <TCommand extends FilesystemCommand>(
 
 const runAgentResticCommand = (agentId: string, request: ResticCommandRequest) =>
 	Effect.gen(function* () {
-		const result = yield* getAgentController()
+		const controller = getAgentController();
+		if (!controller) return yield* Effect.fail(new ServiceUnavailableError(AGENT_OFFLINE_MESSAGE));
+
+		const result = yield* controller
 			.runResticCommand(agentId, request)
 			.pipe(
 				Effect.mapError((error) =>
@@ -413,28 +161,24 @@ const runAgentResticCommand = (agentId: string, request: ResticCommandRequest) =
 	});
 
 export const agentManager = {
-	isAgentReady: (agentId: string) => getAgentController().isReady(agentId),
+	isAgentReady: (agentId: string) => getAgentController()?.isReady(agentId) ?? false,
 	runBackup: async (agentId: string, request: AgentRunBackupRequest) => {
 		if (request.signal.aborted) {
 			throw request.signal.reason || new Error("Operation aborted");
 		}
 
-		const completion = new Promise<BackupExecutionResult>((resolve) => {
-			getActiveBackupsByScheduleId().set(request.scheduleId, {
-				agentId,
-				scheduleId: request.scheduleId,
-				jobId: request.payload.jobId,
-				scheduleShortId: request.payload.scheduleId,
-				onProgress: request.onProgress,
-				resolve,
-				cancellationRequested: false,
-			});
-			getActiveBackupScheduleIdsByJobId().set(request.payload.jobId, request.scheduleId);
+		const state = getAgentRuntimeState();
+		const completion = state.registerBackup({
+			agentId,
+			scheduleId: request.scheduleId,
+			jobId: request.payload.jobId,
+			scheduleShortId: request.payload.scheduleId,
+			onProgress: request.onProgress,
 		});
 
 		try {
-			if (!(await Effect.runPromise(getAgentController().sendBackup(agentId, request.payload)))) {
-				clearActiveBackupRun(request.scheduleId);
+			if (!(await Effect.runPromise(state.controller.sendBackup(agentId, request.payload)))) {
+				state.clearActiveBackupRun(request.payload.jobId);
 				return {
 					status: "unavailable",
 					error: new Error(`Failed to send backup command to agent ${agentId}`),
@@ -442,7 +186,7 @@ export const agentManager = {
 			}
 
 			const cancelOnAbort = () => {
-				const cancellation = requestBackupCancellation(agentId, request.scheduleId);
+				const cancellation = requestBackupCancellation(state, agentId, request.scheduleId);
 				void cancellation.catch((error) => {
 					const message = toMessage(error);
 					logger.warn(`Failed to request backup cancellation for ${request.payload.jobId}: ${message}`);
@@ -457,12 +201,12 @@ export const agentManager = {
 				request.signal.removeEventListener("abort", cancelOnAbort);
 			});
 		} catch (error) {
-			clearActiveBackupRun(request.scheduleId);
+			state.clearActiveBackupRun(request.payload.jobId);
 			throw error;
 		}
 	},
 	cancelBackup: async (agentId: string, scheduleId: number) => {
-		return requestBackupCancellation(agentId, scheduleId);
+		return requestBackupCancellation(getAgentRuntimeState(), agentId, scheduleId);
 	},
 	runFilesystemCommand: runAgentFilesystemCommand,
 	runResticCommand: runAgentResticCommand,
@@ -471,19 +215,16 @@ export const agentManager = {
 			throw request.signal.reason || new Error("Operation aborted");
 		}
 
-		const completion = new Promise<RestoreExecutionResult>((resolve) => {
-			getActiveRestoresByRestoreId().set(request.payload.restoreId, {
-				agentId,
-				restoreId: request.payload.restoreId,
-				onProgress: request.onProgress,
-				resolve,
-				cancellationRequested: false,
-			});
+		const state = getAgentRuntimeState();
+		const completion = state.registerRestore({
+			agentId,
+			restoreId: request.payload.restoreId,
+			onProgress: request.onProgress,
 		});
 
 		try {
-			if (!(await Effect.runPromise(getAgentController().sendRestore(agentId, request.payload)))) {
-				clearActiveRestoreRun(request.payload.restoreId);
+			if (!(await Effect.runPromise(state.controller.sendRestore(agentId, request.payload)))) {
+				state.clearActiveRestoreRun(request.payload.restoreId);
 				return {
 					status: "unavailable",
 					error: new Error(`Failed to send restore command to agent ${agentId}`),
@@ -491,7 +232,7 @@ export const agentManager = {
 			}
 
 			const cancelOnAbort = () => {
-				void requestRestoreCancellation(agentId, request.payload.restoreId);
+				void requestRestoreCancellation(state, agentId, request.payload.restoreId);
 			};
 			request.signal.addEventListener("abort", cancelOnAbort, { once: true });
 			if (request.signal.aborted) {
@@ -505,14 +246,14 @@ export const agentManager = {
 				}),
 			};
 		} catch (error) {
-			clearActiveRestoreRun(request.payload.restoreId);
+			state.clearActiveRestoreRun(request.payload.restoreId);
 			throw error;
 		}
 	},
 	cancelRestore: async (agentId: string, restoreId: string) => {
-		return requestRestoreCancellation(agentId, restoreId);
+		return requestRestoreCancellation(getAgentRuntimeState(), agentId, restoreId);
 	},
-	disconnectAgent: (agentId: string) => getAgentController().disconnect(agentId),
+	disconnectAgent: (agentId: string) => getAgentController()?.disconnect(agentId) ?? Effect.succeed(false),
 	deleteRemoteAgent: (organizationId: string, agentId: string) =>
 		mutateRemoteAgent(agentId, () => agentsService.deleteRemoteAgent(organizationId, agentId)),
 	rotateRemoteAgentToken: (organizationId: string, agentId: string) =>

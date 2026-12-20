@@ -23,6 +23,7 @@ import { createForgetCommand } from "./forget-command";
 type BackupCommandParams = {
 	context: BackupContext;
 	manual: boolean;
+	shutdownSignal?: AbortSignal;
 };
 
 type BackupTaskResult = Extract<TaskResult, { kind: "backup" }>;
@@ -156,10 +157,11 @@ export const createBackupCommand = (params: BackupCommandParams) => {
 				schedule: ctx.schedule,
 			});
 
-			void runTaskLifecycle<BackupTaskResult>({
+			const completion = runTaskLifecycle<BackupTaskResult>({
 				taskId: task.id,
 				label: "backup task",
 				cancellable: true,
+				shutdownSignal: params.shutdownSignal,
 				withResources: async (signal, run) => {
 					await scheduleStatusUpdate;
 					return repoMutex.withShared(ctx.repository, `backup:${ctx.volume.name}`, run, signal);
@@ -197,7 +199,7 @@ export const createBackupCommand = (params: BackupCommandParams) => {
 				progressBuffer.dispose();
 			});
 
-			return { taskId: task.id, status: "started" as const };
+			return { taskId: task.id, status: "started" as const, completion };
 		},
 	};
 };

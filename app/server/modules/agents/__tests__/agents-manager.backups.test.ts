@@ -1,32 +1,26 @@
+import { useTestController } from "~/test/helpers/agent-lifecycle";
 import { Effect } from "effect";
-import { createAgentRuntimeState } from "../helpers/runtime-state";
-import { afterEach, expect, test, vi } from "vitest";
+import { getAgentRuntimeState } from "~/server/modules/agents/helpers/runtime-state";
+import { beforeEach, afterEach, expect, test, vi } from "vitest";
 import waitForExpect from "wait-for-expect";
-import { fromAny, fromPartial } from "@total-typescript/shoehorn";
-import { agentManager, type ProcessWithAgentRuntime } from "../agents-manager";
-import type { AgentController } from "../controller/server";
+import { fromPartial } from "@total-typescript/shoehorn";
+import { agentManager } from "../agents-manager";
 import type {
 	BackupRunPayload,
 	FilesystemCommand,
 	FilesystemCommandResponsePayload,
 } from "@zerobyte/contracts/agent-protocol";
 
-const setAgentController = (controller: Partial<AgentController> | null) => {
-	(process as ProcessWithAgentRuntime).__zerobyteAgentRuntime = {
-		...createAgentRuntimeState(),
-		controller: fromAny(controller),
-	};
-};
+beforeEach(useTestController);
 
 afterEach(() => {
-	delete (process as ProcessWithAgentRuntime).__zerobyteAgentRuntime;
 	vi.restoreAllMocks();
 });
 
 test("cancelBackup retains a running backup when the cancel command cannot be delivered", async () => {
-	const sendBackup = vi.fn(() => Effect.succeed(true));
-	const cancelBackup = vi.fn(() => Effect.succeed(false));
-	setAgentController({ sendBackup, cancelBackup });
+	const { controller } = getAgentRuntimeState();
+	const sendBackup = vi.spyOn(controller, "sendBackup").mockReturnValue(Effect.succeed(true));
+	const cancelBackup = vi.spyOn(controller, "cancelBackup").mockReturnValue(Effect.succeed(false));
 
 	void agentManager.runBackup("local", {
 		scheduleId: 42,
@@ -50,14 +44,13 @@ test("cancelBackup retains a running backup when the cancel command cannot be de
 });
 
 test("runFilesystemCommand sends the command to the selected agent", async () => {
-	const runFilesystemCommand = vi.fn(() =>
+	const runFilesystemCommand = vi.spyOn(getAgentRuntimeState().controller, "runFilesystemCommand").mockReturnValue(
 		Effect.succeed({
 			commandId: "command-1",
 			status: "success",
 			command: { name: "filesystem.statfs", result: { total: 1, used: 0, free: 1 } },
 		} satisfies FilesystemCommandResponsePayload),
 	);
-	setAgentController({ runFilesystemCommand });
 
 	const command = fromPartial<FilesystemCommand>({
 		name: "filesystem.statfs",
@@ -72,14 +65,13 @@ test("runFilesystemCommand sends the command to the selected agent", async () =>
 });
 
 test("runFilesystemCommand rejects a response for a different operation", async () => {
-	setAgentController({
-		runFilesystemCommand: () =>
-			Effect.succeed({
-				commandId: "command-1",
-				status: "success",
-				command: { name: "filesystem.browse", result: { directories: [], path: "" } },
-			}),
-	});
+	vi.spyOn(getAgentRuntimeState().controller, "runFilesystemCommand").mockReturnValue(
+		Effect.succeed({
+			commandId: "command-1",
+			status: "success",
+			command: { name: "filesystem.browse", result: { directories: [], path: "" } },
+		}),
+	);
 
 	await expect(
 		Effect.runPromise(
@@ -92,8 +84,6 @@ test("runFilesystemCommand rejects a response for a different operation", async 
 });
 
 test("runFilesystemCommand fails when the selected agent is unavailable", async () => {
-	setAgentController(null);
-
 	const command = fromPartial<FilesystemCommand>({
 		name: "filesystem.statfs",
 		source: { rootId: "root", relativePath: "" },

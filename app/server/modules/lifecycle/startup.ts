@@ -1,5 +1,5 @@
 import { CleanupDanglingVolumeMountsJob } from "../../jobs/cleanup-dangling";
-import { Scheduler } from "../../core/scheduler";
+import type { Scheduler } from "../../core/scheduler";
 import { db } from "../../db/db";
 import { logger } from "@zerobyte/core/node";
 import { volumeService } from "../volumes/volume.service";
@@ -84,8 +84,6 @@ export const prepareStartup = async (bootstrapStartedAt?: number) => {
 		logger.error(`Failed to recover interrupted backup schedules on startup: ${err.message}`);
 	});
 
-	await Scheduler.clear();
-
 	await syncProvisionedResources(config.provisioningPath).catch((error) => {
 		logger.error(`Provisioning sync failed: ${toMessage(error)}`);
 	});
@@ -126,12 +124,12 @@ export const prepareStartup = async (bootstrapStartedAt?: number) => {
 	}
 };
 
-export const activateScheduledJobs = async () => {
-	await Scheduler.start();
+export const activateScheduledJobs = async (scheduler: Scheduler) => {
+	await scheduler.start();
 
-	Scheduler.build(CleanupDanglingVolumeMountsJob).schedule("*/5 * * * *");
-	Scheduler.build(VolumeHealthCheckJob).schedule("*/30 * * * *");
-	Scheduler.build(RepositoryHealthCheckJob).schedule("50 12 * * *");
-	Scheduler.build(BackupExecutionJob).schedule("* * * * *");
-	Scheduler.build(VolumeAutoRemountJob).schedule("*/5 * * * *");
+	scheduler.build(CleanupDanglingVolumeMountsJob).schedule("*/5 * * * *");
+	scheduler.build(VolumeHealthCheckJob).schedule("*/30 * * * *");
+	scheduler.build(RepositoryHealthCheckJob).schedule("50 12 * * *");
+	scheduler.build(BackupExecutionJob).schedule("* * * * *");
+	scheduler.build(VolumeAutoRemountJob).schedule("*/5 * * * *");
 };

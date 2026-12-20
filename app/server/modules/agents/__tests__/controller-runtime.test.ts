@@ -22,7 +22,7 @@ import {
 } from "@zerobyte/contracts/agent-protocol";
 import { createTrustedRootRegistry, getTrustedRootDescriptors } from "../../../../../apps/agent/src/trusted-roots";
 import type { AgentConnectionData, ResticCommandRequest } from "../controller/connection";
-import type { AgentController } from "../controller/server";
+import type { AgentController } from "../controller/registry";
 import { listenForLocalAgent } from "../local/listener";
 import type { AgentIdentity } from "../helpers/tokens";
 import { LOCAL_AGENT_ID, LOCAL_AGENT_KIND, LOCAL_AGENT_NAME } from "../constants";
@@ -137,7 +137,7 @@ const mockServe = (port = 3001) => {
 };
 
 const startController = async (onEvent = vi.fn()) => {
-	const { createAgentController } = await import("../controller/server");
+	const { createAgentController } = await import("../controller/registry");
 	const controller = createAgentController(onEvent);
 
 	await run(controller.start);
