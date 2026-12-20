@@ -13,19 +13,24 @@ export const unmountLocalVolumes = async () => {
 		},
 	});
 
+	const failures: Error[] = [];
 	for (const volume of volumes) {
+		if (volume.type === "directory") continue;
+
 		try {
 			const result = await withContext({ organizationId: volume.organizationId }, () =>
 				volumeService.unmountVolume(volume.shortId, { persistStatus: false }),
 			);
 
-			const errorSuffix = result.error ? `, error: ${result.error}` : "";
-
-			logger.info(`Volume ${volume.name} unmount status: ${result.status}${errorSuffix}`);
+			if (result.status !== "unmounted") throw new Error(result.error ?? result.status);
+			logger.info(`Unmounted volume ${volume.name}`);
 		} catch (error) {
-			logger.error(`Error unmounting volume ${volume.name} on shutdown: ${toMessage(error)}`);
+			const failure = new Error(`Failed to unmount ${volume.name}: ${toMessage(error)}`, { cause: error });
+			logger.error(failure.message);
+			failures.push(failure);
 		}
 	}
 
 	await cleanupDanglingVolumeMountDirectories().catch((error) => logger.warn("Volume cleanup failed:", error));
+	if (failures.length) throw new AggregateError(failures, "Failed to unmount local volumes");
 };

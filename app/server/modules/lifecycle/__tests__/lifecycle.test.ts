@@ -132,7 +132,7 @@ test("a failed volume unmount does not prevent the remaining volumes from unmoun
 
 	const { unmountLocalVolumes } = await import("../shutdown");
 
-	await unmountLocalVolumes();
+	await expect(unmountLocalVolumes()).rejects.toThrow("Failed to unmount local volumes");
 
 	expect(mocks.unmountVolume).toHaveBeenNthCalledWith(1, "first-volume", { persistStatus: false });
 	expect(mocks.unmountVolume).toHaveBeenNthCalledWith(2, "second-volume", { persistStatus: false });

@@ -66,23 +66,23 @@ const ensureLatestConfigurationSchema = async () => {
 export const prepareStartup = async (bootstrapStartedAt?: number) => {
 	cache.clear();
 
-	let staleTasks: ReturnType<typeof taskStore.markActiveStale> = [];
 	try {
 		pruneExpiredMirrorStatus();
-		staleTasks = taskStore.markActiveStale({
+	} catch (error) {
+		logger.warn(`Failed to prune expired mirror status: ${toMessage(error)}`);
+	}
+
+	const staleTasks = db.transaction((tx) => {
+		const tasks = taskStore.markActiveStaleInTransaction(tx, {
 			error: RESTART_TASK_ERROR,
 			createdBefore: bootstrapStartedAt,
 		});
-		if (staleTasks.length > 0) {
-			logger.warn(`Marked ${staleTasks.length} active task(s) stale during startup`);
-		}
-	} catch (err) {
-		logger.error(`Failed to mark stale tasks on startup: ${toMessage(err)}`);
-	}
-
-	await backupsService.recoverInterruptedBackups(staleTasks, bootstrapStartedAt).catch((err) => {
-		logger.error(`Failed to recover interrupted backup schedules on startup: ${err.message}`);
+		backupsService.recoverInterruptedBackups(tx, tasks, bootstrapStartedAt);
+		return tasks;
 	});
+
+	for (const task of staleTasks) taskStore.publishHistoryChanged(task);
+	if (staleTasks.length) logger.warn(`Marked ${staleTasks.length} active task(s) stale during startup`);
 
 	await syncProvisionedResources(config.provisioningPath).catch((error) => {
 		logger.error(`Provisioning sync failed: ${toMessage(error)}`);

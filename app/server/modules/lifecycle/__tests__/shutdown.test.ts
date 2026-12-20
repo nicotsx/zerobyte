@@ -16,7 +16,13 @@ afterEach(() => {
 
 test("unmounts saved local managed volumes without changing stored intent", async () => {
 	const events: string[] = [];
-	const localManaged = await createTestVolume({ name: "Shutdown local managed", status: "mounted" });
+	const localManaged = await createTestVolume({
+		name: "Shutdown local managed",
+		status: "mounted",
+		type: "nfs",
+		config: { backend: "nfs", server: "nas", exportPath: "/data", version: "4", port: 2049, readOnly: false },
+	});
+	await createTestVolume({ name: "Directory without a mount", status: "mounted" });
 	const remoteManaged = await createTestVolume({
 		name: "Shutdown remote managed",
 		agentId: "remote-agent",
@@ -51,4 +57,18 @@ test("unmounts saved local managed volumes without changing stored intent", asyn
 	const updated = await db.query.volumesTable.findFirst({ where: { id: localManaged.id } });
 
 	expect(updated?.status).toBe("mounted");
+});
+
+test("a backend error result rejects cleanup even when unmount resolves", async () => {
+	await createTestVolume({
+		name: "Busy mount",
+		status: "mounted",
+		type: "nfs",
+		config: { backend: "nfs", server: "nas", exportPath: "/data", version: "4", port: 2049, readOnly: false },
+	});
+	vi.spyOn(volumeService, "unmountVolume").mockResolvedValue({ status: "error", error: "busy" });
+	const { unmountLocalVolumes } = await loadShutdownModule();
+	await expect(unmountLocalVolumes()).rejects.toMatchObject({
+		errors: expect.arrayContaining([expect.objectContaining({ message: "Failed to unmount Busy mount: busy" })]),
+	});
 });

@@ -491,7 +491,11 @@ const getInterruptedBackupScheduleIds = (staleTasks: ParsedTask[]) => {
 	return { backupTaskScheduleIds, retryableScheduledTaskScheduleIds };
 };
 
-const recoverInterruptedBackups = async (staleTasks: ParsedTask[], bootstrapStartedAt?: number) => {
+const recoverInterruptedBackups = (
+	tx: Pick<typeof db, "update">,
+	staleTasks: ParsedTask[],
+	bootstrapStartedAt?: number,
+) => {
 	const { backupTaskScheduleIds, retryableScheduledTaskScheduleIds } = getInterruptedBackupScheduleIds(staleTasks);
 	const now = Date.now();
 	const recoveryConditions = [eq(backupSchedulesTable.lastBackupStatus, "in_progress")];
@@ -499,52 +503,50 @@ const recoverInterruptedBackups = async (staleTasks: ParsedTask[], bootstrapStar
 		recoveryConditions.push(lt(backupSchedulesTable.updatedAt, bootstrapStartedAt));
 	}
 
-	db.transaction((tx) => {
-		const recoveredSchedules = tx
-			.update(backupSchedulesTable)
+	const recoveredSchedules = tx
+		.update(backupSchedulesTable)
+		.set({
+			lastBackupStatus: "warning",
+			lastBackupError: RESTART_BACKUP_ERROR,
+			updatedAt: now,
+		})
+		.where(and(...recoveryConditions))
+		.returning()
+		.all();
+
+	const recoveredScheduleIds = new Set<number>();
+	const retryScheduleIds = new Set<number>();
+
+	for (const schedule of recoveredSchedules) {
+		recoveredScheduleIds.add(schedule.id);
+
+		if (schedule.enabled && schedule.cronExpression && !backupTaskScheduleIds.has(schedule.id)) {
+			retryScheduleIds.add(schedule.id);
+		}
+	}
+
+	for (const scheduleId of retryableScheduledTaskScheduleIds) {
+		if (recoveredScheduleIds.has(scheduleId)) {
+			retryScheduleIds.add(scheduleId);
+		}
+	}
+
+	const retryScheduleIdList = [...retryScheduleIds];
+
+	if (retryScheduleIdList.length > 0) {
+		tx.update(backupSchedulesTable)
 			.set({
-				lastBackupStatus: "warning",
-				lastBackupError: RESTART_BACKUP_ERROR,
+				nextBackupAt: null,
 				updatedAt: now,
 			})
-			.where(and(...recoveryConditions))
-			.returning()
-			.all();
-
-		const recoveredScheduleIds = new Set<number>();
-		const retryScheduleIds = new Set<number>();
-
-		for (const schedule of recoveredSchedules) {
-			recoveredScheduleIds.add(schedule.id);
-
-			if (schedule.enabled && schedule.cronExpression && !backupTaskScheduleIds.has(schedule.id)) {
-				retryScheduleIds.add(schedule.id);
-			}
-		}
-
-		for (const scheduleId of retryableScheduledTaskScheduleIds) {
-			if (recoveredScheduleIds.has(scheduleId)) {
-				retryScheduleIds.add(scheduleId);
-			}
-		}
-
-		const retryScheduleIdList = [...retryScheduleIds];
-
-		if (retryScheduleIdList.length > 0) {
-			tx.update(backupSchedulesTable)
-				.set({
-					nextBackupAt: null,
-					updatedAt: now,
-				})
-				.where(
-					and(
-						inArray(backupSchedulesTable.id, retryScheduleIdList),
-						eq(backupSchedulesTable.lastBackupStatus, "warning"),
-					),
-				)
-				.run();
-		}
-	});
+			.where(
+				and(
+					inArray(backupSchedulesTable.id, retryScheduleIdList),
+					eq(backupSchedulesTable.lastBackupStatus, "warning"),
+				),
+			)
+			.run();
+	}
 };
 
 const getMirrorSyncContext = async (scheduleIdOrShortId: number | string, mirrorShortId: ShortId) => {

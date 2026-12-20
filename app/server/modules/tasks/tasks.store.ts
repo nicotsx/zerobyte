@@ -1,5 +1,7 @@
 import { and, desc, eq, inArray, lt, ne, sql, type SQL } from "drizzle-orm";
 import { db } from "~/server/db/db";
+import { calculateNextRun } from "../backups/backup.helpers";
+import { planBackupTiming } from "../backups/backup-timing";
 import { asShortId } from "~/server/utils/branded";
 import { backupSchedulesTable, tasksTable, type Repository } from "~/server/db/schema";
 import type { TaskHistoryOutcome } from "~/schemas/task-history";
@@ -225,6 +227,24 @@ const completedBackup = (organizationId: string) =>
 // our tag command, keeping the original backup summary intact.
 const currentSnapshotId = sql`coalesce(json_extract(${tasksTable.result}, '$.currentSnapshotId'), json_extract(${tasksTable.result}, '$.result.snapshot_id'))`;
 
+const markActiveStaleInTransaction = (tx: Pick<typeof db, "update">, params: MarkActiveStaleParams) => {
+	const now = Date.now();
+	const rows = tx
+		.update(tasksTable)
+		.set({
+			status: "stale",
+			outcome: "stale",
+			error: params.error ?? "Task was interrupted before it completed",
+			updatedAt: now,
+			finishedAt: now,
+		})
+		.where(and(...buildStaleTaskConditions(params)))
+		.returning()
+		.all();
+
+	return rows.map(parseTask);
+};
+
 export const taskStore = {
 	deleteFinishedBefore: (params: { kind: TaskKind; finishedBefore: number }) => {
 		return db
@@ -394,21 +414,32 @@ export const taskStore = {
 		const task = db.transaction((tx) => {
 			const cancelled = taskStore.cancel(taskId, message, null, { emitHistoryChanged: false });
 			if (cancelled.input.kind === "backup") {
+				const filter = and(
+					eq(backupSchedulesTable.organizationId, cancelled.organizationId),
+					eq(backupSchedulesTable.id, cancelled.input.scheduleId),
+					eq(backupSchedulesTable.shortId, asShortId(cancelled.input.scheduleShortId)),
+					eq(backupSchedulesTable.lastBackupStatus, "in_progress"),
+				);
+				const schedule = tx.select().from(backupSchedulesTable).where(filter).get();
+				if (!schedule) return cancelled;
+
+				const now = Date.now();
+				const nextRun = schedule.cronExpression ? calculateNextRun(schedule.cronExpression, now) : null;
+				const timing = planBackupTiming(
+					schedule,
+					{ status: "cancelled", error: message, recordTime: false },
+					now,
+					nextRun,
+				);
 				tx.update(backupSchedulesTable)
 					.set({
 						lastBackupStatus: "warning",
 						lastBackupError: message,
-						failureRetryCount: 0,
-						updatedAt: Date.now(),
+						nextBackupAt: timing.nextBackupAt,
+						failureRetryCount: timing.failureRetryCount,
+						updatedAt: now,
 					})
-					.where(
-						and(
-							eq(backupSchedulesTable.organizationId, cancelled.organizationId),
-							eq(backupSchedulesTable.id, cancelled.input.scheduleId),
-							eq(backupSchedulesTable.shortId, asShortId(cancelled.input.scheduleShortId)),
-							eq(backupSchedulesTable.lastBackupStatus, "in_progress"),
-						),
-					)
+					.where(filter)
 					.run();
 			}
 			return cancelled;
@@ -572,22 +603,9 @@ export const taskStore = {
 		return row ? parseTask(row) : null;
 	},
 
+	markActiveStaleInTransaction,
 	markActiveStale: (params: MarkActiveStaleParams = {}): ParsedTask[] => {
-		const now = Date.now();
-		const rows = db
-			.update(tasksTable)
-			.set({
-				status: "stale",
-				outcome: "stale",
-				error: params.error ?? "Task was interrupted before it completed",
-				updatedAt: now,
-				finishedAt: now,
-			})
-			.where(and(...buildStaleTaskConditions(params)))
-			.returning()
-			.all();
-
-		const tasks = rows.map(parseTask);
+		const tasks = markActiveStaleInTransaction(db, params);
 		for (const task of tasks) {
 			emitTaskHistoryChanged(task, "running");
 		}
