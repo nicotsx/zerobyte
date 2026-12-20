@@ -670,22 +670,20 @@ const execResticCommand = async (
 	const organizationId = getOrganizationId();
 	const repository = await requireRepository(shortId);
 
-	requirePlan(executionPlanner.serverOperation(repository, "console"));
-
 	return repoMutex.withExclusive(
 		repository,
 		"execResticCommand",
-		async () => {
-			const existing = await db.query.repositoriesTable.findFirst({
-				where: { id: repository.id, organizationId },
-			});
+		() =>
+			Effect.gen(function* () {
+				const existing = db.query.repositoriesTable
+					.findFirst({
+						where: { id: repository.id, organizationId },
+					})
+					.sync();
 
-			if (!existing) {
-				throw new NotFoundError("Repository not found");
-			}
-
-			return runEffectPromise(runRepositoryConsole(existing, { command, args, onStdout, onStderr, signal }));
-		},
+				if (!existing) return yield* Effect.fail(new NotFoundError("Repository not found"));
+				return yield* runRepositoryConsole(existing, { command, args, onStdout, onStderr, signal });
+			}),
 		signal,
 	);
 };

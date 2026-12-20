@@ -3,7 +3,7 @@ import { safeSpawn } from "@zerobyte/core/node";
 import { addCommonArgs, buildEnv, buildRepoUrl, cleanupTemporaryKeys } from "@zerobyte/core/restic/server";
 import { restic, resticDeps } from "~/server/core/restic";
 import type { Repository } from "~/server/db/schema";
-import type { RepositoryExecution } from "./operations";
+import type { ConsoleRequest, DownloadOptions, RepositoryExecution } from "./operations";
 
 export const serverExecution = (repository: Repository): RepositoryExecution => {
 	const { config, organizationId } = repository;
@@ -22,23 +22,17 @@ export const serverExecution = (repository: Repository): RepositoryExecution => 
 	};
 };
 
-export type DownloadOptions = { path: string; archive?: false };
 export const download = (repository: Repository, snapshotRef: string, options: DownloadOptions) =>
 	restic.dump(repository.config, snapshotRef, { ...options, organizationId: repository.organizationId });
 
-export type ConsoleRequest = {
-	command: string;
-	args?: string[];
-	onStdout: (line: string) => void;
-	onStderr: (line: string) => void;
-	signal?: AbortSignal;
-};
+const consoleError = (cause: unknown) =>
+	cause instanceof Error ? cause : new Error("Restic console failed", { cause });
 
 export const runConsole = (repository: Repository, { command, args, onStdout, onStderr, signal }: ConsoleRequest) =>
 	Effect.acquireUseRelease(
 		Effect.tryPromise({
 			try: () => buildEnv(repository.config, repository.organizationId, resticDeps),
-			catch: (error) => error,
+			catch: consoleError,
 		}),
 		(env) =>
 			Effect.tryPromise({
@@ -46,7 +40,7 @@ export const runConsole = (repository: Repository, { command, args, onStdout, on
 					const resticArgs = ["--repo", buildRepoUrl(repository.config), command, ...(args ?? [])];
 					addCommonArgs(resticArgs, env, repository.config);
 					const { exitCode } = await safeSpawn({
-						command: "restic",
+						command: resticDeps.resticCommand ?? "restic",
 						args: resticArgs,
 						env,
 						signal,
@@ -55,7 +49,7 @@ export const runConsole = (repository: Repository, { command, args, onStdout, on
 					});
 					return { exitCode };
 				},
-				catch: (error) => error,
+				catch: consoleError,
 			}),
 		(env) => Effect.promise(() => cleanupTemporaryKeys(env, resticDeps)),
 	);

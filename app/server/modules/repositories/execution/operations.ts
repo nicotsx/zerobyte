@@ -1,5 +1,6 @@
 import type { Effect } from "effect";
 import type {
+	ResticDumpStream,
 	ResticForgetResponse,
 	ResticLsResult,
 	ResticStatsDto,
@@ -37,4 +38,20 @@ export type RepositoryExecution = {
 	repairIndex: (signal: AbortSignal) => Command<Success & { message: string; output: string }>;
 	stats: () => Command<ResticStatsDto>;
 	copy: (destination: Repository, options: CopyOptions) => Command<Success>;
+};
+
+export type DownloadOptions = { path: string; archive?: false };
+
+export type ConsoleRequest = {
+	command: string;
+	args?: string[];
+	onStdout: (line: string) => void;
+	onStderr: (line: string) => void;
+	signal?: AbortSignal;
+};
+
+export type ServerRepositoryExecution = {
+	serverExecution: (repository: Repository) => RepositoryExecution;
+	download: (repository: Repository, snapshotRef: string, options: DownloadOptions) => Command<ResticDumpStream>;
+	runConsole: (repository: Repository, request: ConsoleRequest) => Command<{ exitCode: number }>;
 };

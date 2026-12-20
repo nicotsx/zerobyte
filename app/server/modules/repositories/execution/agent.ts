@@ -16,7 +16,9 @@ import type { Repository } from "~/server/db/schema";
 const success = z.object({ success: z.boolean() });
 const withMessage = success.extend({ message: z.string() });
 const initResult = success.extend({ error: z.string().nullable() });
-const checkResult = success.extend({ hasErrors: z.boolean(), output: z.string(), error: z.string().nullable() });
+const checkResult = success
+	.extend({ hasErrors: z.boolean(), output: z.string(), error: z.string().nullable() })
+	.refine((result) => result.success !== result.hasErrors);
 const forgetResult = success.extend({ data: resticForgetResponseSchema.nullable() });
 const tagResult = success.extend({ changes: z.record(z.string(), z.string()) });
 const repairResult = withMessage.extend({ output: z.string() });

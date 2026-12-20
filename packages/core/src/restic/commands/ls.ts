@@ -89,7 +89,7 @@ export const ls = (
 							hasMore = true;
 						}
 					} catch {
-						// Ignore JSON parse errors for non-JSON lines
+						return;
 					}
 				},
 			});
