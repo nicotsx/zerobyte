@@ -8,20 +8,22 @@ import { serverEvents } from "../../core/events";
 import { runEffectPromise, toMessage } from "../../utils/errors";
 import type { ShortId } from "../../utils/branded";
 import { Effect, Result } from "effect";
-import { LOCAL_AGENT_ID } from "../agents/constants";
+import { executionPlanner } from "~/server/execution/planner";
+import { requirePlan } from "~/server/execution/require-plan";
 import { createVolumeBackend } from "./volume-host";
-import type { VolumeBackendResult } from "./volume-host/types";
+import type { VolumeBackend, VolumeBackendResult } from "./volume-host/types";
 import { decryptVolumeConfig } from "./volume-config-secrets";
 import { assembleVolumeExecutionSource, probeSource } from "./volume-execution-source";
 import { findVolume } from "./volume-queries";
 
 type EnsureHealthyVolumeResult = { ready: true; remounted: boolean } | { ready: false; reason: string };
 
-export const runVolumeBackendOperation = async (volume: Volume, operation: "mount" | "unmount" | "checkHealth") => {
+export type LocalVolumeHost = (volume: Volume, operation: keyof VolumeBackend) => Promise<VolumeBackendResult>;
+
+export const runVolumeBackendOperation: LocalVolumeHost = async (volume, operation) => {
 	if (volume.sourceKind !== "managed")
 		throw new BadRequestError("Trusted filesystem sources do not support mount operations");
-	if (volume.agentId !== LOCAL_AGENT_ID)
-		throw new BadRequestError("Managed volume backends are owned by the controller");
+	requirePlan(executionPlanner.volumeHost(volume));
 
 	const config = await decryptVolumeConfig(volume.config);
 	return createVolumeBackend({ ...volume, config })[operation]();

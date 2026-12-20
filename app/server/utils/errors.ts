@@ -2,7 +2,7 @@ import { HttpError } from "http-errors-enhanced";
 import { sanitizeSensitiveData } from "@zerobyte/core/node";
 import { isResticError } from "@zerobyte/core/restic";
 import { toErrorDetails as getErrorDetails, toMessage as getMessage } from "@zerobyte/core/utils";
-import { Cause, Effect, Exit, Option } from "effect";
+import { Cause, Effect, Exit, Option, Predicate } from "effect";
 
 const formatAllowedHostsMessage = (message: string) => {
 	const referencesAllowedHosts = /\ballowed\s+hosts?\b|\ballowedHosts\b/i.test(message);
@@ -29,6 +29,10 @@ const formatAllowedHostsMessage = (message: string) => {
 export const handleServiceError = (error: unknown) => {
 	if (error instanceof HttpError) {
 		return { message: sanitizeSensitiveData(error.message), status: error.statusCode };
+	}
+
+	if (Predicate.isTagged(error, "PlanningError")) {
+		return { message: toMessage(error), status: 400 as const };
 	}
 
 	if (isResticError(error)) {

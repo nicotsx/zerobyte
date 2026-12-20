@@ -22,6 +22,8 @@ import { handleBackupRunCommand } from "../../../../../apps/agent/src/commands/b
 import { createTrustedRootRegistry } from "../../../../../apps/agent/src/trusted-roots";
 import type { ControllerCommandContext, RunningJob } from "../../../../../apps/agent/src/context";
 import { resticDeps } from "../../../../../apps/agent/src/restic/deps";
+import { executionPlanner } from "~/server/execution/planner";
+import { requirePlan } from "~/server/execution/require-plan";
 import { backupExecutor } from "../backup-executor";
 
 afterEach(() => {
@@ -134,11 +136,10 @@ test.each([
 			const result = await withContext({ organizationId: TEST_ORG_ID }, () =>
 				backupExecutor.execute({
 					jobId: "webhook-backup",
-					scheduleId: schedule.id,
+					target: requirePlan(executionPlanner.backup(schedule.organizationId, volume, repository)),
 					schedule,
 					volume,
 					repository,
-					organizationId: TEST_ORG_ID,
 					signal: new AbortController().signal,
 					onProgress: () => {},
 				}),

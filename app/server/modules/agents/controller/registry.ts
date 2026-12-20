@@ -183,7 +183,7 @@ export const createAgentController = (onEvent: (event: AgentManagerEvent) => voi
 			dispatch(
 				agentId,
 				(connection) =>
-					connection.canBackup(payload.organizationId) &&
+					connection.canBackup(payload.organizationId, payload.source.rootId) &&
 					connection.canUseRepository(payload.repositoryConfig) &&
 					(agentId === LOCAL_AGENT_ID || !agentsService.isJobDispatchFenced(agentId)),
 				() => ({ type: "backup.run", payload }),

@@ -10,6 +10,8 @@ import { createTrustedFilesystemSource } from "../../volumes/__tests__/trusted-f
 import { createTestSession } from "~/test/helpers/auth";
 import { createTestRepository } from "~/test/helpers/repository";
 import { createTestBackupSchedule } from "~/test/helpers/backup";
+import { executionPlanner } from "~/server/execution/planner";
+import { requirePlan } from "~/server/execution/require-plan";
 import { backupExecutor } from "../backup-executor";
 
 afterEach(() => vi.restoreAllMocks());
@@ -35,6 +37,8 @@ test("keeps the captured source and machine together when a queued source is edi
 		repositoryId: repository.id,
 	});
 
+	const target = requirePlan(executionPlanner.backup(organizationId, original.volume, repository));
+
 	await db
 		.update(volumesTable)
 		.set({ agentId: replacement.agentId, relativePath: "new/location" })
@@ -51,11 +55,10 @@ test("keeps the captured source and machine together when a queued source is edi
 	await withContext({ organizationId }, () =>
 		backupExecutor.execute({
 			jobId: "queued-source-change",
-			scheduleId: schedule.id,
+			target,
 			schedule,
 			volume: original.volume,
 			repository,
-			organizationId,
 			signal: new AbortController().signal,
 			onProgress: () => {},
 		}),

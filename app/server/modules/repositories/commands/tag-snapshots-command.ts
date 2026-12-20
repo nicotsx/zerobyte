@@ -1,4 +1,4 @@
-import { repositoryRestic } from "~/server/modules/repositories/repository-restic";
+import { withRepositoryRestic } from "~/server/modules/repositories/repository-restic";
 import { repoMutex } from "../../../core/repository-mutex";
 import type { Repository } from "../../../db/schema";
 import { cache, cacheKeys } from "../../../utils/cache";
@@ -20,7 +20,7 @@ const tagSnapshots = async (params: TagSnapshotsCommandParams): Promise<TagSnaps
 	await repoMutex.withExclusive(params.repository, "tag:snapshots", async () => {
 		try {
 			const { changes } = await runEffectPromise(
-				repositoryRestic(params.repository).tagSnapshots(params.snapshotIds, params.tags),
+				withRepositoryRestic(params.repository, (ops) => ops.tagSnapshots(params.snapshotIds, params.tags)),
 			);
 			taskStore.recordSnapshotTagChanges(params.repository, changes);
 		} finally {

@@ -6,10 +6,11 @@ import { volumesTable } from "../../db/schema";
 import { runEffectPromise, toMessage } from "../../utils/errors";
 import { generateShortId } from "../../utils/id";
 import type { StatFs } from "@zerobyte/core/filesystem";
-import { getBackupRepositoryCompatibility } from "@zerobyte/contracts/backup-context";
+import { executionPlanner } from "~/server/execution/planner";
+import { requirePlan } from "~/server/execution/require-plan";
 import { LOCAL_AGENT_ID } from "../agents/constants";
 import { testVolumeConnection } from "./volume-host/operations";
-import { Effect } from "effect";
+import { Effect, Result } from "effect";
 import type { CreateVolumeBody, UpdateVolumeBody } from "./volume.dto";
 import { logger } from "@zerobyte/core/node";
 import { findVolume } from "./volume-queries";
@@ -102,6 +103,7 @@ const createVolume = async (body: CreateVolumeBody, signal?: AbortSignal) => {
 		return { volume: readVolume(created), status: 201 };
 	}
 
+	requirePlan(executionPlanner.source({ organizationId, sourceKind: "managed", agentId: LOCAL_AGENT_ID }));
 	const backendConfig = body.config;
 	const encryptedConfig = await encryptVolumeConfig(backendConfig);
 
@@ -197,41 +199,56 @@ const updateFilesystemVolume = async (
 		await preflightTrustedFilesystemSource(agentId, trustedRootId, relativePath, existing.organizationId, signal);
 	}
 
-	if (agentId !== existing.agentId) {
-		const schedules = await db.query.backupSchedulesTable.findMany({
-			where: { organizationId: existing.organizationId, volumeId: existing.id },
-			columns: { name: true },
-			with: { repository: { columns: { agentId: true, type: true } } },
-		});
-		const incompatible = schedules.filter(
-			({ repository }) => !getBackupRepositoryCompatibility({ agentId }, repository).compatible,
-		);
-		if (incompatible.length) {
-			throw new BadRequestError(
-				`Choose compatible repositories for these backup jobs before moving the source: ${incompatible.map(({ name }) => name).join(", ")}.`,
-			);
-		}
-	}
+	return db.transaction(
+		(tx) => {
+			if (agentId !== existing.agentId) {
+				const schedules = tx.query.backupSchedulesTable
+					.findMany({
+						where: { organizationId: existing.organizationId, volumeId: existing.id },
+						columns: { name: true },
+						with: { repository: { columns: { agentId: true, type: true, organizationId: true } } },
+					})
+					.sync();
+				const moved = { ...existing, agentId };
+				const incompatible = schedules.filter(({ repository }) =>
+					Result.isFailure(executionPlanner.backup(existing.organizationId, moved, repository)),
+				);
+				if (incompatible.length) {
+					throw new BadRequestError(
+						`Choose compatible repositories for these backup jobs before moving the source: ${incompatible.map(({ name }) => name).join(", ")}.`,
+					);
+				}
+			}
 
-	const updatedAt = Date.now();
-	const [updated] = await db
-		.update(volumesTable)
-		.set({
-			name: data.name,
-			agentId,
-			trustedRootId,
-			relativePath,
-			updatedAt,
-			status: locationChanged ? "mounted" : undefined,
-			lastError: locationChanged ? null : undefined,
-			lastHealthCheck: locationChanged ? updatedAt : undefined,
-		})
-		.where(and(eq(volumesTable.id, existing.id), eq(volumesTable.organizationId, existing.organizationId)))
-		.returning();
+			const updatedAt = Date.now();
+			const updated = tx
+				.update(volumesTable)
+				.set({
+					name: data.name,
+					agentId,
+					trustedRootId,
+					relativePath,
+					updatedAt,
+					status: locationChanged ? "mounted" : undefined,
+					lastError: locationChanged ? null : undefined,
+					lastHealthCheck: locationChanged ? updatedAt : undefined,
+				})
+				.where(
+					and(
+						eq(volumesTable.id, existing.id),
+						eq(volumesTable.organizationId, existing.organizationId),
+						eq(volumesTable.agentId, existing.agentId),
+					),
+				)
+				.returning()
+				.get();
 
-	if (!updated) throw new InternalServerError("Failed to update filesystem source");
+			if (!updated) throw new ConflictError("The source changed. Reload and try again.");
 
-	return { volume: readVolume(updated) };
+			return { volume: readVolume(updated) };
+		},
+		{ behavior: "immediate" },
+	);
 };
 
 const updateManagedVolume = async (existing: Extract<Volume, { sourceKind: "managed" }>, data: VolumeUpdate) => {

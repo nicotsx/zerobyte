@@ -6,7 +6,7 @@ import { sqlite } from "~/server/db/db";
 import { Effect } from "effect";
 import { resticDeps } from "~/server/core/restic";
 import { agentManager } from "../../agents/agents-manager";
-import { repositoryRestic } from "../../repositories/repository-restic";
+import { withRepositoryRestic } from "../../repositories/repository-restic";
 import type { RepositoryConfig } from "@zerobyte/core/restic";
 import { expect, test, vi } from "vitest";
 import { backupsService } from "../backups.service";
@@ -223,11 +223,13 @@ test.each([
 		const dispatch = vi.spyOn(agentManager, "runResticCommand").mockReturnValue(Effect.succeed({ success: true }));
 		try {
 			await Effect.runPromise(
-				repositoryRestic(source).copy(destination, {
-					tag: "daily",
-					customResticParams: ["--no-lock"],
-					snapshotIds,
-				}),
+				withRepositoryRestic(source, (ops) =>
+					ops.copy(destination, {
+						tag: "daily",
+						customResticParams: ["--no-lock"],
+						snapshotIds,
+					}),
+				),
 			);
 			expect(password).toHaveBeenCalledTimes(custom ? 0 : 1);
 			expect(dispatch).toHaveBeenCalledWith(
@@ -250,11 +252,16 @@ test.each([
 			);
 			await expect(
 				Effect.runPromise(
-					repositoryRestic(source).copy({ ...destination, organizationId: "other" }, { tag: "daily" }),
+					withRepositoryRestic(source, (ops) =>
+						ops.copy({ ...destination, organizationId: "other" }, { tag: "daily" }),
+					),
 				),
 			).rejects.toThrow("same organization");
+			const unsupportedDestination = await agentDisk();
 			await expect(
-				Effect.runPromise(repositoryRestic(source).copy(await agentDisk(), { tag: "daily" })),
+				Effect.runPromise(
+					withRepositoryRestic(source, (ops) => ops.copy(unsupportedDestination, { tag: "daily" })),
+				),
 			).rejects.toThrow("cannot receive mirrors");
 			expect(dispatch).toHaveBeenCalledTimes(1);
 		} finally {

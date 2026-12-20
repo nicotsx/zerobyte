@@ -63,7 +63,7 @@ export const importConfig = async (
 
 	assertImportAllowed(organizationId, userId, replaceExisting);
 	const payload = await decodeEncryptedPayload(encryptedConfig, exportPassphrase);
-	const { prepared, warnings } = await prepareImport(payload);
+	const { prepared, warnings } = await prepareImport(payload, organizationId);
 	const { removedMachines, ...imported } = storeImport(organizationId, userId, prepared, replaceExisting);
 
 	if (removedMachines.length) {

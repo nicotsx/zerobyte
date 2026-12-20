@@ -1,7 +1,8 @@
-import { isAgentRepository } from "@zerobyte/contracts/backup-context";
+import { executionPlanner } from "~/server/execution/planner";
+import { requirePlan } from "~/server/execution/require-plan";
 import { normalizeRelativePath, validateTrustedRoot } from "../volumes/source-discovery";
 import { LOCAL_AGENT_ID } from "../agents/constants";
-import { assertAgentOnline, repositoryRestic } from "~/server/modules/repositories/repository-restic";
+import { assertAgentOnline, withRepositoryRestic } from "~/server/modules/repositories/repository-restic";
 import * as os from "node:os";
 import nodePath from "node:path";
 import { and, eq } from "drizzle-orm";
@@ -39,7 +40,7 @@ import {
 	assertServerOriginalRestoreAllowed,
 	assertSourceRestoreAccess,
 	sourceOriginalReason,
-	readRestoreDestination,
+	planRestoreDestination,
 	getSnapshotRestorePlan,
 } from "./helpers/restore-plan";
 
@@ -124,18 +125,16 @@ const prepareRepositoryLocation = async (
 	config: RepositoryConfig,
 	uniqueSubdirectory?: string,
 ): Promise<RepositoryConfig> => {
-	if (agentId === LOCAL_AGENT_ID) {
-		if (config.backend !== "local") return config;
+	const target = requirePlan(executionPlanner.repository({ organizationId, agentId, type: config.backend }));
+	if (config.backend !== "local") return config;
+	if (target.kind === "server") {
 		if (config.trustedRootId !== undefined) {
 			throw new BadRequestError("Repositories on this server use an absolute path, not a trusted root.");
 		}
 		return uniqueSubdirectory ? { ...config, path: `${config.path}/${uniqueSubdirectory}` } : config;
 	}
 
-	if (config.backend !== "local") {
-		throw new BadRequestError("Only local repositories can be stored on another machine.");
-	}
-	await validateTrustedRoot(agentId, config.trustedRootId, organizationId, "repository");
+	await validateTrustedRoot(target.agentId, config.trustedRootId, organizationId, "repository");
 	const path = [normalizeRelativePath(config.path), uniqueSubdirectory].filter(Boolean).join("/");
 	return { ...config, path: path || "." };
 };
@@ -191,14 +190,13 @@ const createRepository = async (
 	}
 
 	return repoMutex.withExclusive(created, "createRepository", async () => {
-		const resticOps = repositoryRestic(created);
 		let error: unknown = null;
 
 		try {
 			if (location.isExistingRepository) {
-				await runEffectPromise(resticOps.snapshots());
+				await runEffectPromise(withRepositoryRestic(created, (ops) => ops.snapshots()));
 			} else {
-				const initResult = await runEffectPromise(resticOps.init());
+				const initResult = await runEffectPromise(withRepositoryRestic(created, (ops) => ops.init()));
 				error = initResult.error;
 			}
 		} catch (caught) {
@@ -264,23 +262,13 @@ const deleteRepository = async (shortId: ShortId) => {
 
 const loadSnapshots = (repository: Repository, operation: string, backupId?: ShortId) =>
 	repoMutex.withShared(repository, operation, () =>
-		repositoryRestic(repository)
-			.snapshots(backupId ? { tags: [backupId] } : {})
-			.pipe(
-				Effect.tap((snapshots) =>
-					Effect.sync(() => cache.set(cacheKeys.repository.snapshots(repository.id, backupId), snapshots)),
-				),
+		withRepositoryRestic(repository, (ops) => ops.snapshots(backupId ? { tags: [backupId] } : {})).pipe(
+			Effect.tap((snapshots) =>
+				Effect.sync(() => cache.set(cacheKeys.repository.snapshots(repository.id, backupId), snapshots)),
 			),
+		),
 	);
 
-/**
- * List snapshots for a given repository
- * If backupId is provided, filter snapshots by that backup ID (tag)
- * @param shortId Repository short ID
- * @param backupId Optional backup ID to filter snapshots for a specific backup schedule
- *
- * @returns List of snapshots
- */
 const listSnapshots = async (shortId: ShortId, backupId?: ShortId) => {
 	const repository = await requireRepository(shortId);
 
@@ -323,7 +311,9 @@ const listSnapshotFiles = async (
 
 	try {
 		return await repoMutex.withShared(repository, `ls:${snapshotId}`, async () => {
-			const result = await runEffectPromise(repositoryRestic(repository).ls(snapshotId, path, offset, limit));
+			const result = await runEffectPromise(
+				withRepositoryRestic(repository, (ops) => ops.ls(snapshotId, path, offset, limit)),
+			);
 
 			if (!result.snapshot) {
 				throw new NotFoundError("Snapshot not found or empty");
@@ -363,10 +353,7 @@ const restoreSnapshot = async (
 
 	assertAgentOnline(repository.agentId);
 	const { targetPath, targetAgentId, targetFolder, ...restoreExecutionOptions } = options ?? {};
-	const destination = readRestoreDestination({ targetPath, targetAgentId, targetFolder });
-	if (isAgentRepository(repository) && destination.agentId !== repository.agentId) {
-		throw new BadRequestError("Restore this repository on the machine that stores it.");
-	}
+	const destination = planRestoreDestination(repository, { targetPath, targetAgentId, targetFolder });
 	const snapshot = await getRepositorySnapshot(repository, snapshotId);
 
 	if (destination.kind === "server") {
@@ -377,7 +364,7 @@ const restoreSnapshot = async (
 		if (destination.kind === "source-original") {
 			const { include } = restoreExecutionOptions;
 			const paths = include?.length ? include : snapshot.paths;
-			const reason = await sourceOriginalReason(destination.agentId, organizationId, paths);
+			const reason = await sourceOriginalReason(destination.agent, paths);
 			if (reason) throw new BadRequestError(reason);
 			restoreExecutionOptions.include = paths;
 		}
@@ -395,9 +382,7 @@ const dumpSnapshot = async (shortId: ShortId, snapshotId: string, path?: string,
 	const organizationId = getOrganizationId();
 	const repository = await requireRepository(shortId);
 
-	if (isAgentRepository(repository)) {
-		throw new BadRequestError("Snapshot download is not available for repositories stored on another machine.");
-	}
+	requirePlan(executionPlanner.serverOperation(repository, "download"));
 
 	const snapshot = await getRepositorySnapshot(repository, snapshotId);
 
@@ -494,7 +479,9 @@ const checkHealth = async (shortId: ShortId, signal?: AbortSignal) => {
 		repository,
 		"check",
 		async () => {
-			const { hasErrors, error } = await runEffectPromise(repositoryRestic(repository).check(signal));
+			const { hasErrors, error } = await runEffectPromise(
+				withRepositoryRestic(repository, (ops) => ops.check(signal)),
+			);
 			signal?.throwIfAborted();
 
 			await db
@@ -665,7 +652,7 @@ const updateRepository = async (shortId: ShortId, updates: UpdateRepositoryBody)
 const unlockRepository = async (shortId: ShortId) => {
 	const repository = await requireRepository(shortId);
 
-	return repoMutex.withExclusive(repository, "unlock", () => repositoryRestic(repository).unlock());
+	return repoMutex.withExclusive(repository, "unlock", () => withRepositoryRestic(repository, (ops) => ops.unlock()));
 };
 
 const execResticCommand = async (
@@ -679,9 +666,7 @@ const execResticCommand = async (
 	const organizationId = getOrganizationId();
 	const repository = await requireRepository(shortId);
 
-	if (isAgentRepository(repository)) {
-		throw new BadRequestError("Restic commands are not available for repositories stored on another machine.");
-	}
+	requirePlan(executionPlanner.serverOperation(repository, "console"));
 
 	return repoMutex.withExclusive(
 		repository,
@@ -748,10 +733,12 @@ const getRetentionCategories = async (repositoryId: ShortId, scheduleId?: ShortI
 
 		const policy = schedule.retentionPolicy;
 		const dryRunResults = await repoMutex.withShared(repository, "retentionPreview", () =>
-			repositoryRestic(repository).forget(policy, {
-				tag: scheduleId,
-				dryRun: true,
-			}),
+			withRepositoryRestic(repository, (ops) =>
+				ops.forget(policy, {
+					tag: scheduleId,
+					dryRun: true,
+				}),
+			),
 		);
 
 		if (!dryRunResults.data) {

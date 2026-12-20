@@ -1,7 +1,7 @@
 import path from "node:path";
 import type { AgentCapabilities, AgentKind } from "../../db/schema";
 
-export const LOCAL_AGENT_ID = "local";
+export { BUILT_IN_LOCAL_AGENT_ID as LOCAL_AGENT_ID } from "@zerobyte/contracts/backup-context";
 export const LOCAL_AGENT_NAME = "Local Agent";
 export const LOCAL_AGENT_KIND = "local" satisfies AgentKind;
 export const LOCAL_AGENT_CAPABILITIES: AgentCapabilities = {};

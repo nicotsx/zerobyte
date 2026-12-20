@@ -1,3 +1,5 @@
+import { Result } from "effect";
+import { executionPlanner, type SourcePlacement } from "~/server/execution/planner";
 import { BadRequestError } from "http-errors-enhanced";
 import { normalizeTrustedSourceRelativePath } from "@zerobyte/contracts/volumes";
 import { rcloneRemoteNameSchema } from "@zerobyte/core/restic";
@@ -106,14 +108,42 @@ const normalizeImportedNames = (payload: ConfigTransferModel): ConfigTransferMod
 	return { ...payload, machines, repositories, volumes, notificationDestinations };
 };
 
-const toRepositoryPlacement = (repository: ConfigTransferModel["repositories"][number]) => ({
-	id: repository.ref,
-	config: repository.config,
-	agentId: repository.machineRef === null ? LOCAL_AGENT_ID : `machine:${repository.machineRef}`,
-});
+const importedAgentId = (machineRef: string | null) => (machineRef === null ? LOCAL_AGENT_ID : `machine:${machineRef}`);
 
-const validateMirrors = async (payload: ConfigTransferModel) => {
-	const repositoriesByRef = new Map(payload.repositories.map((repository) => [repository.ref, repository]));
+const planImport = async (payload: ConfigTransferModel, organizationId: string) => {
+	const sources = new Map<string, SourcePlacement>();
+	for (const volume of payload.volumes) {
+		sources.set(volume.ref, {
+			organizationId,
+			agentId: importedAgentId(volume.machineRef),
+			sourceKind: volume.sourceKind === "managed" ? "managed" : "filesystem",
+		});
+	}
+	const repositories = new Map(
+		payload.repositories.map((repository) => [
+			repository.ref,
+			{
+				id: repository.ref,
+				config: repository.config,
+				organizationId,
+				agentId: importedAgentId(repository.machineRef),
+				type: repository.config.backend,
+			},
+		]),
+	);
+
+	const preflight = executionPlanner.preflight(sources.values(), repositories.values());
+	if (Result.isFailure(preflight)) throw new BadRequestError(preflight.failure.message);
+
+	const conflicts = new Map<string, string>();
+	for (const schedule of payload.backupSchedules) {
+		const volume = sources.get(schedule.volumeRef);
+		const repository = repositories.get(schedule.repositoryRef);
+		if (!volume || !repository) throw new InvalidConfigTransferError();
+		const plan = executionPlanner.backup(organizationId, volume, repository);
+		if (Result.isFailure(plan)) conflicts.set(schedule.ref, plan.failure.message);
+	}
+
 	const schedulesByRef = new Map(payload.backupSchedules.map((schedule) => [schedule.ref, schedule]));
 
 	for (const mirror of payload.backupScheduleMirrors) {
@@ -122,25 +152,23 @@ const validateMirrors = async (payload: ConfigTransferModel) => {
 			throw new InvalidConfigTransferError();
 		}
 
-		const primaryRepository = repositoriesByRef.get(schedule.repositoryRef);
-		const mirrorRepository = repositoriesByRef.get(mirror.repositoryRef);
+		const primaryRepository = repositories.get(schedule.repositoryRef);
+		const mirrorRepository = repositories.get(mirror.repositoryRef);
 
 		if (!primaryRepository || !mirrorRepository) {
 			throw new InvalidConfigTransferError();
 		}
 
-		if (
-			await getMirrorIncompatibility(
-				toRepositoryPlacement(primaryRepository),
-				toRepositoryPlacement(mirrorRepository),
-			)
-		) {
-			throw new InvalidConfigTransferError();
-		}
+		if (await getMirrorIncompatibility(primaryRepository, mirrorRepository)) throw new InvalidConfigTransferError();
 	}
+	return conflicts;
 };
 
-const createWarnings = (payload: ConfigTransferModel, capabilities: SystemInfoDto["capabilities"]) => {
+const createWarnings = (
+	payload: ConfigTransferModel,
+	capabilities: SystemInfoDto["capabilities"],
+	conflicts: Map<string, string>,
+) => {
 	const warnings: string[] = [];
 	const volumeRequirements = new Map<string, string>();
 	const repositoryRequirements = new Map<string, string>();
@@ -208,6 +236,12 @@ const createWarnings = (payload: ConfigTransferModel, capabilities: SystemInfoDt
 	const schedulesRequiringReview = new Set<string>();
 
 	for (const schedule of payload.backupSchedules) {
+		const conflict = conflicts.get(schedule.ref);
+		if (conflict) {
+			schedulesRequiringReview.add(schedule.ref);
+			warnings.push(`Schedule "${schedule.name}" cannot run until its source or repository changes. ${conflict}`);
+			continue;
+		}
 		const requirements = new Set<string>();
 		const volumeRequirement = volumeRequirements.get(schedule.volumeRef);
 		const repositoryRequirement = repositoryRequirements.get(schedule.repositoryRef);
@@ -238,13 +272,18 @@ const createWarnings = (payload: ConfigTransferModel, capabilities: SystemInfoDt
 
 export const prepareImport = async (
 	payload: ConfigTransferModel,
+	organizationId: string,
 ): Promise<{ prepared: PreparedImport; warnings: string[] }> => {
 	const normalizedPayload = normalizeImportedNames(payload);
 	validateBackendReferences(normalizedPayload);
 	validateSchedules(normalizedPayload.backupSchedules);
-	await validateMirrors(normalizedPayload);
+	const conflicts = await planImport(normalizedPayload, organizationId);
 	const systemInfo = await systemService.getSystemInfo();
-	const { schedulesRequiringReview, warnings } = createWarnings(normalizedPayload, systemInfo.capabilities);
+	const { schedulesRequiringReview, warnings } = createWarnings(
+		normalizedPayload,
+		systemInfo.capabilities,
+		conflicts,
+	);
 
 	for (const destination of normalizedPayload.notificationDestinations) {
 		try {

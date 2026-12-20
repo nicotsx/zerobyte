@@ -84,13 +84,15 @@ const payloadFor = (family: (typeof families)[number], value: string): ConfigTra
 };
 
 test.each(families)("rejects the stored marker in imported %s credentials", async (family) => {
-	await expect(prepareImport(payloadFor(family, STORED_SECRET))).rejects.toBeInstanceOf(InvalidConfigTransferError);
+	await expect(prepareImport(payloadFor(family, STORED_SECRET), "org")).rejects.toBeInstanceOf(
+		InvalidConfigTransferError,
+	);
 	expect(vi.mocked(cryptoUtils.sealSecret).mock.calls.flat()).not.toContain(STORED_SECRET);
 });
 
 test.each(families)("seals literal encv1-prefixed plaintext in imported %s credentials", async (family) => {
 	const plaintext = "encv1:this-is-a-plaintext-password";
-	const { prepared } = await prepareImport(payloadFor(family, plaintext));
+	const { prepared } = await prepareImport(payloadFor(family, plaintext), "org");
 	let sealed = prepared.sealedResticPassword;
 	if (family === "repository") {
 		const config = prepared.repositories[0]?.config;

@@ -10,6 +10,8 @@ import {
 import { logger } from "@zerobyte/core/node";
 import { z } from "zod";
 import { restic } from "~/server/core/restic";
+import { executionPlanner, type SourcePlacement } from "~/server/execution/planner";
+import { Result } from "effect";
 import { db } from "~/server/db/db";
 import { repositoriesTable, volumesTable, type VolumeInsert } from "~/server/db/schema";
 import { LOCAL_AGENT_ID } from "~/server/modules/agents/constants";
@@ -284,6 +286,27 @@ export const syncProvisionedResources = async (filePath?: string) => {
 	}
 
 	const resources = await readProvisionedResourcesFile(filePath);
+	const repositories = resources.repositories
+		.filter((repo) => !repo.delete)
+		.map((repo) => ({
+			organizationId: repo.organizationId,
+			agentId: LOCAL_AGENT_ID,
+			type: repo.backend,
+		}));
+	const sources = resources.volumes
+		.filter((volume) => !volume.delete)
+		.map((volume): SourcePlacement =>
+			volume.sourceKind === "filesystem"
+				? volume
+				: {
+						organizationId: volume.organizationId,
+						agentId: LOCAL_AGENT_ID,
+						sourceKind: "managed",
+					},
+		);
+	const plan = executionPlanner.preflight(sources, repositories);
+	if (Result.isFailure(plan)) throw plan.failure;
+
 	await syncProvisionedRepositories(resources.repositories);
 	await syncProvisionedVolumes(resources.volumes);
 

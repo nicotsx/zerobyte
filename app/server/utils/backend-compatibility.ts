@@ -1,4 +1,5 @@
-import { isAgentRepository, isAgentMirrorBackend } from "@zerobyte/contracts/backup-context";
+import { Result } from "effect";
+import { executionPlanner } from "~/server/execution/planner";
 import type { RepositoryConfig } from "@zerobyte/core/restic";
 import { cryptoUtils } from "./crypto";
 
@@ -116,20 +117,20 @@ const hasCompatibleCredentials = async (
 	}
 };
 
-type MirrorRepository = { id: string; agentId: string; config: RepositoryConfig };
+type MirrorRepository = { id: string; organizationId: string; agentId: string; config: RepositoryConfig };
 
 // The machine running Restic must be able to open both repositories with the same process environment.
 export const getMirrorIncompatibility = async (
 	source: MirrorRepository,
 	mirror: MirrorRepository,
 ): Promise<string | null> => {
-	if (source.id === mirror.id) return "Cannot add the primary repository as a mirror";
-	if (isAgentRepository(mirror)) return "Repositories stored on an agent cannot receive mirrors.";
-	if (isAgentRepository(source)) {
-		if (source.config.backend !== "local" || !isAgentMirrorBackend(mirror.config.backend))
-			return "Choose a network repository that the source machine can reach. Server disks and rclone are unavailable.";
-		return null;
-	}
+	const plan = executionPlanner.mirror(
+		{ ...source, type: source.config.backend },
+		{ ...mirror, type: mirror.config.backend },
+	);
+	if (Result.isFailure(plan)) return plan.failure.message;
+	if (plan.success.kind === "agent") return null;
+
 	const group = getBackendConflictGroup(source.config.backend);
 	if (!group || group !== getBackendConflictGroup(mirror.config.backend)) return null;
 

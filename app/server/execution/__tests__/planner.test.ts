@@ -1,0 +1,129 @@
+import { AGENT_REPOSITORY_FOREIGN_SOURCE_REASON, getRepositoryLocation } from "@zerobyte/contracts/backup-context";
+import { Result } from "effect";
+import { describe, expect, test } from "vitest";
+import {
+	createExecutionPlanner,
+	executionPlanner as planner,
+	type ScopedRepository,
+	type SourcePlacement,
+} from "../planner";
+import { requirePlan } from "../require-plan";
+
+const organizationId = "org";
+const folder = (agentId: string): SourcePlacement => ({ organizationId, agentId, sourceKind: "filesystem" });
+const managed: SourcePlacement = { organizationId, agentId: "local", sourceKind: "managed" };
+const repository = (type: ScopedRepository["type"], agentId = "local"): ScopedRepository => ({
+	organizationId,
+	agentId,
+	type,
+});
+const agent = (agentId: string) => ({ kind: "agent", organizationId, agentId });
+const server = { kind: "server", organizationId };
+
+describe("execution targets", () => {
+	test("managed shares mount on the server and back up through the built-in agent", () => {
+		expect(requirePlan(planner.volumeHost(managed))).toEqual(server);
+		expect(requirePlan(planner.backup(organizationId, managed, repository("local")))).toEqual(agent("local"));
+		expect(Result.isFailure(planner.source({ ...managed, agentId: "nas" }))).toBe(true);
+	});
+
+	test.each(["s3", "r2", "rest", "sftp", "azure", "gcs"] as const)(
+		"%s management stays on the server while data moves on the chosen agent",
+		(backend) => {
+			const repo = repository(backend);
+			expect(getRepositoryLocation(repo)).toEqual({ kind: "network", backend });
+			expect(requirePlan(planner.repository(repo))).toEqual(server);
+			expect(requirePlan(planner.serverOperation(repo, "download"))).toEqual(server);
+			expect(requirePlan(planner.backup(organizationId, folder("nas"), repo))).toEqual(agent("nas"));
+			expect(requirePlan(planner.restore(repo, "desktop"))).toEqual(agent("desktop"));
+			expect(requirePlan(planner.restore(repo, "local"))).toEqual(agent("local"));
+		},
+	);
+
+	test.each(["local", "rclone"] as const)("%s requires server access for backup and restore", (backend) => {
+		const repo = repository(backend);
+		expect(Result.isFailure(planner.backup(organizationId, folder("nas"), repo))).toBe(true);
+		expect(Result.isFailure(planner.restore(repo, "nas"))).toBe(true);
+		expect(requirePlan(planner.backup(organizationId, folder("local"), repo))).toEqual(agent("local"));
+	});
+
+	test("an agent disk stays on its owner for every operation", () => {
+		const disk = repository("local", "nas");
+		expect(getRepositoryLocation(disk)).toEqual({ kind: "agent-disk", agentId: "nas" });
+		expect(requirePlan(planner.repository(disk))).toEqual(agent("nas"));
+		expect(requirePlan(planner.backup(organizationId, folder("nas"), disk))).toEqual(agent("nas"));
+		expect(requirePlan(planner.restore(disk, "nas"))).toEqual(agent("nas"));
+		expect(Result.isFailure(planner.serverOperation(disk, "download"))).toBe(true);
+		expect(Result.isFailure(planner.serverOperation(disk, "console"))).toBe(true);
+		for (const other of ["local", "desktop"]) {
+			expect(() => requirePlan(planner.backup(organizationId, folder(other), disk))).toThrow(
+				AGENT_REPOSITORY_FOREIGN_SOURCE_REASON,
+			);
+			expect(Result.isFailure(planner.restore(disk, other))).toBe(true);
+		}
+	});
+
+	test("mirroring runs on the primary repository owner and can only reach compatible destinations", () => {
+		const disk = { id: "disk", ...repository("local", "nas") };
+		const cloud = { id: "cloud", ...repository("s3") };
+		expect(requirePlan(planner.mirror(disk, cloud))).toEqual(agent("nas"));
+		expect(requirePlan(planner.mirror(cloud, { id: "server", ...repository("local") }))).toEqual(server);
+		expect(Result.isFailure(planner.mirror(cloud, disk))).toBe(true);
+		expect(Result.isFailure(planner.mirror(disk, { id: "server", ...repository("rclone") }))).toBe(true);
+		expect(Result.isFailure(planner.mirror(disk, { ...cloud, organizationId: "other" }))).toBe(true);
+	});
+
+	test("rejects cross-organization resources even with matching agent IDs", () => {
+		const source = folder("nas");
+		const disk = repository("local", "nas");
+		const foreign = { organizationId: "other" };
+		expect(planner.backup(organizationId, { ...source, ...foreign }, disk)).toMatchObject({
+			failure: { reason: "ownership" },
+		});
+		expect(planner.backup(organizationId, source, { ...disk, ...foreign })).toMatchObject({
+			failure: { reason: "ownership" },
+		});
+	});
+
+	test("an agent cannot own a network repository", () => {
+		const invalid = repository("s3", "nas");
+		expect(Result.isFailure(planner.repository(invalid))).toBe(true);
+		expect(Result.isFailure(planner.backup(organizationId, folder("nas"), invalid))).toBe(true);
+		expect(Result.isFailure(planner.restore(invalid, "nas"))).toBe(true);
+	});
+});
+
+describe("installed execution capabilities", () => {
+	const remoteOnly = createExecutionPlanner({
+		builtInAgent: false,
+		localVolumeHost: false,
+		serverRestic: false,
+		remoteAgents: true,
+	});
+
+	test("preflights placements without requiring live connections or falling back to a different machine", () => {
+		const disk = repository("local", "nas");
+		expect(Result.isSuccess(remoteOnly.preflight([folder("nas")], [disk]))).toBe(true);
+		expect(requirePlan(remoteOnly.backup(organizationId, folder("nas"), disk))).toEqual(agent("nas"));
+		expect(requirePlan(remoteOnly.restore(disk, "nas"))).toEqual(agent("nas"));
+		expect(Result.isFailure(remoteOnly.preflight([managed], []))).toBe(true);
+		expect(Result.isFailure(remoteOnly.preflight([folder("local")], []))).toBe(true);
+		expect(Result.isFailure(remoteOnly.preflight([], [repository("s3")]))).toBe(true);
+		expect(Result.isFailure(remoteOnly.backup(organizationId, folder("nas"), repository("s3")))).toBe(true);
+		expect(Result.isFailure(remoteOnly.preflight([], [repository("local")]))).toBe(true);
+		expect(Result.isFailure(remoteOnly.serverOperation(repository("s3"), "download"))).toBe(true);
+	});
+
+	test("remote placements require remote execution support", () => {
+		const localOnly = createExecutionPlanner({
+			builtInAgent: true,
+			localVolumeHost: true,
+			serverRestic: true,
+			remoteAgents: false,
+		});
+		expect(Result.isFailure(localOnly.filesystem(organizationId, "nas"))).toBe(true);
+		expect(Result.isFailure(localOnly.repository(repository("local", "nas")))).toBe(true);
+		expect(Result.isFailure(localOnly.restore(repository("s3"), "nas"))).toBe(true);
+		expect(Result.isSuccess(localOnly.preflight([managed], [repository("local")]))).toBe(true);
+	});
+});

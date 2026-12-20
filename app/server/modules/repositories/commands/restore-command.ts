@@ -24,11 +24,13 @@ type RestoreCommandParams = {
 
 type RestoreTaskResult = Extract<TaskResult, { kind: "restore" }>;
 
-const runRestoreTask = async (
-	{ repository, snapshot, destination, options }: RestoreCommandParams,
+export type RestoreExecution = (
+	params: RestoreCommandParams,
 	restoreId: string,
 	signal: AbortSignal,
-): Promise<RestoreTaskResult> => {
+) => Promise<RestoreTaskResult>;
+
+const runRestoreTask: RestoreExecution = async ({ repository, snapshot, destination, options }, restoreId, signal) => {
 	return repoMutex.withShared(
 		repository,
 		`restore:${restoreId}`,
@@ -38,8 +40,8 @@ const runRestoreTask = async (
 				await assertSourceRestoreAccess(repository, snapshot, destination);
 			}
 
-			const { organizationId } = repository;
-			const started = await agentManager.startRestore(destination.agentId, {
+			const { agentId, organizationId } = destination.agent;
+			const started = await agentManager.startRestore(agentId, {
 				payload: {
 					restoreId,
 					organizationId,
@@ -76,12 +78,12 @@ export const createRestoreCommand = (params: RestoreCommandParams) => ({
 		const { repository, destination, snapshot } = params;
 		const snapshotId = snapshot.short_id;
 		const task = taskStore.create({
-			organizationId: repository.organizationId,
+			organizationId: destination.agent.organizationId,
 			resourceType: "repository",
 			resourceId: repository.shortId,
 			operationKey: snapshotId,
 			targetDisplayName: repository.name,
-			targetAgentId: destination.agentId,
+			targetAgentId: destination.agent.agentId,
 			input: { kind: "restore", repositoryId: repository.shortId, snapshotId, target: destination.displayTarget },
 		});
 

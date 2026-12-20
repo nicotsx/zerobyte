@@ -1,4 +1,4 @@
-import { repositoryRestic } from "~/server/modules/repositories/repository-restic";
+import { withRepositoryRestic } from "~/server/modules/repositories/repository-restic";
 import { logger } from "@zerobyte/core/node";
 import { type DoctorResult, type DoctorStep } from "@zerobyte/core/restic";
 import { safeJsonParse } from "@zerobyte/core/utils";
@@ -20,7 +20,7 @@ type DoctorCommandParams = {
 type DoctorTaskResult = Extract<TaskResult, { kind: "doctor" }>;
 
 const runUnlockStep = async (repository: Repository, signal: AbortSignal) => {
-	const result = await runEffectPromise(repositoryRestic(repository).unlock(signal)).then(
+	const result = await runEffectPromise(withRepositoryRestic(repository, (ops) => ops.unlock(signal))).then(
 		(result) => ({ success: true, output: result.message, error: null }),
 		(error) => ({ success: false, output: null, error: toMessage(error) }),
 	);
@@ -34,7 +34,7 @@ const runUnlockStep = async (repository: Repository, signal: AbortSignal) => {
 };
 
 const runCheckStep = async (repository: Repository, signal: AbortSignal) => {
-	const result = await runEffectPromise(repositoryRestic(repository).check(signal)).then(
+	const result = await runEffectPromise(withRepositoryRestic(repository, (ops) => ops.check(signal))).then(
 		(result) => result,
 		(error) => ({ success: false, output: null, error: toMessage(error), hasErrors: true }),
 	);
@@ -48,7 +48,7 @@ const runCheckStep = async (repository: Repository, signal: AbortSignal) => {
 };
 
 const runRepairIndexStep = async (repository: Repository, signal: AbortSignal) => {
-	const result = await runEffectPromise(repositoryRestic(repository).repairIndex(signal)).then(
+	const result = await runEffectPromise(withRepositoryRestic(repository, (ops) => ops.repairIndex(signal))).then(
 		(result) => ({ success: true, output: result.output, error: null }),
 		(error) => ({ success: false, output: null, error: toMessage(error) }),
 	);

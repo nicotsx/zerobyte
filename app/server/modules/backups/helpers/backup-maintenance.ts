@@ -1,4 +1,4 @@
-import { repositoryRestic } from "~/server/modules/repositories/repository-restic";
+import { withRepositoryRestic } from "~/server/modules/repositories/repository-restic";
 import { logger } from "@zerobyte/core/node";
 import type { RetentionPolicy } from "@zerobyte/core/restic";
 import type { Repository } from "../../../db/schema";
@@ -16,10 +16,12 @@ type ForgetExecutionPlan = {
 export async function applyRetentionPolicy(plan: ForgetExecutionPlan) {
 	logger.info(`running retention policy (forget) for repository ${plan.repository.id}`);
 	await runEffectPromise(
-		repositoryRestic(plan.repository).forget(plan.retentionPolicy, {
-			tag: plan.tag,
-			signal: plan.signal,
-		}),
+		withRepositoryRestic(plan.repository, (ops) =>
+			ops.forget(plan.retentionPolicy, {
+				tag: plan.tag,
+				signal: plan.signal,
+			}),
+		),
 	);
 	cache.delByPrefix(cacheKeys.repository.all(plan.repository.id));
 
