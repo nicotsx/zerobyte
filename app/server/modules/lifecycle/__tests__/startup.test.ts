@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { Scheduler } from "~/server/core/scheduler";
 import { db } from "~/server/db/db";
 import { volumesTable } from "~/server/db/schema";
 import { backupsService } from "~/server/modules/backups/backups.service";
@@ -8,6 +7,9 @@ import { notificationsService } from "~/server/modules/notifications/notificatio
 import { volumeService } from "~/server/modules/volumes/volume.service";
 import * as provisioningModule from "~/server/modules/provisioning/provisioning";
 import { RESTART_TASK_ERROR, taskStore } from "~/server/modules/tasks/tasks.store";
+import { repoMutex } from "~/server/core/repository-mutex";
+import { requestTaskCancel } from "~/server/modules/tasks/tasks.lifecycle";
+import { getBackupTaskForSchedule, setupBackupExecution } from "../../backups/__tests__/backup-execution-setup";
 import { withContext } from "~/server/core/request-context";
 import { createTestBackupSchedule } from "~/test/helpers/backup";
 import { createTestRepository } from "~/test/helpers/repository";
@@ -31,9 +33,6 @@ const loadStartupModule = async () => {
 
 beforeEach(async () => {
 	await db.delete(volumesTable);
-	vi.spyOn(Scheduler, "start").mockResolvedValue();
-	vi.spyOn(Scheduler, "clear").mockResolvedValue();
-	vi.spyOn(Scheduler, "build").mockImplementation(() => ({ schedule: vi.fn() }));
 	vi.spyOn(provisioningModule, "syncProvisionedResources").mockResolvedValue();
 	vi.spyOn(backupsService, "cleanupOrphanedSchedules").mockResolvedValue({ deletedSchedules: 0 });
 	vi.spyOn(volumeService, "updateVolume").mockResolvedValue(undefined as never);
@@ -133,6 +132,160 @@ test("applies current config defaults to stored managed volumes during startup",
 		vers: "auto",
 		mapToContainerUidGid: false,
 	});
+});
+
+test.each(["queued", "running"] as const)(
+	"shutdown leaves a %s scheduled backup eligible for restart recovery",
+	async (phase) => {
+		const { runBackupMock, resticBackupMock } = setupBackupExecution();
+		const repository = await createTestRepository();
+		const schedule = await createTestBackupSchedule({ repositoryId: repository.id, nextBackupAt: Date.now() - 1 });
+		const shutdown = new AbortController();
+		const release = phase === "queued" ? await repoMutex.acquireExclusive(repository.id, "check") : undefined;
+		resticBackupMock.mockImplementation(
+			({ signal }) =>
+				new Promise((resolve) => {
+					signal?.addEventListener("abort", () => resolve({ exitCode: 1, summary: "", error: "" }), {
+						once: true,
+					});
+				}),
+		);
+		const running = backupsService.runScheduledBackup(schedule.id, shutdown.signal);
+		try {
+			await vi.waitFor(async () => {
+				expect((await getBackupTaskForSchedule(schedule.id))?.status).toBe(phase);
+				expect(runBackupMock).toHaveBeenCalledTimes(phase === "running" ? 1 : 0);
+			});
+			shutdown.abort();
+			await running;
+		} finally {
+			shutdown.abort();
+			release?.();
+		}
+		expect((await getBackupTaskForSchedule(schedule.id))?.cancellationRequested).toBe(false);
+
+		const { prepareStartup } = await loadStartupModule();
+		await prepareStartup();
+		expect(await getBackupTaskForSchedule(schedule.id)).toMatchObject({
+			status: "stale",
+			error: RESTART_TASK_ERROR,
+			cancellationRequested: false,
+		});
+		const saved = await db.query.backupSchedulesTable.findFirst({ where: { id: schedule.id } });
+		expect(saved).toMatchObject({
+			lastBackupStatus: "warning",
+			lastBackupError: "Zerobyte was restarted during the last scheduled backup",
+			nextBackupAt: null,
+		});
+		expect(await backupsService.getSchedulesToExecute()).toContain(schedule.id);
+	},
+);
+
+test.each(["before shutdown", "during shutdown", "after drain"] as const)(
+	"a user cancellation %s stays cancelled after restart",
+	async (order) => {
+		const { runBackupMock } = setupBackupExecution();
+		const schedule = await createTestBackupSchedule({ nextBackupAt: Date.now() - 1 });
+		const shutdown = new AbortController();
+		const started = Promise.withResolvers<void>();
+		const result = Promise.withResolvers<{ status: "cancelled" }>();
+		runBackupMock.mockImplementation(async () => {
+			started.resolve();
+			return result.promise;
+		});
+		const running = backupsService.runScheduledBackup(schedule.id, shutdown.signal);
+		await started.promise;
+		const task = await getBackupTaskForSchedule(schedule.id);
+		if (order === "before shutdown") expect(requestTaskCancel(task!.id)).toBe(true);
+		shutdown.abort();
+		if (order === "during shutdown") expect(requestTaskCancel(task!.id)).toBe(true);
+		result.resolve({ status: "cancelled" });
+		await running;
+		if (order === "after drain") expect(requestTaskCancel(task!.id)).toBe(true);
+
+		const { prepareStartup } = await loadStartupModule();
+		await prepareStartup();
+		expect(await getBackupTaskForSchedule(schedule.id)).toMatchObject({
+			status: "cancelled",
+			cancellationRequested: true,
+			error: "Task was cancelled by the user",
+		});
+		expect(await backupsService.getSchedulesToExecute()).not.toContain(schedule.id);
+	},
+);
+
+test("a refused recovery attempt remains due until the agent admits it", async () => {
+	const { runBackupMock } = setupBackupExecution();
+	const schedule = await createTestBackupSchedule({
+		nextBackupAt: null,
+		lastBackupStatus: "warning",
+		maxRetries: 0,
+	});
+	runBackupMock.mockResolvedValueOnce({ status: "busy", error: "Previous run still finishing" });
+	const signal = new AbortController().signal;
+	await backupsService.runScheduledBackup(schedule.id, signal);
+	expect(await backupsService.getSchedulesToExecute()).toContain(schedule.id);
+	const deferred = await db.query.backupSchedulesTable.findFirst({ where: { id: schedule.id } });
+	expect(deferred).toMatchObject({
+		lastBackupStatus: "warning",
+		lastBackupError: "Previous run still finishing",
+		lastBackupAt: schedule.lastBackupAt,
+		failureRetryCount: 0,
+	});
+
+	await backupsService.runScheduledBackup(schedule.id, signal);
+	expect(runBackupMock).toHaveBeenCalledTimes(2);
+	expect(await backupsService.getSchedulesToExecute()).not.toContain(schedule.id);
+	const saved = await db.query.backupSchedulesTable.findFirst({ where: { id: schedule.id } });
+	expect(saved?.lastBackupStatus).toBe("success");
+});
+
+const createInterruptedBackup = async (nextBackupAt: number) => {
+	const schedule = await createTestBackupSchedule({ lastBackupStatus: "in_progress", nextBackupAt });
+	const task = taskStore.create({
+		organizationId: schedule.organizationId,
+		resourceType: "backup_schedule",
+		resourceId: schedule.shortId,
+		targetDisplayName: schedule.name,
+		targetAgentId: "local",
+		input: { kind: "backup", scheduleId: schedule.id, scheduleShortId: schedule.shortId, manual: false },
+	});
+	taskStore.markRunning(task.id);
+	return { schedule, task };
+};
+
+test("failed reconciliation rolls back task and schedule changes before retrying startup", async () => {
+	const { schedule, task } = await createInterruptedBackup(Date.now() + 60_000);
+	const { prepareStartup } = await loadStartupModule();
+	const recover = backupsService.recoverInterruptedBackups;
+	vi.spyOn(backupsService, "recoverInterruptedBackups").mockImplementationOnce((...args) => {
+		recover(...args);
+		throw new Error("recovery failed");
+	});
+	const publish = vi.spyOn(taskStore, "publishHistoryChanged");
+	await expect(prepareStartup()).rejects.toThrow("recovery failed");
+	expect(publish).not.toHaveBeenCalled();
+	expect(taskStore.findById({ organizationId: schedule.organizationId, taskId: task.id })?.status).toBe("running");
+	const saved = await db.query.backupSchedulesTable.findFirst({ where: { id: schedule.id } });
+	expect(saved).toMatchObject({ lastBackupStatus: "in_progress", nextBackupAt: schedule.nextBackupAt });
+
+	await prepareStartup();
+	expect(taskStore.findById({ organizationId: schedule.organizationId, taskId: task.id })?.status).toBe("stale");
+	expect(await db.query.backupSchedulesTable.findFirst({ where: { id: schedule.id } })).toMatchObject({
+		lastBackupStatus: "warning",
+		nextBackupAt: null,
+	});
+});
+
+test.each(["overdue", "future"])("orphan cancellation respects the %s cron slot", async (slot) => {
+	const now = Date.now();
+	const nextBackupAt = now + (slot === "future" ? 60_000 : -60_000);
+	const { schedule, task } = await createInterruptedBackup(nextBackupAt);
+	expect(requestTaskCancel(task.id)).toBe(true);
+	const saved = await db.query.backupSchedulesTable.findFirst({ where: { id: schedule.id } });
+	expect(saved?.lastBackupStatus).toBe("warning");
+	expect(saved?.nextBackupAt).toBeGreaterThan(now);
+	if (slot === "future") expect(saved?.nextBackupAt).toBe(nextBackupAt);
 });
 
 test("marks active scheduled backup tasks stale and makes them executable again", async () => {

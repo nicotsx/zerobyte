@@ -4,7 +4,10 @@ import { logger } from "@zerobyte/core/node";
 import { isPathWithin, toMessage } from "@zerobyte/core/utils";
 import { db } from "../../../db/db";
 import { LOCAL_AGENT_ID } from "../../agents/constants";
-import { VOLUME_MOUNT_BASE } from "./constants";
+import { Effect } from "effect";
+import { runEffectPromise } from "../../../utils/errors";
+import { TimeoutError } from "./timeout";
+import { OPERATION_TIMEOUT, VOLUME_MOUNT_BASE } from "./constants";
 import { isNodeJSErrnoException, readMountInfo } from "./fs";
 import { executeUnmount } from "./backends/utils";
 import { getVolumePath } from "../helpers";
@@ -63,43 +66,68 @@ const isRealDirectory = async (directory: string) => {
 	return stat?.isDirectory() === true;
 };
 
-export const cleanupDanglingVolumeMountDirectories = async () => {
-	await readMountInfo();
-	if (!(await isRealDirectory(VOLUME_MOUNT_BASE))) return;
+const inspectCandidate = async (name: string, fullPath: string, mountPath: string) => {
+	const mounts = await readMountInfo();
+	const contained = mounts.filter((mount) => isPathWithin(fullPath, path.resolve(mount.mountPoint)));
+	if (contained.length === 0) return "remove";
+	if (contained.length !== 1 || contained[0]?.mountPoint !== mountPath) return "skip";
+	if (!/^[A-Za-z0-9_-]{8}$/.test(name)) return "skip";
+	if (!(await isRealDirectory(VOLUME_MOUNT_BASE))) return "skip";
+	if (!(await isRealDirectory(fullPath)) || !(await isRealDirectory(mountPath))) return "skip";
+	return (await hasSavedSource(fullPath)) ? "skip" : "unmount";
+};
 
-	const volumeDirs = await fs.readdir(VOLUME_MOUNT_BASE, { withFileTypes: true });
+const canRemove = async (fullPath: string, wasMounted: boolean) => {
+	if (wasMounted) {
+		const mounts = await readMountInfo();
+		if (mounts.some((mount) => isPathWithin(fullPath, path.resolve(mount.mountPoint)))) return false;
+	}
+	if (!(await isRealDirectory(VOLUME_MOUNT_BASE)) || !(await isRealDirectory(fullPath))) return false;
+	return !(await hasSavedSource(fullPath));
+};
+
+export const cleanupDanglingVolumeMountDirectories = async (signal?: AbortSignal) => {
+	// Filesystem reads can outlive interruption. Only the caller may mutate the mount tree.
+	const inspect = <A>(read: () => Promise<A>) =>
+		runEffectPromise(
+			Effect.tryPromise({ try: read, catch: (error) => error }).pipe(
+				Effect.timeoutOrElse({
+					duration: OPERATION_TIMEOUT,
+					orElse: () => Effect.fail(new TimeoutError("Volume mount inspection timed out")),
+				}),
+			),
+			{ signal },
+		);
+
+	const volumeDirs = await inspect(async () => {
+		await readMountInfo();
+		if (!(await isRealDirectory(VOLUME_MOUNT_BASE))) return [];
+		return fs.readdir(VOLUME_MOUNT_BASE, { withFileTypes: true });
+	});
 
 	for (const dir of volumeDirs) {
 		if (!dir.isDirectory()) continue;
-
 		const fullPath = path.resolve(VOLUME_MOUNT_BASE, dir.name);
 		const mountPath = path.join(fullPath, "_data");
 
 		try {
-			const mounts = await readMountInfo();
-			const containedMounts = mounts.filter((mount) => isPathWithin(fullPath, path.resolve(mount.mountPoint)));
-
-			if (containedMounts.length > 0) {
-				if (!/^[A-Za-z0-9_-]{8}$/.test(dir.name) || containedMounts.length !== 1) continue;
-				if (containedMounts[0]?.mountPoint !== mountPath) continue;
-				if (!(await isRealDirectory(VOLUME_MOUNT_BASE))) continue;
-				if (!(await isRealDirectory(fullPath)) || !(await isRealDirectory(mountPath))) continue;
-				if (await hasSavedSource(fullPath)) continue;
-
+			const action = await inspect(() => inspectCandidate(dir.name, fullPath, mountPath));
+			if (action === "skip") continue;
+			if (action === "unmount") {
+				signal?.throwIfAborted();
 				await executeUnmount(mountPath);
-				const remainingMounts = await readMountInfo();
-				if (remainingMounts.some((mount) => isPathWithin(fullPath, path.resolve(mount.mountPoint)))) continue;
 			}
 
-			if (!(await isRealDirectory(VOLUME_MOUNT_BASE)) || !(await isRealDirectory(fullPath))) continue;
-			if (await hasSavedSource(fullPath)) continue;
-
+			if (!(await inspect(() => canRemove(fullPath, action === "unmount")))) continue;
+			signal?.throwIfAborted();
 			await fs.rmdir(mountPath).catch((error: unknown) => {
 				if (!isNodeJSErrnoException(error) || error.code !== "ENOENT") throw error;
 			});
+			signal?.throwIfAborted();
 			await fs.rmdir(fullPath);
-			logger.info(`Removed stale volume mount directory at ${fullPath}`);
+			logger.info(`Removed stale volume mount directory ${fullPath}`);
 		} catch (error) {
+			if (signal?.aborted || error instanceof TimeoutError) throw error;
 			logger.warn(`Failed to remove stale volume mount directory ${fullPath}: ${toMessage(error)}`);
 		}
 	}

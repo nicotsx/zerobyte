@@ -1,6 +1,8 @@
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { logger } from "@zerobyte/core/node";
-import { Job, Scheduler } from "../scheduler";
+import { Job, type JobContext, Scheduler } from "../scheduler";
+
+let scheduler: Scheduler;
 
 const flushMicrotasks = async () => {
 	await Promise.resolve();
@@ -17,10 +19,60 @@ const mockTimeZone = (timeZone: string) => {
 };
 
 describe("Scheduler", () => {
+	beforeEach(() => {
+		scheduler = new Scheduler();
+	});
+
 	afterEach(async () => {
-		await Scheduler.clear();
+		scheduler.stop();
+		await scheduler.drain();
 		vi.restoreAllMocks();
 		vi.useRealTimers();
+	});
+
+	test("stop cancels immediately and drain joins running ticks and late dispatches", async () => {
+		vi.useFakeTimers({ now: new Date("2026-03-08T00:00:00.000Z") });
+		const tick = Promise.withResolvers<void>();
+		const task = Promise.withResolvers<void>();
+		const onAbort = vi.fn();
+		const started = vi.fn();
+
+		class SlowJob extends Job {
+			async run({ signal, track }: JobContext) {
+				signal.addEventListener("abort", onAbort);
+				await tick.promise;
+				track(task.promise);
+			}
+		}
+
+		class DispatchJob extends Job {
+			async run() {
+				started();
+			}
+		}
+
+		scheduler.build(SlowJob).schedule("* * * * *");
+		scheduler.build(DispatchJob).schedule("* * * * *");
+		await vi.advanceTimersByTimeAsync(120_000);
+		const stopped = vi.fn();
+		scheduler.stop();
+		const stopping = scheduler.drain().then(stopped);
+		try {
+			expect(onAbort).toHaveBeenCalledOnce();
+			expect(vi.getTimerCount()).toBe(0);
+			expect(() => scheduler.build(DispatchJob).schedule("* * * * *")).toThrow();
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(started).toHaveBeenCalledTimes(2);
+			expect(stopped).not.toHaveBeenCalled();
+			tick.resolve();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(stopped).not.toHaveBeenCalled();
+		} finally {
+			tick.resolve();
+			task.resolve();
+			await stopping;
+		}
+		expect(stopped).toHaveBeenCalledOnce();
 	});
 
 	test("keeps future cron ticks armed while a job is still running", async () => {
@@ -39,7 +91,7 @@ describe("Scheduler", () => {
 			}
 		}
 
-		Scheduler.build(TestJob).schedule("* * * * *");
+		scheduler.build(TestJob).schedule("* * * * *");
 
 		expect(vi.getTimerCount()).toBe(1);
 
@@ -69,7 +121,7 @@ describe("Scheduler", () => {
 			}
 		}
 
-		expect(() => Scheduler.build(InvalidCronJob).schedule("not a cron")).toThrow();
+		expect(() => scheduler.build(InvalidCronJob).schedule("not a cron")).toThrow();
 		expect(vi.getTimerCount()).toBe(0);
 	});
 
@@ -85,7 +137,7 @@ describe("Scheduler", () => {
 			}
 		}
 
-		Scheduler.build(MidnightJob).schedule("0 0 * * *");
+		scheduler.build(MidnightJob).schedule("0 0 * * *");
 
 		vi.advanceTimersByTime(59_000);
 		await flushMicrotasks();
@@ -108,7 +160,7 @@ describe("Scheduler", () => {
 			}
 		}
 
-		Scheduler.build(SpringForwardJob).schedule("0 2 * * *");
+		scheduler.build(SpringForwardJob).schedule("0 2 * * *");
 
 		vi.advanceTimersByTime(60_000);
 		await flushMicrotasks();
@@ -132,7 +184,7 @@ describe("Scheduler", () => {
 			}
 		}
 
-		Scheduler.build(FallBackJob).schedule("30 1 * * *");
+		scheduler.build(FallBackJob).schedule("30 1 * * *");
 
 		vi.advanceTimersByTime(10 * 60_000);
 		await flushMicrotasks();

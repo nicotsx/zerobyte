@@ -207,6 +207,43 @@ test.each(["unmounted", "error", "mounted"] as const)(
 	},
 );
 
+test.each([true, false])("bounds a stalled directory check (cancelled: %s)", async (cancelled) => {
+	const { organizationId } = await createTestSession();
+	const volume = await createTestVolume({
+		organizationId,
+		status: "mounted",
+		config: { backend: "directory", path: os.tmpdir() },
+	});
+	const controller = new AbortController();
+	const stat = Promise.withResolvers<Awaited<ReturnType<typeof fs.stat>>>();
+	vi.spyOn(fs, "access").mockResolvedValueOnce();
+	vi.spyOn(fs, "stat").mockReturnValueOnce(stat.promise);
+	vi.useFakeTimers();
+
+	await withContext({ organizationId }, async () => {
+		const check = volumeService.ensureHealthyVolume(volume, controller.signal);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(fs.stat).toHaveBeenCalledWith(os.tmpdir());
+		if (cancelled) controller.abort(new Error("stopping"));
+
+		const reason = `Directory health check timed out after ${OPERATION_TIMEOUT}ms`;
+		const outcome = cancelled
+			? expect(check).rejects.toThrow("stopping")
+			: expect(check).resolves.toEqual({ ready: false, reason });
+		await vi.advanceTimersByTimeAsync(OPERATION_TIMEOUT);
+		await outcome;
+		stat.resolve(fromPartial({ isDirectory: () => true }));
+		await vi.advanceTimersByTimeAsync(0);
+
+		const saved = await findVolume(volume.shortId);
+		expect(saved).toMatchObject(
+			cancelled
+				? { status: volume.status, lastHealthCheck: volume.lastHealthCheck, lastError: volume.lastError }
+				: { status: "error", lastError: reason },
+		);
+	});
+});
+
 test("periodic checks recover directories while preserving manually unmounted network volumes", async () => {
 	const { organizationId } = await createTestSession();
 	const root = await fs.mkdtemp(join(os.tmpdir(), "zerobyte-controller-health-"));
@@ -224,7 +261,8 @@ test("periodic checks recover directories while preserving manually unmounted ne
 			type: "nfs",
 			config: { backend: "nfs", server: "nas", exportPath: "/data", version: "4", port: 2049, readOnly: false },
 		});
-		await new VolumeHealthCheckJob().run();
+		const context = { signal: new AbortController().signal, track: vi.fn() };
+		await new VolumeHealthCheckJob().run(context);
 		expect(await db.query.volumesTable.findFirst({ where: { id: volume.id } })).toMatchObject({
 			status: "mounted",
 		});
@@ -234,7 +272,7 @@ test("periodic checks recover directories while preserving manually unmounted ne
 		await fs.rm(root, { recursive: true });
 		await withContext({ organizationId }, () => volumeService.checkHealth(volume.shortId));
 		await fs.mkdir(root);
-		await new VolumeAutoRemountJob().run();
+		await new VolumeAutoRemountJob().run(context);
 		expect(await db.query.volumesTable.findFirst({ where: { id: volume.id } })).toMatchObject({
 			status: "mounted",
 			autoRemount: false,
@@ -290,6 +328,54 @@ test("controller mounts, checks and unmounts managed backends without a connecte
 	expect(await db.query.volumesTable.findFirst({ where: { id: volume.id } })).toMatchObject({
 		status: "unmounted",
 		lastError: null,
+	});
+});
+
+test("an SFTP inspection timeout after unmount persists the failed remount", async () => {
+	const { organizationId } = await createTestSession();
+	const volume = await createTestVolume({
+		organizationId,
+		status: "mounted",
+		type: "sftp",
+		config: {
+			backend: "sftp",
+			host: "nas",
+			port: 22,
+			username: "backup",
+			path: "/data",
+			skipHostKeyCheck: false,
+			allowLegacySshRsa: false,
+			allowUnsafeSymlinkTargets: false,
+		},
+	});
+	const mountPath = getVolumePath(volume);
+	const inspection = Promise.withResolvers<string>();
+	vi.spyOn(os, "platform").mockReturnValue("linux");
+	vi.spyOn(fs, "readFile")
+		.mockResolvedValueOnce(`36 25 0:32 / ${mountPath} rw - fuse.sshfs nas:/data rw`)
+		.mockReturnValueOnce(inspection.promise);
+	vi.spyOn(fs, "unlink").mockResolvedValue();
+	vi.spyOn(fs, "rmdir").mockResolvedValue();
+	const mkdir = vi.spyOn(fs, "mkdir").mockResolvedValue(undefined);
+	const execute = vi.spyOn(nodeRuntime, "safeExec").mockResolvedValue({
+		exitCode: 0,
+		stdout: "",
+		stderr: "",
+		timedOut: false,
+	});
+	vi.useFakeTimers();
+
+	await withContext({ organizationId }, async () => {
+		const error = `SFTP health check timed out after ${OPERATION_TIMEOUT}ms`;
+		const result = expect(volumeService.mountVolume(volume.shortId)).resolves.toEqual({ status: "error", error });
+		await vi.advanceTimersByTimeAsync(OPERATION_TIMEOUT);
+		await result;
+		inspection.resolve("");
+		await vi.advanceTimersByTimeAsync(0);
+
+		expect(execute.mock.calls.map(([request]) => request.command)).toEqual(["umount"]);
+		expect(mkdir).not.toHaveBeenCalled();
+		expect(await findVolume(volume.shortId)).toMatchObject({ status: "error", lastError: error });
 	});
 });
 

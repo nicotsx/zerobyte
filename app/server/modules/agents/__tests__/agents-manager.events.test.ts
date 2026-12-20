@@ -1,11 +1,10 @@
 import { Effect } from "effect";
-import { createAgentRuntimeState } from "../helpers/runtime-state";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { fromAny, fromPartial } from "@total-typescript/shoehorn";
 import type { BackupRunPayload, RestoreRunPayload } from "@zerobyte/contracts/agent-protocol";
-import type { AgentManagerEvent } from "../controller/server";
-import type { ProcessWithAgentRuntime } from "../agents-manager";
-import { startAgentController, stopAgentController } from "../lifecycle";
+import type { AgentManagerEvent } from "../controller/registry";
+import { useTestController } from "~/test/helpers/agent-lifecycle";
+import { agentManager } from "../agents-manager";
 
 const controllerMock = vi.hoisted(() => ({
 	onEvent: null as null | ((event: AgentManagerEvent) => void),
@@ -16,7 +15,7 @@ const controllerMock = vi.hoisted(() => ({
 	stop: vi.fn(),
 }));
 
-vi.mock("../controller/server", async () => {
+vi.mock("../controller/registry", async () => {
 	return {
 		createAgentController: vi.fn((onEvent: (event: AgentManagerEvent) => void) => {
 			controllerMock.onEvent = onEvent;
@@ -32,17 +31,6 @@ vi.mock("../controller/server", async () => {
 	};
 });
 
-const processWithAgentRuntime = process as ProcessWithAgentRuntime;
-
-const resetAgentRuntime = () => {
-	processWithAgentRuntime.__zerobyteAgentRuntime = {
-		...createAgentRuntimeState(),
-		activeBackupsByScheduleId: new Map(),
-		activeBackupScheduleIdsByJobId: new Map(),
-		activeRestoresByRestoreId: new Map(),
-	};
-};
-
 const backupPayload = fromPartial<BackupRunPayload>({
 	jobId: "job-1",
 	scheduleId: "schedule-1",
@@ -51,25 +39,22 @@ const restorePayload = fromPartial<RestoreRunPayload>({
 	restoreId: "restore-1",
 });
 
+beforeEach(useTestController);
+
 afterEach(() => {
-	delete processWithAgentRuntime.__zerobyteAgentRuntime;
 	controllerMock.onEvent = null;
 	controllerMock.sendBackup.mockReset();
 	controllerMock.cancelBackup.mockReset();
 	controllerMock.sendRestore.mockReset();
 	controllerMock.cancelRestore.mockReset();
 	controllerMock.stop.mockReset();
-	vi.resetModules();
 	vi.restoreAllMocks();
 });
 
 test("backup progress is delivered to the running backup callback", async () => {
-	resetAgentRuntime();
 	controllerMock.sendBackup.mockImplementation(() => Effect.succeed(true));
-	const { agentManager } = await import("../agents-manager");
 	const onProgress = vi.fn();
 
-	await startAgentController();
 	const resultPromise = agentManager.runBackup("local", {
 		scheduleId: 42,
 		payload: backupPayload,
@@ -101,15 +86,11 @@ test("backup progress is delivered to the running backup callback", async () => 
 		warningDetails: null,
 	});
 	expect(onProgress).toHaveBeenCalledWith({ percentDone: 0.5 });
-	await stopAgentController();
 });
 
 test("backup events from agents that do not own the active run are ignored", async () => {
-	resetAgentRuntime();
 	controllerMock.sendBackup.mockImplementation(() => Effect.succeed(true));
-	const { agentManager } = await import("../agents-manager");
 
-	await startAgentController();
 	const resultPromise = agentManager.runBackup("local", {
 		scheduleId: 42,
 		payload: backupPayload,
@@ -136,15 +117,11 @@ test("backup events from agents that do not own the active run are ignored", asy
 		result: null,
 		warningDetails: null,
 	});
-	await stopAgentController();
 });
 
 test("backup failed and cancelled events resolve the matching running backup", async () => {
-	resetAgentRuntime();
 	controllerMock.sendBackup.mockImplementation(() => Effect.succeed(true));
-	const { agentManager } = await import("../agents-manager");
 
-	await startAgentController();
 	const failedPromise = agentManager.runBackup("local", {
 		scheduleId: 42,
 		payload: backupPayload,
@@ -180,15 +157,27 @@ test("backup failed and cancelled events resolve the matching running backup", a
 		status: "cancelled",
 		message: "cancelled remotely",
 	});
-	await stopAgentController();
+});
+
+test.each([false, true])("only classifies a busy refusal before execution (started: %s)", async (started) => {
+	controllerMock.sendBackup.mockReturnValue(Effect.succeed(true));
+	const result = agentManager.runBackup("remote", {
+		scheduleId: 42,
+		payload: backupPayload,
+		signal: new AbortController().signal,
+		onProgress: vi.fn(),
+	});
+	const agent = { agentId: "remote", agentName: "Remote Agent" };
+	const job = { jobId: "job-1", scheduleId: "schedule-1" };
+	if (started) controllerMock.onEvent?.({ ...agent, type: "backup.started", payload: job });
+	const error = "The previous run of this backup is still finishing. Try again shortly.";
+	controllerMock.onEvent?.({ ...agent, type: "backup.failed", payload: { ...job, error } });
+	await expect(result).resolves.toEqual({ status: started ? "failed" : "busy", error });
 });
 
 test("agent disconnect cancels only backups owned by that agent", async () => {
-	resetAgentRuntime();
 	controllerMock.sendBackup.mockImplementation(() => Effect.succeed(true));
-	const { agentManager } = await import("../agents-manager");
 
-	await startAgentController();
 	const localPromise = agentManager.runBackup("local", {
 		scheduleId: 42,
 		payload: backupPayload,
@@ -224,15 +213,40 @@ test("agent disconnect cancels only backups owned by that agent", async () => {
 		result: null,
 		warningDetails: null,
 	});
-	await stopAgentController();
+});
+
+test("conflicting backup registrations leave the original run intact and release both IDs on completion", async () => {
+	controllerMock.sendBackup.mockReturnValue(Effect.succeed(true));
+	const start = (scheduleId: number, jobId: string) =>
+		agentManager.runBackup("local", {
+			scheduleId,
+			payload: { ...backupPayload, jobId },
+			signal: new AbortController().signal,
+			onProgress: vi.fn(),
+		});
+	const finish = () =>
+		controllerMock.onEvent?.({
+			type: "backup.completed",
+			agentId: "local",
+			agentName: "Local Agent",
+			payload: { jobId: "job-1", scheduleId: "schedule-1", exitCode: 0, result: null },
+		});
+
+	const original = start(42, "job-1");
+	await expect(start(42, "job-2")).rejects.toThrow("Backup already active");
+	await expect(start(43, "job-1")).rejects.toThrow("Backup already active");
+	expect(controllerMock.sendBackup).toHaveBeenCalledOnce();
+	finish();
+	await expect(original).resolves.toMatchObject({ status: "completed" });
+
+	const replacement = start(42, "job-1");
+	finish();
+	await expect(replacement).resolves.toMatchObject({ status: "completed" });
 });
 
 test("runBackup returns unavailable and clears the active run when the command cannot be sent", async () => {
-	resetAgentRuntime();
 	controllerMock.sendBackup.mockImplementation(() => Effect.succeed(false));
-	const { agentManager } = await import("../agents-manager");
 
-	await startAgentController();
 	const result = await agentManager.runBackup("local", {
 		scheduleId: 42,
 		payload: backupPayload,
@@ -245,17 +259,13 @@ test("runBackup returns unavailable and clears the active run when the command c
 		error: new Error("Failed to send backup command to agent local"),
 	});
 	await expect(agentManager.cancelBackup("local", 42)).resolves.toBe(false);
-	await stopAgentController();
 });
 
 test("runBackup rejects before sending when the abort signal is already aborted", async () => {
-	resetAgentRuntime();
 	controllerMock.sendBackup.mockImplementation(() => Effect.succeed(true));
-	const { agentManager } = await import("../agents-manager");
 	const abortController = new AbortController();
 	abortController.abort(new Error("cancelled before send"));
 
-	await startAgentController();
 	await expect(
 		agentManager.runBackup("local", {
 			scheduleId: 42,
@@ -265,11 +275,9 @@ test("runBackup rejects before sending when the abort signal is already aborted"
 		}),
 	).rejects.toThrow("cancelled before send");
 	expect(controllerMock.sendBackup).not.toHaveBeenCalled();
-	await stopAgentController();
 });
 
 test("runBackup waits for a terminal event when cancellation cannot be sent after abort", async () => {
-	resetAgentRuntime();
 	const abortController = new AbortController();
 	controllerMock.sendBackup.mockImplementation(() =>
 		Effect.promise(async () => {
@@ -278,9 +286,7 @@ test("runBackup waits for a terminal event when cancellation cannot be sent afte
 		}),
 	);
 	controllerMock.cancelBackup.mockImplementation(() => Effect.succeed(false));
-	const { agentManager } = await import("../agents-manager");
 
-	await startAgentController();
 	const resultPromise = agentManager.runBackup("local", {
 		scheduleId: 42,
 		payload: backupPayload,
@@ -312,17 +318,13 @@ test("runBackup waits for a terminal event when cancellation cannot be sent afte
 	});
 
 	await expect(resultPromise).resolves.toEqual({ status: "cancelled" });
-	await stopAgentController();
 });
 
 test("runBackup waits for a terminal event when cancellation transport rejects after abort", async () => {
-	resetAgentRuntime();
 	const abortController = new AbortController();
 	controllerMock.sendBackup.mockImplementation(() => Effect.succeed(true));
 	controllerMock.cancelBackup.mockImplementation(() => Effect.die(new Error("transport failed")));
-	const { agentManager } = await import("../agents-manager");
 
-	await startAgentController();
 	const resultPromise = agentManager.runBackup("remote", {
 		scheduleId: 42,
 		payload: backupPayload,
@@ -360,17 +362,13 @@ test("runBackup waits for a terminal event when cancellation transport rejects a
 		result: null,
 		warningDetails: null,
 	});
-	await stopAgentController();
 });
 
 test("startRestore waits for agent confirmation when restore cancellation cannot be dispatched", async () => {
-	resetAgentRuntime();
 	controllerMock.sendRestore.mockImplementation(() => Effect.succeed(true));
 	controllerMock.cancelRestore.mockImplementation(() => Effect.succeed(false));
-	const { agentManager } = await import("../agents-manager");
 	const abortController = new AbortController();
 
-	await startAgentController();
 	const started = await agentManager.startRestore("local", {
 		payload: restorePayload,
 		signal: abortController.signal,
@@ -408,16 +406,12 @@ test("startRestore waits for agent confirmation when restore cancellation cannot
 	});
 
 	await expect(started.result).resolves.toEqual({ status: "cancelled" });
-	await stopAgentController();
 });
 
 test("restore events are delivered to the running restore callbacks", async () => {
-	resetAgentRuntime();
 	controllerMock.sendRestore.mockImplementation(() => Effect.succeed(true));
-	const { agentManager } = await import("../agents-manager");
 	const onProgress = vi.fn();
 
-	await startAgentController();
 	const started = await agentManager.startRestore("local", {
 		payload: restorePayload,
 		signal: new AbortController().signal,
@@ -462,15 +456,11 @@ test("restore events are delivered to the running restore callbacks", async () =
 		result: { message_type: "summary", files_restored: 2, files_skipped: 1 },
 	});
 	expect(onProgress).toHaveBeenCalledWith({ percent_done: 0.5 });
-	await stopAgentController();
 });
 
 test("agent disconnect cancels only restores owned by that agent", async () => {
-	resetAgentRuntime();
 	controllerMock.sendRestore.mockImplementation(() => Effect.succeed(true));
-	const { agentManager } = await import("../agents-manager");
 
-	await startAgentController();
 	const localStarted = await agentManager.startRestore("local", {
 		payload: restorePayload,
 		signal: new AbortController().signal,
@@ -511,5 +501,4 @@ test("agent disconnect cancels only restores owned by that agent", async () => {
 		status: "completed",
 		result: { message_type: "summary", files_restored: 1, files_skipped: 0 },
 	});
-	await stopAgentController();
 });

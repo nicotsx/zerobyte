@@ -1,4 +1,4 @@
-import { Job } from "../core/scheduler";
+import { Job, type JobContext } from "../core/scheduler";
 import { volumeService } from "../modules/volumes/volume.service";
 import { logger } from "@zerobyte/core/node";
 import { readVolume } from "../db/volume";
@@ -6,7 +6,7 @@ import { db } from "../db/db";
 import { withContext } from "../core/request-context";
 
 export class VolumeAutoRemountJob extends Job {
-	async run() {
+	async run({ signal }: JobContext) {
 		logger.debug("Running auto-remount for all errored volumes...");
 
 		const volumes = await db.query.volumesTable.findMany({
@@ -14,11 +14,13 @@ export class VolumeAutoRemountJob extends Job {
 		});
 
 		for (const volume of volumes) {
+			if (signal.aborted) break;
 			try {
 				await withContext({ organizationId: volume.organizationId }, async () => {
-					await volumeService.ensureHealthyVolume(readVolume(volume));
+					await volumeService.ensureHealthyVolume(readVolume(volume), signal);
 				});
 			} catch (err) {
+				if (signal.aborted) break;
 				logger.error(`Failed to recover volume ${volume.name}:`, err);
 			}
 		}

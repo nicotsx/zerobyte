@@ -4,7 +4,7 @@ import type { BackendConfig } from "@zerobyte/contracts/volumes";
 import { logger } from "@zerobyte/core/node";
 import { toMessage } from "@zerobyte/core/utils";
 import { OPERATION_TIMEOUT } from "../constants";
-import { withTimeout } from "../timeout";
+import { withMountChangeTimeout, withTimeout } from "../timeout";
 import { getMountForPath } from "../fs";
 import type { VolumeBackend } from "../types";
 import { assertMounted, executeDavfsMount, executeUnmount } from "./utils";
@@ -49,7 +49,7 @@ const unmount = async (mountPath: string) => {
 	};
 
 	try {
-		return await withTimeout(run(), OPERATION_TIMEOUT, "WebDAV unmount");
+		return await withMountChangeTimeout(run(), OPERATION_TIMEOUT, "WebDAV unmount");
 	} catch (error) {
 		logger.error("Error unmounting WebDAV volume", { mountPath, error: toMessage(error) });
 		return { status: "error" as const, error: toMessage(error) };
@@ -108,7 +108,7 @@ const mount = async (config: BackendConfig, mountPath: string) => {
 	};
 
 	try {
-		return await withTimeout(run(), OPERATION_TIMEOUT, "WebDAV mount");
+		return await withMountChangeTimeout(run(), OPERATION_TIMEOUT, "WebDAV mount");
 	} catch (error) {
 		const message = toMessage(error);
 		if (message.includes("already mounted")) return { status: "mounted" as const };

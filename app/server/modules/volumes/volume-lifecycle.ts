@@ -119,6 +119,8 @@ const checkVolumeHealth = async (volume: Volume, signal?: AbortSignal): Promise<
 	}
 
 	const health = await runVolumeBackendOperation(volume, "checkHealth");
+	if (volume.type === "directory") signal?.throwIfAborted();
+
 	const { error, status } = health;
 
 	if (status !== volume.status) {

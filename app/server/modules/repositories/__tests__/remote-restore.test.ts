@@ -1,3 +1,5 @@
+import { getAgentRuntimeState } from "~/server/modules/agents/helpers/runtime-state";
+import { useTestController } from "~/test/helpers/agent-lifecycle";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
@@ -5,7 +7,7 @@ import { join } from "node:path";
 import { AGENT_PROTOCOL_VERSION } from "@zerobyte/contracts/agent-protocol";
 import * as node from "@zerobyte/core/node";
 import { Effect } from "effect";
-import { afterEach, expect, onTestFinished, test, vi } from "vitest";
+import { beforeEach, afterEach, expect, onTestFinished, test, vi } from "vitest";
 import { createControllerSession } from "../../../../../apps/agent/src/controller-session";
 import * as sandbox from "../../../../../apps/agent/src/restic/restore-sandbox";
 import { createTrustedRootRegistry } from "../../../../../apps/agent/src/trusted-roots";
@@ -13,13 +15,14 @@ import { createApp } from "~/server/app";
 import { config } from "~/server/core/config";
 import { resticDeps } from "~/server/core/restic";
 import { agentsService } from "~/server/modules/agents/agents.service";
-import { getAgentController } from "~/server/modules/agents/agents-manager";
 import { listenForRemoteAgents } from "~/server/modules/agents/remote/dev-listener";
 import { taskStore } from "~/server/modules/tasks/tasks.store";
 import { createTestSession } from "~/test/helpers/auth";
 import { createTestBackupSchedule } from "~/test/helpers/backup";
 import { createTestRepository } from "~/test/helpers/repository";
 import { createTestVolume } from "~/test/helpers/volume";
+
+beforeEach(useTestController);
 
 afterEach(() => {
 	vi.restoreAllMocks();
@@ -33,14 +36,12 @@ const connectAgent = async (organizationId: string) => {
 	const environment = config.environment;
 	config.environment = "development";
 	vi.spyOn(config, "flags", "get").mockReturnValue({ ...config.flags, enableRemoteAgents: true });
-	const controller = getAgentController();
+	const { controller } = getAgentRuntimeState();
 	const listener = listenForRemoteAgents(controller, 0);
 	onTestFinished(async () => {
 		config.environment = environment;
-		await Effect.runPromise(controller.stop);
 		await listener.stop();
 	});
-	await Effect.runPromise(controller.start);
 	const Socket = globalThis.WebSocket as unknown as {
 		new (url: string, options: Bun.WebSocketOptions): Bun.WebSocket;
 	};

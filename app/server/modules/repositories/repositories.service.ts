@@ -487,28 +487,34 @@ const getSnapshotDetailsWithRestorePlan = async (shortId: ShortId, snapshotId: s
 	return { snapshot, restore };
 };
 
-const checkHealth = async (shortId: ShortId) => {
+const checkHealth = async (shortId: ShortId, signal?: AbortSignal) => {
 	const repository = await requireRepository(shortId);
 
-	return repoMutex.withExclusive(repository, "check", async () => {
-		const { hasErrors, error } = await runEffectPromise(repositoryRestic(repository).check());
+	return repoMutex.withExclusive(
+		repository,
+		"check",
+		async () => {
+			const { hasErrors, error } = await runEffectPromise(repositoryRestic(repository).check(signal));
+			signal?.throwIfAborted();
 
-		await db
-			.update(repositoriesTable)
-			.set({
-				status: hasErrors ? "error" : "healthy",
-				lastChecked: Date.now(),
-				lastError: error,
-			})
-			.where(
-				and(
-					eq(repositoriesTable.id, repository.id),
-					eq(repositoriesTable.organizationId, repository.organizationId),
-				),
-			);
+			await db
+				.update(repositoriesTable)
+				.set({
+					status: hasErrors ? "error" : "healthy",
+					lastChecked: Date.now(),
+					lastError: error,
+				})
+				.where(
+					and(
+						eq(repositoriesTable.id, repository.id),
+						eq(repositoriesTable.organizationId, repository.organizationId),
+					),
+				);
 
-		return { lastError: error };
-	});
+			return { lastError: error };
+		},
+		signal,
+	);
 };
 
 const startDoctor = async (shortId: ShortId) => {

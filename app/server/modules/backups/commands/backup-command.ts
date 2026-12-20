@@ -23,9 +23,12 @@ import { createForgetCommand } from "./forget-command";
 type BackupCommandParams = {
 	context: BackupContext;
 	manual: boolean;
+	shutdownSignal?: AbortSignal;
 };
 
 type BackupTaskResult = Extract<TaskResult, { kind: "backup" }>;
+
+class BackupDeferred extends TaskCancelledError<BackupTaskResult> {}
 
 const runPostBackupMaintenance = async (ctx: BackupContext) => {
 	const scheduleId = ctx.schedule.id;
@@ -90,6 +93,10 @@ const executeBackup = async (
 			}
 			throw new TaskFailedError(toMessage(executionResult.error));
 		}
+		case "busy":
+			signal.throwIfAborted();
+			if (params.manual) throw new TaskFailedError(executionResult.error);
+			throw new BackupDeferred(executionResult.error);
 		case "failed":
 			throw new TaskFailedError(toMessage(executionResult.error));
 		case "cancelled": {
@@ -156,10 +163,11 @@ export const createBackupCommand = (params: BackupCommandParams) => {
 				schedule: ctx.schedule,
 			});
 
-			void runTaskLifecycle<BackupTaskResult>({
+			const completion = runTaskLifecycle<BackupTaskResult>({
 				taskId: task.id,
 				label: "backup task",
 				cancellable: true,
+				shutdownSignal: params.shutdownSignal,
 				withResources: async (signal, run) => {
 					await scheduleStatusUpdate;
 					return repoMutex.withShared(ctx.repository, `backup:${ctx.volume.name}`, run, signal);
@@ -181,8 +189,16 @@ export const createBackupCommand = (params: BackupCommandParams) => {
 				beforeFail: async (errorMessage) => {
 					await handleBackupFailure(scheduleId, ctx.organizationId, errorMessage, manual, ctx);
 				},
-				beforeCancel: async (errorMessage) => {
-					await handleBackupCancellation(scheduleId, ctx.organizationId, errorMessage);
+				beforeCancel: async (reason) => {
+					if (reason instanceof BackupDeferred) {
+						await scheduleQueries.updateStatus(scheduleId, ctx.organizationId, {
+							status: "deferred",
+							schedule: ctx.schedule,
+							error: reason.message,
+						});
+						return;
+					}
+					await handleBackupCancellation(scheduleId, ctx.organizationId, reason.message);
 				},
 				onSucceeded: async (_task, result) => {
 					await finalizeSuccessfulBackup(ctx, result.exitCode, result.result, result.warningDetails);
@@ -197,7 +213,7 @@ export const createBackupCommand = (params: BackupCommandParams) => {
 				progressBuffer.dispose();
 			});
 
-			return { taskId: task.id, status: "started" as const };
+			return { taskId: task.id, status: "started" as const, completion };
 		},
 	};
 };

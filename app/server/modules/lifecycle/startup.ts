@@ -1,5 +1,5 @@
 import { CleanupDanglingVolumeMountsJob } from "../../jobs/cleanup-dangling";
-import { Scheduler } from "../../core/scheduler";
+import type { Scheduler } from "../../core/scheduler";
 import { db } from "../../db/db";
 import { logger } from "@zerobyte/core/node";
 import { volumeService } from "../volumes/volume.service";
@@ -66,25 +66,23 @@ const ensureLatestConfigurationSchema = async () => {
 export const prepareStartup = async (bootstrapStartedAt?: number) => {
 	cache.clear();
 
-	let staleTasks: ReturnType<typeof taskStore.markActiveStale> = [];
 	try {
 		pruneExpiredMirrorStatus();
-		staleTasks = taskStore.markActiveStale({
+	} catch (error) {
+		logger.warn(`Failed to prune expired mirror status: ${toMessage(error)}`);
+	}
+
+	const staleTasks = db.transaction((tx) => {
+		const tasks = taskStore.markActiveStaleInTransaction(tx, {
 			error: RESTART_TASK_ERROR,
 			createdBefore: bootstrapStartedAt,
 		});
-		if (staleTasks.length > 0) {
-			logger.warn(`Marked ${staleTasks.length} active task(s) stale during startup`);
-		}
-	} catch (err) {
-		logger.error(`Failed to mark stale tasks on startup: ${toMessage(err)}`);
-	}
-
-	await backupsService.recoverInterruptedBackups(staleTasks, bootstrapStartedAt).catch((err) => {
-		logger.error(`Failed to recover interrupted backup schedules on startup: ${err.message}`);
+		backupsService.recoverInterruptedBackups(tx, tasks, bootstrapStartedAt);
+		return tasks;
 	});
 
-	await Scheduler.clear();
+	for (const task of staleTasks) taskStore.publishHistoryChanged(task);
+	if (staleTasks.length) logger.warn(`Marked ${staleTasks.length} active task(s) stale during startup`);
 
 	await syncProvisionedResources(config.provisioningPath).catch((error) => {
 		logger.error(`Provisioning sync failed: ${toMessage(error)}`);
@@ -126,12 +124,12 @@ export const prepareStartup = async (bootstrapStartedAt?: number) => {
 	}
 };
 
-export const activateScheduledJobs = async () => {
-	await Scheduler.start();
+export const activateScheduledJobs = async (scheduler: Scheduler) => {
+	await scheduler.start();
 
-	Scheduler.build(CleanupDanglingVolumeMountsJob).schedule("*/5 * * * *");
-	Scheduler.build(VolumeHealthCheckJob).schedule("*/30 * * * *");
-	Scheduler.build(RepositoryHealthCheckJob).schedule("50 12 * * *");
-	Scheduler.build(BackupExecutionJob).schedule("* * * * *");
-	Scheduler.build(VolumeAutoRemountJob).schedule("*/5 * * * *");
+	scheduler.build(CleanupDanglingVolumeMountsJob).schedule("*/5 * * * *");
+	scheduler.build(VolumeHealthCheckJob).schedule("*/30 * * * *");
+	scheduler.build(RepositoryHealthCheckJob).schedule("50 12 * * *");
+	scheduler.build(BackupExecutionJob).schedule("* * * * *");
+	scheduler.build(VolumeAutoRemountJob).schedule("*/5 * * * *");
 };

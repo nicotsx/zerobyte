@@ -6,6 +6,7 @@ type SavedTiming = TimingRevision &
 
 export type BackupTransition =
 	| { status: "in_progress"; schedule: TimingRevision }
+	| { status: "deferred"; schedule: TimingRevision; error: string }
 	| { status: "success" | "warning"; schedule: TimingRevision; error: string | null }
 	| { status: "error"; schedule: TimingRevision | undefined; error: string; manual: boolean }
 	| { status: "cancelled"; error: string; recordTime: boolean };
@@ -24,6 +25,7 @@ export function planBackupTiming(
 	if (current.timingRevision !== transition.schedule.timingRevision) {
 		return transition.status === "in_progress" ? unchanged : finished;
 	}
+	if (transition.status === "deferred") return { ...unchanged, nextBackupAt: null };
 	if (transition.status === "in_progress") return { ...unchanged, nextBackupAt: nextRun };
 	if (transition.status === "error" && transition.manual) return finished;
 	const retryAt = now + current.retryDelay;

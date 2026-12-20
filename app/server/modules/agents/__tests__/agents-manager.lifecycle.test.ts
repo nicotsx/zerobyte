@@ -1,100 +1,171 @@
 import { Effect } from "effect";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { fromAny } from "@total-typescript/shoehorn";
-import type { ProcessWithAgentRuntime } from "../helpers/runtime-state";
+import { afterEach, expect, test, vi } from "vitest";
+import { createApplicationHost } from "../../../runtime/application";
+import { fromPartial } from "@total-typescript/shoehorn";
+import { agentManager, getAgentController } from "../agents-manager";
+import { agentConnectionsLayer } from "../controller/layer";
+import { AgentState, getAgentRuntimeState } from "../helpers/runtime-state";
 
-const createAgentController = vi.hoisted(() => vi.fn());
+const mocks = vi.hoisted(() => ({
+	start: vi.fn(async () => undefined),
+	stop: vi.fn(async () => undefined),
+}));
 
-vi.mock("../controller/server", () => ({ createAgentController }));
+vi.mock("../controller/registry", () => ({
+	createAgentController: () => ({
+		start: Effect.promise(mocks.start),
+		stop: Effect.promise(mocks.stop),
+		sendBackup: () => Effect.succeed(true),
+		cancelBackup: vi.fn(() => Effect.succeed(true)),
+	}),
+}));
 
-const processWithAgentRuntime = process as ProcessWithAgentRuntime;
-
-const deferred = <Value>() => {
-	let resolve!: (value: Value) => void;
-	const promise = new Promise<Value>((resolvePromise) => {
-		resolve = resolvePromise;
-	});
-
-	return { promise, resolve };
-};
-
-beforeEach(() => {
-	vi.resetModules();
-	createAgentController.mockReset();
-	delete processWithAgentRuntime.__zerobyteAgentRuntime;
-});
+const host = createApplicationHost(agentConnectionsLayer);
+const backup = { agentId: "local", scheduleId: 42, jobId: "job-1", scheduleShortId: "schedule-1", onProgress: vi.fn() };
 
 afterEach(() => {
-	delete processWithAgentRuntime.__zerobyteAgentRuntime;
-	vi.restoreAllMocks();
+	vi.clearAllMocks();
 });
 
-test("creates one controller and runs start and stop transitions in invocation order", async () => {
-	const firstStart = deferred<void>();
-	const transitions: string[] = [];
-	let starts = 0;
+test("a fresh runtime waits for the previous controller to finish closing", async () => {
+	const stopping = Promise.withResolvers<undefined>();
+	mocks.stop.mockReturnValueOnce(stopping.promise);
+	const first = await host.acquire();
+	const closing = first.release();
+	const restarting = host.acquire();
 
-	createAgentController.mockReturnValue(
-		fromAny({
-			start: Effect.promise(async () => {
-				starts += 1;
-				if (starts === 1) await firstStart.promise;
-				transitions.push("start");
-			}),
-			stop: Effect.sync(() => transitions.push("stop")),
-		}),
-	);
-
-	const { getAgentController } = await import("../agents-manager");
-	const { startAgentController, stopAgentController } = await import("../lifecycle");
-
-	const start = startAgentController();
-	const stop = stopAgentController();
-	const restart = startAgentController();
-
-	await vi.waitFor(() => expect(starts).toBe(1));
-	expect(transitions).toEqual([]);
-
-	firstStart.resolve();
-	await Promise.all([start, stop, restart]);
-
-	expect(transitions).toEqual(["start", "stop", "start"]);
-	expect(createAgentController).toHaveBeenCalledOnce();
-	expect(getAgentController()).toBe(getAgentController());
-	await stopAgentController();
+	await vi.waitFor(() => expect(mocks.stop).toHaveBeenCalledOnce());
+	expect(mocks.start).toHaveBeenCalledOnce();
+	stopping.resolve(undefined);
+	await closing;
+	const second = await restarting;
+	expect(second.run(getAgentController)).not.toBe(first.run(getAgentController));
+	expect(mocks.start).toHaveBeenCalledTimes(2);
+	await second.release();
 });
 
-test("a failed start rejects its caller without blocking later transitions", async () => {
-	const start = vi
-		.fn()
-		.mockReturnValueOnce(Effect.fail(new Error("start failed")))
-		.mockReturnValue(Effect.void);
+test("a failed start rejects its callers and allows a new application", async () => {
+	mocks.start.mockRejectedValueOnce(new Error("start failed"));
+	const attempts = [host.acquire(), host.acquire()];
+	await Promise.all(attempts.map((attempt) => expect(attempt).rejects.toThrow("start failed")));
+	expect(mocks.start).toHaveBeenCalledOnce();
 
-	createAgentController.mockReturnValue(
-		fromAny({
-			start: Effect.suspend(() => start()),
-			stop: Effect.void,
-		}),
-	);
-
-	const { startAgentController, stopAgentController } = await import("../lifecycle");
-
-	await expect(startAgentController()).rejects.toThrow("start failed");
-	await expect(startAgentController()).resolves.toBeUndefined();
-	await expect(stopAgentController()).resolves.toBeUndefined();
+	const app = await host.acquire();
+	expect(mocks.start).toHaveBeenCalledTimes(2);
+	await app.release();
 });
 
-test("the live runtime and active work survive a module reload", async () => {
-	const firstModule = await import("../helpers/runtime-state");
-	const first = firstModule.getAgentRuntimeState();
-
-	first.activeBackupScheduleIdsByJobId.set("job-1", 42);
+test("reloads share connections and active runs until the last owner closes", async () => {
+	const first = await host.acquire();
+	const agents = getAgentRuntimeState();
+	void agents.registerBackup(backup);
+	expect(first.run(getAgentController)).toBe(agents.controller);
+	expect(await first.runPromise(AgentState)).toBe(agents);
 
 	vi.resetModules();
+	const reloaded = await import("../helpers/runtime-state");
+	const second = await host.acquire();
+	expect(await second.runPromise(AgentState)).toBe(agents);
+	expect(mocks.start).toHaveBeenCalledOnce();
+	await Promise.all([first.release(), first.release()]);
+	expect(mocks.stop).not.toHaveBeenCalled();
+	expect(reloaded.getAgentRuntimeState()).toBe(agents);
+	expect(reloaded.getAgentRuntimeState().hasActiveBackup("local")).toBe(true);
 
-	const secondModule = await import("../helpers/runtime-state");
-	const second = secondModule.getAgentRuntimeState();
+	await second.release();
+	expect(mocks.stop).toHaveBeenCalledOnce();
+	expect(getAgentRuntimeState).toThrow("Agent runtime is unavailable");
+});
 
-	expect(second).toBe(first);
-	expect(second.activeBackupScheduleIdsByJobId.get("job-1")).toBe(42);
+test("late Promise work cannot reach a replacement application's runs", async () => {
+	const first = await host.acquire();
+	void first.run(getAgentRuntimeState).registerBackup(backup);
+	const next = Promise.withResolvers<void>();
+	const pending = first.run(async () => {
+		await next.promise;
+		getAgentRuntimeState().clearActiveBackupRun(backup.jobId);
+	});
+
+	await first.release();
+	const second = await host.acquire();
+	const state = await second.runPromise(AgentState);
+	void state.registerBackup(backup);
+	next.resolve();
+	await pending;
+
+	expect(state.hasActiveBackup("local")).toBe(true);
+	await second.release();
+});
+
+test("Promise callbacks started by an Effect keep their original agent state after disposal", async () => {
+	const first = await host.acquire();
+	const original = await first.runPromise(AgentState);
+	const started = Promise.withResolvers<void>();
+	const resume = Promise.withResolvers<void>();
+	const observed = Promise.withResolvers<AgentState["Service"]>();
+	const pending = first
+		.runPromise(
+			Effect.promise(async () => {
+				started.resolve();
+				await resume.promise;
+				observed.resolve(getAgentRuntimeState());
+			}),
+		)
+		.catch(() => undefined);
+	await started.promise;
+	await first.release();
+	const second = await host.acquire();
+	try {
+		resume.resolve();
+		await pending;
+		expect(await observed.promise).toBe(original);
+		expect(getAgentRuntimeState()).not.toBe(original);
+	} finally {
+		await second.release();
+	}
+});
+
+test("late cancellations and disconnect events affect only the controller that dispatched the job", async () => {
+	const start = (signal: AbortSignal) =>
+		agentManager.runBackup("local", {
+			scheduleId: 42,
+			payload: fromPartial({ jobId: "job-1", scheduleId: "schedule-1" }),
+			signal,
+			onProgress: vi.fn(),
+		});
+	const disconnected = { type: "agent.disconnected", agentId: "local", agentName: "Local" } as const;
+	const first = await host.acquire();
+	const original = await first.runPromise(AgentState);
+	const abort = new AbortController();
+	const oldRun = start(abort.signal);
+	await first.release();
+
+	const second = await host.acquire();
+	const replacement = await second.runPromise(AgentState);
+	const newRun = start(new AbortController().signal);
+	try {
+		abort.abort();
+		expect(original.controller.cancelBackup).toHaveBeenCalledOnce();
+		expect(replacement.controller.cancelBackup).not.toHaveBeenCalled();
+		original.handleAgentManagerEvent(disconnected);
+		await expect(oldRun).resolves.toMatchObject({ status: "cancelled" });
+		expect(replacement.hasActiveBackup("local")).toBe(true);
+	} finally {
+		replacement.handleAgentManagerEvent(disconnected);
+		await newRun;
+		await second.release();
+	}
+});
+
+test("a separate host cannot silently borrow an already active controller", async () => {
+	const app = await host.acquire();
+	try {
+		const other = createApplicationHost(agentConnectionsLayer);
+		await expect(other.acquire()).rejects.toThrow("An agent runtime is already active");
+		expect(getAgentRuntimeState()).toBe(await app.runPromise(AgentState));
+		expect(mocks.start).toHaveBeenCalledOnce();
+		expect(mocks.stop).not.toHaveBeenCalled();
+	} finally {
+		await app.release();
+	}
 });

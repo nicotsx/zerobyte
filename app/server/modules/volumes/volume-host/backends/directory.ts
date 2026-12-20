@@ -2,7 +2,14 @@ import * as fs from "node:fs/promises";
 import type { BackendConfig } from "@zerobyte/contracts/volumes";
 import { logger } from "@zerobyte/core/node";
 import { toMessage } from "@zerobyte/core/utils";
+import { OPERATION_TIMEOUT } from "../constants";
+import { withTimeout } from "../timeout";
 import type { VolumeBackend } from "../types";
+
+const probeDirectory = async (path: string) => {
+	await fs.access(path);
+	return fs.stat(path);
+};
 
 const checkHealth = async (config: BackendConfig) => {
 	if (config.backend !== "directory") {
@@ -10,8 +17,7 @@ const checkHealth = async (config: BackendConfig) => {
 	}
 
 	try {
-		await fs.access(config.path);
-		const stats = await fs.stat(config.path);
+		const stats = await withTimeout(probeDirectory(config.path), OPERATION_TIMEOUT, "Directory health check");
 
 		if (!stats.isDirectory()) {
 			return { status: "error" as const, error: "Path is not a directory" };

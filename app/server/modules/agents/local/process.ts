@@ -10,9 +10,13 @@ import { AGENT_BUNDLE_PATH } from "../constants";
 const GRACEFUL_EXIT_MS = 6_000;
 const FORCED_EXIT_MS = 4_000;
 
-type LocalAgentState = { localAgent: ChildProcess | null };
+export type LocalAgentState = { localAgent: ChildProcess | null };
 
-const observeLocalAgentExit = (child: ChildProcess, resume: (result: Effect.Effect<void, Error>) => void) => {
+const observeLocalAgentExit = (
+	child: ChildProcess,
+	resume: (result: Effect.Effect<void, Error>) => void,
+	onError: "fail" | "wait" = "fail",
+) => {
 	const cleanup = () => {
 		child.off("exit", finish);
 		child.off("close", finish);
@@ -24,6 +28,7 @@ const observeLocalAgentExit = (child: ChildProcess, resume: (result: Effect.Effe
 		resume(Effect.void);
 	};
 	const fail = (error: Error) => {
+		if (onError === "wait") return;
 		cleanup();
 		resume(Effect.fail(error));
 	};
@@ -33,10 +38,20 @@ const observeLocalAgentExit = (child: ChildProcess, resume: (result: Effect.Effe
 	} else {
 		child.once("exit", finish);
 		child.once("close", finish);
-		child.once("error", fail);
+		child.on("error", fail);
 	}
 
 	return cleanup;
+};
+
+export const awaitWorkerExit = async (worker: LocalAgentState) => {
+	const child = worker.localAgent;
+	if (!child) return;
+
+	await new Promise<void>((resolve) => {
+		observeLocalAgentExit(child, () => resolve(), "wait");
+	});
+	worker.localAgent = null;
 };
 
 export const waitForLocalAgentExit = (child: ChildProcess) =>
@@ -96,6 +111,9 @@ export const spawnLocalAgentProcess = (runtime: LocalAgentState, controllerUrl: 
 					detached: process.platform !== "win32",
 				});
 				runtime.localAgent = child;
+				child.once("close", () => {
+					if (runtime.localAgent === child) runtime.localAgent = null;
+				});
 
 				child.stdout?.on("data", (data: Buffer) => {
 					const line = data.toString().trim();

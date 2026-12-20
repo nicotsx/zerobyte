@@ -46,7 +46,10 @@ const loadCleanup = async (
 		},
 	}));
 
-	vi.doMock("../constants", () => ({ VOLUME_MOUNT_BASE: volumeRoot }));
+	vi.doMock("../constants", async () => ({
+		...(await vi.importActual<typeof import("../constants")>("../constants")),
+		VOLUME_MOUNT_BASE: volumeRoot,
+	}));
 	vi.doMock("~/server/core/constants", async () => ({
 		...(await vi.importActual<typeof import("~/server/core/constants")>("~/server/core/constants")),
 		VOLUME_MOUNT_BASE: volumeRoot,
@@ -504,4 +507,70 @@ test("retries an orphan on the next cleanup after unmount fails", async () => {
 
 	expect(unmountedPaths).toEqual([mountPath, mountPath]);
 	await expect(fs.access(volumeDir)).rejects.toThrow();
+});
+
+test("scheduler cancellation abandons a blocked inspection without a late unmount", async () => {
+	const reading = Promise.withResolvers<void>();
+	const probe = Promise.withResolvers<{ mountPoint: string; fstype: string }[]>();
+	let reads = 0;
+	const setup = await loadCleanup(async () => {
+		if (++reads === 1) return [];
+		reading.resolve();
+		return probe.promise;
+	});
+	const mountPath = path.join(setup.volumeRoot, "orphan01", "_data");
+	await fs.mkdir(mountPath, { recursive: true });
+	const { CleanupDanglingVolumeMountsJob } = await import("../../../../jobs/cleanup-dangling");
+	const shutdown = new AbortController();
+	const running = new CleanupDanglingVolumeMountsJob().run({ signal: shutdown.signal, track: vi.fn() });
+	try {
+		await reading.promise;
+		shutdown.abort();
+		await running;
+	} finally {
+		probe.resolve([{ mountPoint: mountPath, fstype: "nfs4" }]);
+	}
+	await new Promise((resolve) => setImmediate(resolve));
+	expect(setup.unmountedPaths).toEqual([]);
+	await expect(fs.access(mountPath)).resolves.toBeNull();
+});
+
+test("shutdown inspection has a deadline even without a scheduler signal", async () => {
+	const probe = Promise.withResolvers<never>();
+	const { cleanupDanglingVolumeMountDirectories } = await loadCleanup(() => probe.promise);
+	vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+	try {
+		const result = expect(cleanupDanglingVolumeMountDirectories()).rejects.toThrow("inspection timed out");
+		await vi.advanceTimersByTimeAsync(5000);
+		await result;
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
+test("cancellation joins an in-flight unmount and skips subsequent directory removal", async () => {
+	const started = Promise.withResolvers<void>();
+	const unmount = Promise.withResolvers<void>();
+	const mounts: { mountPoint: string; fstype: string }[] = [];
+	const setup = await loadCleanup(
+		async () => mounts,
+		async () => {
+			started.resolve();
+			await unmount.promise;
+			mounts.length = 0;
+		},
+	);
+	const mountPath = path.join(setup.volumeRoot, "orphan01", "_data");
+	await fs.mkdir(mountPath, { recursive: true });
+	mounts.push({ mountPoint: mountPath, fstype: "nfs4" });
+	const shutdown = new AbortController();
+	const settled = vi.fn();
+	const running = setup.cleanupDanglingVolumeMountDirectories(shutdown.signal).finally(settled);
+	await started.promise;
+	shutdown.abort(new Error("shutdown"));
+	await new Promise((resolve) => setImmediate(resolve));
+	expect(settled).not.toHaveBeenCalled();
+	unmount.resolve();
+	await expect(running).rejects.toThrow("shutdown");
+	await expect(fs.access(mountPath)).resolves.toBeNull();
 });

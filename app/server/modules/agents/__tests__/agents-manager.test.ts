@@ -3,8 +3,6 @@ import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { Effect } from "effect";
-import { createAgentRuntimeState } from "../helpers/runtime-state";
-import type { ProcessWithAgentRuntime } from "../helpers/runtime-state";
 
 const spawnMock = vi.fn();
 const deriveLocalAgentTokenMock = vi.fn(async () => "local-agent-token");
@@ -12,12 +10,15 @@ const deriveLocalAgentTokenMock = vi.fn(async () => "local-agent-token");
 vi.mock("node:child_process", () => ({ spawn: spawnMock }));
 vi.mock("../helpers/tokens", () => ({ deriveLocalAgentToken: deriveLocalAgentTokenMock }));
 
-let startAgentController: (typeof import("../lifecycle"))["startAgentController"];
-let startLocalAgent: (typeof import("../lifecycle"))["startLocalAgent"];
-let stopLocalAgent: (typeof import("../lifecycle"))["stopLocalAgent"];
-let stopAgentController: (typeof import("../lifecycle"))["stopAgentController"];
+let app: Awaited<ReturnType<typeof import("~/test/helpers/agent-lifecycle").startTestAgents>>;
+let released = false;
 
-const processWithAgentRuntime = process as ProcessWithAgentRuntime;
+const startLocalAgent = () => app.startLocalAgent();
+const stopLocalAgent = () => app.stopLocalAgent();
+const stopAgentController = () => {
+	released = true;
+	return app.release();
+};
 
 const deferred = <Value>() => {
 	let resolve!: (value: Value) => void;
@@ -48,6 +49,22 @@ const waitForAgentReady = vi.fn(async (): Promise<boolean> => true);
 const stopListener = vi.fn(async () => undefined);
 const stopController = vi.fn(async () => undefined);
 
+const startAgentController = async () => {
+	const registry = await import("../controller/registry");
+	vi.spyOn(registry, "createAgentController").mockReturnValue(
+		fromPartial({
+			stop: Effect.promise(() => stopController()),
+			start: Effect.void,
+			isRunning: () => true,
+			disconnect: () => Effect.succeed(true),
+			waitForReady: () => Effect.promise(() => waitForAgentReady()),
+		}),
+	);
+	const { startTestAgents } = await import("~/test/helpers/agent-lifecycle");
+	app = await startTestAgents();
+	released = false;
+};
+
 beforeEach(async () => {
 	vi.resetModules();
 	deriveLocalAgentTokenMock.mockReset();
@@ -56,24 +73,11 @@ beforeEach(async () => {
 	stopListener.mockClear();
 	vi.spyOn(Bun, "serve").mockReturnValue(fromPartial({ port: 4567, stop: stopListener }));
 	stopController.mockReset().mockResolvedValue(undefined);
-	processWithAgentRuntime.__zerobyteAgentRuntime = {
-		...createAgentRuntimeState(),
-		controller: fromPartial({
-			stop: Effect.promise(() => stopController()),
-			start: Effect.void,
-			isRunning: () => true,
-			disconnect: () => Effect.succeed(true),
-			waitForReady: () => Effect.promise(() => waitForAgentReady()),
-		}),
-	};
-	({ startAgentController, startLocalAgent, stopAgentController, stopLocalAgent } = await import("../lifecycle"));
 	await startAgentController();
 });
 
 afterEach(async () => {
-	await stopLocalAgent();
-	await stopAgentController();
-	delete processWithAgentRuntime.__zerobyteAgentRuntime;
+	if (!released) await stopAgentController();
 	spawnMock.mockReset();
 	vi.restoreAllMocks();
 	vi.useRealTimers();
@@ -218,7 +222,7 @@ test.each(["exit", "close"])(
 	},
 );
 
-test("shares pending startup and the supervisor across module reloads", async () => {
+test("concurrent callers share pending startup and the supervisor", async () => {
 	const token = deferred<string>();
 	const child = createFakeChild();
 	deriveLocalAgentTokenMock.mockReturnValueOnce(token.promise);
@@ -226,36 +230,29 @@ test("shares pending startup and the supervisor across module reloads", async ()
 
 	const firstStart = startLocalAgent();
 	await vi.waitFor(() => expect(deriveLocalAgentTokenMock).toHaveBeenCalledOnce());
-	vi.resetModules();
-	const reloaded = await import("../lifecycle");
-	const secondStart = reloaded.startLocalAgent();
+	const secondStart = startLocalAgent();
 	token.resolve("local-agent-token");
 	await Promise.all([firstStart, secondStart]);
-	await reloaded.startLocalAgent();
+	await startLocalAgent();
 
 	expect(spawnMock).toHaveBeenCalledOnce();
-	await reloaded.stopLocalAgent();
+	await stopLocalAgent();
 	expect(child.kill).toHaveBeenCalledOnce();
 });
 
-test.each([false, true])(
-	"shutdown cancels delayed token generation without spawning (reloaded: %s)",
-	async (reload) => {
-		const token = deferred<string>();
-		deriveLocalAgentTokenMock.mockReturnValueOnce(token.promise);
+test("shutdown cancels delayed token generation without spawning", async () => {
+	const token = deferred<string>();
+	deriveLocalAgentTokenMock.mockReturnValueOnce(token.promise);
 
-		const starting = expect(startLocalAgent()).rejects.toThrow("startup was interrupted by shutdown");
-		await vi.waitFor(() => expect(deriveLocalAgentTokenMock).toHaveBeenCalledOnce());
-		if (reload) vi.resetModules();
-		const stop = reload ? (await import("../lifecycle")).stopLocalAgent : stopLocalAgent;
-		await stop();
-		await starting;
+	const starting = expect(startLocalAgent()).rejects.toThrow("startup was interrupted by shutdown");
+	await vi.waitFor(() => expect(deriveLocalAgentTokenMock).toHaveBeenCalledOnce());
+	await stopLocalAgent();
+	await starting;
 
-		token.resolve("local-agent-token");
-		await Promise.resolve();
-		expect(spawnMock).not.toHaveBeenCalled();
-	},
-);
+	token.resolve("local-agent-token");
+	await Promise.resolve();
+	expect(spawnMock).not.toHaveBeenCalled();
+});
 
 test.each(["not-ready", "readiness-error", "exit"])("cleans up failed initial startup: %s", async (mode) => {
 	const child = createFakeChild();
@@ -404,7 +401,7 @@ test("shutdown interrupts an existing worker's pending reconnect", async () => {
 test("rejects startup without a running controller", async () => {
 	await stopAgentController();
 
-	await expect(startLocalAgent()).rejects.toThrow("Cannot start the local agent before the controller");
+	await expect(startLocalAgent()).rejects.toThrow("startup was interrupted by shutdown");
 	expect(spawnMock).not.toHaveBeenCalled();
 });
 
@@ -428,14 +425,15 @@ test("controller shutdown still closes the controller when worker termination ti
 	expect(spawnMock).toHaveBeenCalledOnce();
 });
 
-test("handles an asynchronous spawn error and permits a later startup", async () => {
+test.each([-2, null])("permits startup after a failed spawn closes with exitCode %s", async (exitCode) => {
 	const failedChild = createFakeChild();
+	failedChild.kill.mockImplementation(() => false);
 	const healthyChild = createFakeChild();
 	spawnMock
 		.mockImplementationOnce(() => {
 			queueMicrotask(() => {
 				failedChild.emit("error", new Error("spawn ENOENT"));
-				failedChild.exitCode = -2;
+				failedChild.exitCode = exitCode;
 				failedChild.emit("close", -2, null);
 			});
 			return failedChild;
@@ -443,6 +441,7 @@ test("handles an asynchronous spawn error and permits a later startup", async ()
 		.mockReturnValueOnce(healthyChild);
 
 	await expect(startLocalAgent()).rejects.toThrow("spawn ENOENT");
+	expect(failedChild.exitCode).toBe(exitCode);
 	await startLocalAgent();
 
 	expect(spawnMock).toHaveBeenCalledTimes(2);

@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { withTimeout } from "../timeout";
+import { drainMountChanges, withMountChangeTimeout, withTimeout } from "../timeout";
 
 afterEach(() => {
 	vi.useRealTimers();
@@ -35,3 +35,26 @@ test.each(["0", "1", "255"])(
 		await Promise.all([assertion, vi.advanceTimersByTimeAsync(61_000)]);
 	},
 );
+
+test("a timed-out mount stays visible to shutdown across Nitro module reloads", async () => {
+	vi.useFakeTimers();
+	const change = Promise.withResolvers<void>();
+	const timedOut = expect(withMountChangeTimeout(change.promise, 5000, "mount")).rejects.toMatchObject({
+		code: "ETIMEOUT",
+	});
+	await vi.advanceTimersByTimeAsync(5000);
+	await timedOut;
+	vi.resetModules();
+	const reloaded = await import("../timeout");
+	const done = vi.fn();
+	const draining = reloaded.drainMountChanges().then(done);
+	try {
+		await vi.advanceTimersByTimeAsync(0);
+		expect(done).not.toHaveBeenCalled();
+	} finally {
+		change.resolve();
+		await draining;
+	}
+	expect(done).toHaveBeenCalledOnce();
+	await drainMountChanges();
+});
