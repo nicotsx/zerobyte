@@ -6,6 +6,7 @@ import waitForExpect from "wait-for-expect";
 import { fromPartial } from "@total-typescript/shoehorn";
 import {
 	createAgentMessage,
+	decodeResticFailure,
 	parseControllerMessage,
 	parseAgentMessage,
 	RESTIC_COMMAND_RESULT_CHUNK_SIZE,
@@ -155,6 +156,30 @@ test("keeps surrogate pairs intact across chunk boundaries", async () => {
 	expect(reassemble(payloads)).toEqual(result);
 });
 
+test("built-in delete failures preserve bounded, redacted diagnostics across the wire", async () => {
+	const detail = "Fatal: unexpected HTTP response (403): https://alice:secret@example.com password=abc";
+	vi.spyOn(resticServer, "createRestic").mockReturnValue(
+		fromPartial({ deleteSnapshots: () => Effect.fail(new ResticError(1, detail + " ".repeat(5000))) }),
+	);
+	const { context, runningJobs, resultPayloads } = createContext();
+	context.builtinLocal = true;
+	const payload = createRunPayload({
+		repositoryConfig: { backend: "local", path: "/repository" },
+		command: { name: "restic.deleteSnapshots", snapshotIds: ["snap123"] },
+	});
+	await runCommand(payload, context, runningJobs);
+	const [response] = resultPayloads();
+	if (response?.status !== "error") throw new Error("Expected delete failure");
+	expect(response.details).toHaveLength(4096);
+	expect(response.details).not.toContain("secret");
+	expect(response.details).not.toContain("abc");
+	expect(decodeResticFailure(response, true)).toMatchObject({
+		name: "ResticError",
+		code: 1,
+		details: expect.stringContaining("Fatal: unexpected HTTP response (403)"),
+	});
+});
+
 test("maps restic failures to an error carrying the exit code without raw details", async () => {
 	vi.spyOn(resticServer, "createRestic").mockReturnValue(
 		fromPartial({ stats: () => Effect.fail(new ResticError(12, "wrong key")) }),
@@ -294,6 +319,10 @@ test.each([
 		{ repositoryConfig: { backend: "local", trustedRootId: "repositories", path: "../outside" } },
 	],
 	["an unapproved root", { repositoryConfig: { backend: "local", trustedRootId: "missing", path: "repo" } }],
+	[
+		"a built-in copy on a remote machine",
+		{ command: { name: "restic.builtinCopy", destinationConfig: { backend: "local", path: "/backup" } } },
+	],
 	["a network repository", { repositoryConfig: { backend: "rest", url: "https://repo.test" } }],
 	[
 		"a repository outside every trusted root",
@@ -322,6 +351,42 @@ test.each([
 ])("rejects mirror destination $backend at the protocol boundary", (destinationConfig) => {
 	const payload = { ...createRunPayload(), command: { name: "restic.copy", destinationConfig, tag: "daily" } };
 	expect(parseControllerMessage(JSON.stringify({ type: "restic.command", payload }))?.success).toBe(false);
+});
+
+test("the built-in agent preserves network mirror options and progress", async () => {
+	const destinationConfig = { backend: "local", path: "/backup" } as const;
+	const copy = vi.fn((...args: Parameters<ReturnType<typeof resticServer.createRestic>["copy"]>) =>
+		Effect.sync(() => {
+			args[2].onMessage?.("copying");
+			return { success: true };
+		}),
+	);
+	vi.spyOn(resticServer, "createRestic").mockReturnValue(fromPartial({ copy }));
+	const payload = createRunPayload({
+		repositoryConfig: { backend: "rest", url: "https://source.test" },
+		command: {
+			name: "restic.builtinCopy",
+			destinationConfig,
+			customResticParams: ["--pack-size 64"],
+			snapshotIds: ["snapshot"],
+		},
+	});
+	const { context, runningJobs, resultPayloads } = createContext();
+	context.builtinLocal = true;
+	context.reportMirrorProgress = vi.fn();
+	await runCommand(payload, context, runningJobs);
+	expect(reassemble(resultPayloads())).toEqual({ success: true });
+	expect(context.reportMirrorProgress).toHaveBeenCalledWith(payload.commandId, "copying");
+	expect(copy).toHaveBeenCalledWith(
+		payload.repositoryConfig,
+		destinationConfig,
+		expect.objectContaining({
+			organizationId: "org-1",
+			snapshotIds: ["snapshot"],
+			customResticParams: ["--pack-size 64"],
+			signal: expect.any(AbortSignal),
+		}),
+	);
 });
 
 test("copies only from the resolved storage location with the requested snapshots", async () => {

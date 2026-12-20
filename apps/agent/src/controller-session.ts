@@ -4,6 +4,7 @@ import { Deferred, Effect, Exit, Queue, Scope } from "effect";
 import {
 	AGENT_PROTOCOL_VERSION,
 	createAgentMessage,
+	RESTIC_PROGRESS_MESSAGE_LIMIT,
 	parseControllerMessage,
 	type AgentCapabilities,
 	type AgentMessage,
@@ -71,6 +72,7 @@ export const createControllerSession = (
 		restoreSandboxIssue: probe?.kind === "unavailable" ? probe.issue : undefined,
 		agentVersion: process.env.ZEROBYTE_AGENT_VERSION ?? "dev",
 		resticVersion: options.resticVersion,
+		builtinRepositories: builtinLocal ? true : undefined,
 		restore: builtinLocal || restoreSandbox !== undefined,
 		restoreSandbox: restoreSandbox?.kind,
 		checkRestore: restoreSandbox ? true : undefined,
@@ -157,11 +159,12 @@ export const createControllerSession = (
 		return Effect.gen(function* () {
 			const wire = yield* Effect.try(() => createAgentMessage(message.type, message.payload));
 			const terminalJobMessage = /^(backup|restore)\.(completed|failed|cancelled)$/.test(message.type);
-			if (
-				!options.updateJobs ||
-				!(terminalJobMessage || (message.type === "restic.commandResult" && message.payload.status !== "chunk"))
-			)
+			const terminalResticResult =
+				message.type === "restic.commandResult" &&
+				(message.payload.status === "success" || message.payload.status === "error");
+			if (!options.updateJobs || !(terminalJobMessage || terminalResticResult)) {
 				return yield* Queue.offer(outboundQueue, { message, wire });
+			}
 
 			const sent = yield* Deferred.make<void>();
 			yield* Queue.offer(outboundQueue, { message, wire, sent });
@@ -192,6 +195,13 @@ export const createControllerSession = (
 		trustedRoots,
 		resticDeps: (password) => resticDeps(password, options.resticCommand, paths),
 		getRunningJob: (jobId) => Effect.sync(() => runningJobs.get(jobId)),
+		reportMirrorProgress: (commandId, text) => {
+			const message: AgentMessage = {
+				type: "restic.commandResult",
+				payload: { commandId, status: "progress", message: text.slice(0, RESTIC_PROGRESS_MESSAGE_LIMIT) },
+			};
+			Queue.offerUnsafe(outboundQueue, { message, wire: createAgentMessage(message.type, message.payload) });
+		},
 		offerOutbound,
 	};
 
@@ -267,7 +277,6 @@ export const createControllerSession = (
 				);
 
 				// Filesystem reads can wait on a mount; keep session control messages responsive.
-				// Child fibers are interrupted when this session's processor is interrupted.
 				if (parsed.data.type === "filesystem.command") {
 					yield* Effect.forkChild(handledCommand);
 				} else {

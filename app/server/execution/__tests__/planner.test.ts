@@ -28,11 +28,11 @@ describe("execution targets", () => {
 	});
 
 	test.each(["s3", "r2", "rest", "sftp", "azure", "gcs"] as const)(
-		"%s management stays on the server while data moves on the chosen agent",
+		"%s management runs on the built-in agent while data moves on the chosen agent",
 		(backend) => {
 			const repo = repository(backend);
 			expect(getRepositoryLocation(repo)).toEqual({ kind: "network", backend });
-			expect(requirePlan(planner.repository(repo))).toEqual(server);
+			expect(requirePlan(planner.repository(repo))).toEqual(agent("local"));
 			expect(requirePlan(planner.serverOperation(repo, "download"))).toEqual(server);
 			expect(requirePlan(planner.backup(organizationId, folder("nas"), repo))).toEqual(agent("nas"));
 			expect(requirePlan(planner.restore(repo, "desktop"))).toEqual(agent("desktop"));
@@ -67,7 +67,7 @@ describe("execution targets", () => {
 		const disk = { id: "disk", ...repository("local", "nas") };
 		const cloud = { id: "cloud", ...repository("s3") };
 		expect(requirePlan(planner.mirror(disk, cloud))).toEqual(agent("nas"));
-		expect(requirePlan(planner.mirror(cloud, { id: "server", ...repository("local") }))).toEqual(server);
+		expect(requirePlan(planner.mirror(cloud, { id: "server", ...repository("local") }))).toEqual(agent("local"));
 		expect(Result.isFailure(planner.mirror(cloud, disk))).toBe(true);
 		expect(Result.isFailure(planner.mirror(disk, { id: "server", ...repository("rclone") }))).toBe(true);
 		expect(Result.isFailure(planner.mirror(disk, { ...cloud, organizationId: "other" }))).toBe(true);
@@ -112,6 +112,19 @@ describe("installed execution capabilities", () => {
 		expect(Result.isFailure(remoteOnly.backup(organizationId, folder("nas"), repository("s3")))).toBe(true);
 		expect(Result.isFailure(remoteOnly.preflight([], [repository("local")]))).toBe(true);
 		expect(Result.isFailure(remoteOnly.serverOperation(repository("s3"), "download"))).toBe(true);
+	});
+
+	test("repository management works with server Restic disabled", () => {
+		const agents = createExecutionPlanner({
+			builtInAgent: true,
+			localVolumeHost: true,
+			serverRestic: false,
+			remoteAgents: true,
+		});
+		const repo = repository("s3");
+		expect(requirePlan(agents.repository(repo))).toEqual(agent("local"));
+		expect(Result.isFailure(agents.serverOperation(repo, "console"))).toBe(true);
+		expect(Result.isFailure(agents.serverOperation(repo, "download"))).toBe(true);
 	});
 
 	test("remote placements require remote execution support", () => {

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test } from "vitest";
 import { Effect } from "effect";
-import { stopLocalAgentProcess } from "../local/process";
+import { stopLocalAgentProcess, waitForLocalAgentTeardown } from "../local/process";
 
 test.skipIf(process.platform === "win32").each(["graceful", "forced", "already-exited"])(
 	"stops local worker descendants during %s shutdown",
@@ -41,7 +41,9 @@ test.skipIf(process.platform === "win32").each(["graceful", "forced", "already-e
 				await once(worker, "exit");
 			}
 
+			const teardown = Effect.runPromise(waitForLocalAgentTeardown(worker));
 			await Effect.runPromise(stopLocalAgentProcess(worker));
+			await teardown;
 
 			const lastActivity = await readFile(marker, "utf8");
 			await new Promise((resolve) => setTimeout(resolve, 100));

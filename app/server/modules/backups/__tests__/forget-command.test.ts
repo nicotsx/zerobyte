@@ -1,3 +1,4 @@
+import { useBuiltinRepositoryAgent } from "~/test/helpers/repository-agent";
 import { Effect } from "effect";
 import waitForExpect from "wait-for-expect";
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -9,6 +10,8 @@ import { TEST_ORG_ID } from "~/test/helpers/organization";
 import { createTestBackupSchedule } from "~/test/helpers/backup";
 import { createTestRepository } from "~/test/helpers/repository";
 import { createForgetCommand } from "../commands/forget-command";
+
+useBuiltinRepositoryAgent();
 
 const setup = () => {
 	const resticForgetMock = vi.fn(() => Effect.succeed({ success: true, data: null }));

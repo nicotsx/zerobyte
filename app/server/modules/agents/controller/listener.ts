@@ -7,12 +7,16 @@ import type { AgentController } from "./registry";
 export type AgentSocketHandler = Pick<AgentController, "isRunning" | "socket">;
 
 type ListenerOptions = {
+	getWorkerRetirement?: () => Effect.Effect<void> | undefined;
 	port: number;
 	path: string;
 	authorize: (request: Request) => Promise<AgentConnectionData | Response>;
 };
 
-export const listenForAgents = (controller: AgentSocketHandler, { port, path, authorize }: ListenerOptions) => {
+export const listenForAgents = (
+	controller: AgentSocketHandler,
+	{ port, path, authorize, getWorkerRetirement }: ListenerOptions,
+) => {
 	let stopped = false;
 	const accepting = () => !stopped && controller.isRunning();
 	const unavailable = () => new Response("Agent controller unavailable", { status: 503 });
@@ -32,7 +36,7 @@ export const listenForAgents = (controller: AgentSocketHandler, { port, path, au
 			if (!server.upgrade(request, { data })) return new Response("WebSocket upgrade failed", { status: 400 });
 		},
 		websocket: {
-			open: (ws) => socket.open(ws.data, ws),
+			open: (ws) => socket.open(ws.data, ws, getWorkerRetirement?.()),
 			message: (ws, message) => socket.message(ws.data, ws, typeof message === "string" ? message : null),
 			close: (ws) => socket.close(ws.data),
 		},

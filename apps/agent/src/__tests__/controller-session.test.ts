@@ -462,6 +462,7 @@ test.each([
 			if (!ready?.success || ready.data.type !== "agent.ready") throw new Error("Expected agent.ready");
 
 			expect(ready.data.payload.capabilities).toEqual({
+				...(builtinLocal && { builtinRepositories: true }),
 				agentVersion: process.env.ZEROBYTE_AGENT_VERSION ?? "dev",
 				resticVersion: "0.18.1",
 				restore,

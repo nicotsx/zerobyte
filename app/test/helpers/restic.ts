@@ -1,5 +1,5 @@
-export const generateBackupOutput = () => {
-	return JSON.stringify({
+export const generateBackupSummary = () =>
+	({
 		message_type: "summary",
 		files_new: 10,
 		files_changed: 5,
@@ -14,5 +14,6 @@ export const generateBackupOutput = () => {
 		total_bytes_processed: 2097152,
 		total_duration: 12.34,
 		snapshot_id: "abcd1234",
-	});
-};
+	}) as const;
+
+export const generateBackupOutput = () => JSON.stringify(generateBackupSummary());

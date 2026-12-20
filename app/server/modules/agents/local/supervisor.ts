@@ -1,4 +1,4 @@
-import { Cause, Effect, Exit, Fiber, Latch, Scope, Semaphore } from "effect";
+import { Cause, Deferred, Effect, Exit, Fiber, Latch, Scope, Semaphore } from "effect";
 import { logger } from "@zerobyte/core/node";
 import { toMessage } from "../../../utils/errors";
 import { LOCAL_AGENT_ID } from "../constants";
@@ -6,7 +6,13 @@ import { AgentState } from "../helpers/runtime-state";
 import { scopedAgentListener } from "../controller/listener";
 import type { AgentController } from "../controller/registry";
 import { listenForLocalAgent } from "./listener";
-import { type LocalAgentState, spawnLocalAgentProcess, stopLocalAgentProcess, waitForLocalAgentExit } from "./process";
+import {
+	type LocalAgentState,
+	spawnLocalAgentProcess,
+	stopLocalAgentProcess,
+	waitForLocalAgentExit,
+	waitForLocalAgentTeardown,
+} from "./process";
 
 type LocalController = Pick<AgentController, "waitForReady">;
 type Supervisor = { fiber: Fiber.Fiber<void, Error>; ready: Latch.Latch };
@@ -35,11 +41,25 @@ export const makeLocalAgentSupervisor = (worker: LocalAgentState) =>
 		const transition = Semaphore.makeUnsafe(1).withPermits(1);
 
 		let supervisor: Supervisor | undefined;
+		let retireWorker: Effect.Effect<void> | undefined;
 
 		const runWorker = (url: string, ready: Latch.Latch) =>
 			Effect.scoped(
 				Effect.gen(function* () {
+					yield* Effect.addFinalizer(() => controller.disconnect(LOCAL_AGENT_ID));
 					const child = yield* spawnLocalAgentProcess(worker, url);
+					const stopRequested = yield* Deferred.make<void>();
+					retireWorker = yield* Effect.cached(
+						Deferred.succeed(stopRequested, undefined).pipe(
+							Effect.andThen(waitForLocalAgentTeardown(child.process)),
+						),
+					);
+					yield* Effect.addFinalizer(() =>
+						Effect.sync(() => {
+							retireWorker = undefined;
+						}),
+					);
+
 					yield* Effect.raceFirst(
 						waitForConnection(controller),
 						child.exited.pipe(
@@ -48,7 +68,7 @@ export const makeLocalAgentSupervisor = (worker: LocalAgentState) =>
 					);
 
 					yield* ready.open;
-					yield* child.exited;
+					yield* Effect.raceFirst(child.exited, Deferred.await(stopRequested));
 				}),
 			);
 
@@ -86,9 +106,7 @@ export const makeLocalAgentSupervisor = (worker: LocalAgentState) =>
 
 		const supervise = (ready: Latch.Latch) =>
 			Effect.gen(function* () {
-				const listener = yield* scopedAgentListener(() => listenForLocalAgent(controller));
-				yield* Effect.addFinalizer(() => controller.disconnect(LOCAL_AGENT_ID));
-
+				const listener = yield* scopedAgentListener(() => listenForLocalAgent(controller, () => retireWorker));
 				yield* runWorker(listener.url, ready);
 
 				const restart = Effect.gen(function* () {

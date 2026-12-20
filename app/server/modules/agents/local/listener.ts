@@ -1,10 +1,15 @@
+import type { Effect } from "effect";
 import { type AgentSocketHandler, listenForAgents } from "../controller/listener";
 import { getAgentBearerToken } from "../helpers/auth";
 import { validateLocalAgentToken } from "../helpers/tokens";
 
-export const listenForLocalAgent = (controller: AgentSocketHandler) =>
+export const listenForLocalAgent = (
+	controller: AgentSocketHandler,
+	getWorkerRetirement: () => Effect.Effect<void> | undefined,
+) =>
 	listenForAgents(controller, {
 		port: 0,
+		getWorkerRetirement,
 		path: "/",
 		async authorize(request) {
 			const token = getAgentBearerToken(request);

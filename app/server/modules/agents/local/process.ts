@@ -57,6 +57,22 @@ export const awaitWorkerExit = async (worker: LocalAgentState) => {
 export const waitForLocalAgentExit = (child: ChildProcess) =>
 	Effect.callback<void, Error>((resume) => Effect.sync(observeLocalAgentExit(child, resume)));
 
+export const waitForLocalAgentTeardown = (child: ChildProcess) =>
+	Effect.gen(function* () {
+		yield* Effect.callback<void>((resume) =>
+			Effect.sync(observeLocalAgentExit(child, () => resume(Effect.void), "wait")),
+		);
+		if (!child.pid || process.platform === "win32") return;
+		while (true) {
+			try {
+				process.kill(-child.pid, 0);
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code === "ESRCH") return;
+			}
+			yield* Effect.sleep("100 millis");
+		}
+	});
+
 export const stopLocalAgentProcess = (child: ChildProcess, exited = waitForLocalAgentExit(child)) =>
 	Effect.gen(function* () {
 		if (child.exitCode !== null || child.signalCode !== null) {
@@ -98,7 +114,7 @@ export const spawnLocalAgentProcess = (runtime: LocalAgentState, controllerUrl: 
 		const exited = yield* Deferred.make<void, Error>();
 		const args = config.__prod__ ? ["run", agentEntryPoint, "run"] : ["run", "--watch", agentEntryPoint, "run"];
 
-		yield* Effect.acquireRelease(
+		const child = yield* Effect.acquireRelease(
 			Effect.sync(() => {
 				const child = spawn("bun", args, {
 					env: {
@@ -140,7 +156,7 @@ export const spawnLocalAgentProcess = (runtime: LocalAgentState, controllerUrl: 
 				),
 		);
 
-		return { exited: Deferred.await(exited) };
+		return { process: child, exited: Deferred.await(exited) };
 	});
 
 function signalAgent(child: ChildProcess, signal: NodeJS.Signals = "SIGTERM") {

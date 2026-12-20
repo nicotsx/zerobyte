@@ -17,8 +17,8 @@ import {
 	type AgentConnectionData,
 	type ConnectionEvent,
 	type ControllerTransport,
-	type ResticCommandRequest,
 } from "./connection";
+import type { ResticCommandRequest } from "./restic-commands";
 
 type AgentEventContext = { agentId: string; agentName: string };
 
@@ -75,13 +75,14 @@ export const createAgentController = (onEvent: (event: AgentManagerEvent) => voi
 
 	const isReady = (agentId: string) => connections.get(agentId)?.isReady() ?? false;
 
-	const open = (data: AgentConnectionData, transport: ControllerTransport) =>
+	const open = (data: AgentConnectionData, transport: ControllerTransport, retireWorker?: Effect.Effect<void>) =>
 		Effect.gen(function* () {
 			if (!running) return closeTransport(transport, 1008, "controller_stopping");
 
 			const previous = connections.get(data.agentId);
 			const previousClosed = Latch.makeUnsafe(!previous);
 			const connection: AgentConnection = createAgentConnection(data, transport, {
+				retireWorker,
 				onEvent: (event) => emit({ ...event, agentId: data.agentId, agentName: data.agentName }),
 				onReady: signalReadiness,
 				onClosed: previousClosed.whenOpen(Effect.suspend(() => retire(connection))),
@@ -126,8 +127,8 @@ export const createAgentController = (onEvent: (event: AgentManagerEvent) => voi
 		);
 
 	const socket = {
-		open: (data: AgentConnectionData, transport: ControllerTransport) =>
-			runSocketEffect(data, open(data, transport)),
+		open: (data: AgentConnectionData, transport: ControllerTransport, retireWorker?: Effect.Effect<void>) =>
+			runSocketEffect(data, open(data, transport, retireWorker)),
 
 		message: (data: AgentConnectionData, transport: ControllerTransport, text: string | null) => {
 			if (text === null) {

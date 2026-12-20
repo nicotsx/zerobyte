@@ -47,6 +47,7 @@ test("a burst of backup progress preserves the connection, latest progress, hear
 		},
 		{ send: () => 1, close },
 		{
+			retireWorker: Effect.void,
 			onReady: Effect.void,
 			onClosed: Effect.void,
 			onEvent: (event) =>
@@ -71,7 +72,7 @@ test("a burst of backup progress preserves the connection, latest progress, hear
 				protocolVersion: AGENT_PROTOCOL_VERSION,
 				hostname: "host",
 				platform: "linux",
-				capabilities: {},
+				capabilities: { builtinRepositories: true },
 			}),
 		);
 		await vi.waitFor(() => expect(connection.isReady()).toBe(true));

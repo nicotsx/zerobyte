@@ -8,6 +8,7 @@ import {
 } from "@zerobyte/core/restic";
 import { Effect } from "effect";
 import type { ResticCommand } from "@zerobyte/contracts/agent-protocol";
+import { LOCAL_AGENT_ID } from "../../agents/constants";
 import { agentManager } from "../../agents/agents-manager";
 import { prepareRepositoryExecution } from "../helpers/repository-execution";
 import type { RepositoryExecution } from "./operations";
@@ -22,6 +23,7 @@ const checkResult = success
 const forgetResult = success.extend({ data: resticForgetResponseSchema.nullable() });
 const tagResult = success.extend({ changes: z.record(z.string(), z.string()) });
 const repairResult = withMessage.extend({ output: z.string() });
+const copyResult = z.object({ success: z.literal(true) });
 const snapshotsResult = snapshotInfoSchema.array();
 
 const prepare = (repository: Repository) =>
@@ -34,12 +36,18 @@ export const agentExecution = (
 	repository: Repository,
 	{ agentId, organizationId }: AgentTarget,
 ): RepositoryExecution => {
-	const remote = <T>(command: ResticCommand, schema: z.ZodType<T>, signal?: AbortSignal) =>
+	const dispatch = <T>(
+		command: ResticCommand,
+		schema: z.ZodType<T>,
+		signal?: AbortSignal,
+		onMessage?: (message: string) => void,
+	) =>
 		Effect.gen(function* () {
 			const execution = yield* prepare(repository);
 			const response = yield* agentManager.runResticCommand(agentId, {
 				organizationId,
 				...execution,
+				onMessage,
 				command,
 				signal,
 			});
@@ -49,35 +57,44 @@ export const agentExecution = (
 		});
 
 	return {
-		init: () => remote({ name: "restic.init" }, initResult),
-		snapshots: ({ tags, signal } = {}) => remote({ name: "restic.snapshots", tags }, snapshotsResult, signal),
+		init: () => dispatch({ name: "restic.init" }, initResult),
+		snapshots: ({ tags, signal } = {}) => dispatch({ name: "restic.snapshots", tags }, snapshotsResult, signal),
 		ls: (snapshotId, path, offset, limit) =>
-			remote({ name: "restic.ls", snapshotId, path, offset, limit }, lsResultSchema),
-		check: (signal) => remote({ name: "restic.check" }, checkResult, signal),
+			dispatch({ name: "restic.ls", snapshotId, path, offset, limit }, lsResultSchema),
+		check: (signal) => dispatch({ name: "restic.check" }, checkResult, signal),
 		forget: (retentionPolicy, { tag, dryRun, signal }) =>
-			remote({ name: "restic.forget", retentionPolicy, tag, dryRun }, forgetResult, signal),
-		deleteSnapshots: (snapshotIds) => remote({ name: "restic.deleteSnapshots", snapshotIds }, success),
-		tagSnapshots: (snapshotIds, tags) => remote({ name: "restic.tagSnapshots", snapshotIds, tags }, tagResult),
-		unlock: (signal) => remote({ name: "restic.unlock" }, withMessage, signal),
-		repairIndex: (signal) => remote({ name: "restic.repairIndex" }, repairResult, signal),
-		stats: () => remote({ name: "restic.stats" }, resticStatsSchema),
-		copy: (destination, { tag, signal, snapshotIds }) =>
+			dispatch({ name: "restic.forget", retentionPolicy, tag, dryRun }, forgetResult, signal),
+		deleteSnapshots: (snapshotIds) => dispatch({ name: "restic.deleteSnapshots", snapshotIds }, success),
+		tagSnapshots: (snapshotIds, tags) => dispatch({ name: "restic.tagSnapshots", snapshotIds, tags }, tagResult),
+		unlock: (signal) => dispatch({ name: "restic.unlock" }, withMessage, signal),
+		repairIndex: (signal) => dispatch({ name: "restic.repairIndex" }, repairResult, signal),
+		stats: () => dispatch({ name: "restic.stats" }, resticStatsSchema),
+		copy: (destination, { tag, signal, snapshotIds, customResticParams, onMessage }) =>
 			Effect.gen(function* () {
-				if (!tag) return yield* Effect.fail(new Error("Agent mirrors require a backup schedule tag."));
 				const { repositoryConfig, runtime } = yield* prepare(destination);
 				const destinationConfig = {
 					...repositoryConfig,
 					isExistingRepository: true,
 					customPassword: runtime.password,
 				};
-				return yield* remote(
+
+				if (agentId === LOCAL_AGENT_ID) {
+					return yield* dispatch(
+						{ name: "restic.builtinCopy", destinationConfig, tag, snapshotIds, customResticParams },
+						copyResult,
+						signal,
+						onMessage,
+					);
+				}
+				if (!tag) return yield* Effect.fail(new Error("Agent mirrors require a backup schedule tag."));
+				return yield* dispatch(
 					{
 						name: "restic.copy",
 						destinationConfig,
 						tag,
 						snapshotIds: snapshotIds?.length ? snapshotIds : undefined,
 					},
-					z.object({ success: z.literal(true) }),
+					copyResult,
 					signal,
 				);
 			}),

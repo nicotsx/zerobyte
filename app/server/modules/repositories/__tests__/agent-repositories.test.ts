@@ -1,3 +1,4 @@
+import { useBuiltinRepositoryAgent } from "~/test/helpers/repository-agent";
 import waitForExpect from "wait-for-expect";
 import { repoMutex } from "~/server/core/repository-mutex";
 import { eq } from "drizzle-orm";
@@ -19,6 +20,8 @@ import { createExecutionPlanner } from "~/server/execution/planner";
 import { LOCAL_AGENT_ID } from "../../agents/constants";
 import { createRepositoryRouter } from "../repository-restic";
 import { repositoriesService } from "../repositories.service";
+
+useBuiltinRepositoryAgent();
 
 let session: Awaited<ReturnType<typeof createTestSession>>;
 
@@ -240,6 +243,8 @@ describe("agent-owned repositories", () => {
 		await expect(
 			inOrganization(() => repositoriesService.dumpSnapshot(repository.shortId, "snapshot-1")),
 		).rejects.toThrow("not available for repositories stored on another machine");
+
+		const acquireExclusive = vi.spyOn(repoMutex, "acquireExclusive");
 		await expect(
 			inOrganization(() =>
 				repositoriesService.execResticCommand(
@@ -251,6 +256,7 @@ describe("agent-owned repositories", () => {
 				),
 			),
 		).rejects.toThrow("not available for repositories stored on another machine");
+		expect(acquireExclusive).not.toHaveBeenCalled();
 	});
 
 	test("a queued console command checks the repository location after acquiring the lock", async () => {
@@ -313,11 +319,11 @@ describe("agent-owned repositories", () => {
 		};
 		await expect(
 			Effect.runPromise(router.withRepositoryRestic(repository, (ops) => ops.copy(mirror, { tag: "job" }))),
-		).rejects.toThrow("requires Restic on the server");
+		).rejects.toThrow("built-in agent is unavailable");
 		await expect(Effect.runPromise(router.withRepositoryRestic(disk, (ops) => ops.init()))).rejects.toThrow(
-			"requires Restic on the server",
+			"built-in agent is unavailable",
 		);
-		expect(() => router.snapshotDownload(disk)).toThrow("requires Restic on the server");
+		expect(() => router.snapshotDownload(disk)).toThrow("built-in agent is unavailable");
 		await expect(
 			Effect.runPromise(
 				router.runRepositoryConsole(disk, {
@@ -326,7 +332,7 @@ describe("agent-owned repositories", () => {
 					onStderr: vi.fn(),
 				}),
 			),
-		).rejects.toThrow("requires Restic on the server");
+		).rejects.toThrow("built-in agent is unavailable");
 		expect(dispatch).toHaveBeenCalledOnce();
 	});
 

@@ -1,8 +1,10 @@
 import { isAgentMirrorBackend } from "./backup-context";
 import { z } from "zod";
 import { backupWebhooksSchema } from "@zerobyte/core/backup-hooks";
-import { safeJsonParse } from "@zerobyte/core/utils";
+import { safeJsonParse, redactSensitiveData, toMessage } from "@zerobyte/core/utils";
 import {
+	createResticError,
+	isResticError,
 	repositoryConfigSchema,
 	retentionPolicySchema,
 	resticBackupOutputSchema,
@@ -117,8 +119,20 @@ const filesystemCommandResponseSchema = z.object({
  * and backslashes take 2, non-ASCII text up to 3), so one chunk stays below 384 KiB on the wire.
  */
 export const RESTIC_COMMAND_RESULT_CHUNK_SIZE = 128 * 1024;
+export const RESTIC_PROGRESS_MESSAGE_LIMIT = 4096;
 
 const resticCommandSchema = z.discriminatedUnion("name", [
+	z
+		.object({
+			name: z.literal("restic.builtinCopy"),
+			destinationConfig: repositoryConfigSchema.refine(
+				(config) => config.backend !== "local" || config.trustedRootId === undefined,
+			),
+			tag: z.string().optional(),
+			snapshotIds: z.array(z.string().min(1)).optional(),
+			customResticParams: z.array(z.string()).optional(),
+		})
+		.strict(),
 	z.object({ name: z.literal("restic.init") }),
 	z.object({ name: z.literal("restic.snapshots"), tags: z.array(z.string()).optional() }),
 	z.object({
@@ -179,6 +193,38 @@ const resticCommandResultAckSchema = z.object({
 	payload: z.object({ commandId: z.string() }),
 });
 
+const MAX_RESTIC_DIAGNOSTIC_LENGTH = 4096;
+export const resticDiagnostic = (message: string) =>
+	redactSensitiveData(message).slice(0, MAX_RESTIC_DIAGNOSTIC_LENGTH);
+
+const resticFailureSchema = z.object({
+	error: z.string(),
+	resticExitCode: z.number().optional(),
+	details: z.string().max(MAX_RESTIC_DIAGNOSTIC_LENGTH).optional(),
+});
+type ResticFailure = z.infer<typeof resticFailureSchema>;
+
+export const encodeResticFailure = (error: unknown, builtinLocal: boolean): ResticFailure => {
+	if (isResticError(error)) {
+		return {
+			error: error.summary,
+			resticExitCode: error.code,
+			details: builtinLocal ? resticDiagnostic(error.details) : undefined,
+		};
+	}
+	return {
+		error: "Repository operation failed on the machine",
+		details: builtinLocal ? resticDiagnostic(toMessage(error)) : undefined,
+	};
+};
+
+export const decodeResticFailure = (payload: ResticFailure, builtinLocal: boolean) => {
+	const details = builtinLocal && payload.details ? resticDiagnostic(payload.details) : "";
+	return payload.resticExitCode === undefined
+		? new Error(details || payload.error)
+		: createResticError(payload.resticExitCode, details);
+};
+
 /**
  * Results are JSON-encoded and split into ordered chunks of at most RESTIC_COMMAND_RESULT_CHUNK_SIZE characters.
  * "chunk" messages are followed by exactly one terminal "success" (carrying the last chunk) or "error" message. The
@@ -188,14 +234,14 @@ const resticCommandResultAckSchema = z.object({
 const resticCommandResponseSchema = z.object({
 	type: z.literal("restic.commandResult"),
 	payload: z.discriminatedUnion("status", [
-		z.object({ commandId: z.string(), status: z.literal("chunk"), data: z.string() }),
-		z.object({ commandId: z.string(), status: z.literal("success"), data: z.string() }),
 		z.object({
 			commandId: z.string(),
-			status: z.literal("error"),
-			error: z.string(),
-			resticExitCode: z.number().optional(),
+			status: z.literal("progress"),
+			message: z.string().max(RESTIC_PROGRESS_MESSAGE_LIMIT),
 		}),
+		z.object({ commandId: z.string(), status: z.literal("chunk"), data: z.string() }),
+		z.object({ commandId: z.string(), status: z.literal("success"), data: z.string() }),
+		resticFailureSchema.extend({ commandId: z.string(), status: z.literal("error") }),
 	]),
 });
 
@@ -303,6 +349,7 @@ export const agentCapabilitiesSchema = z
 		resticVersion: z.string().optional(),
 		restore: z.boolean().optional(),
 		repositoryMirror: z.literal(true).optional().catch(undefined),
+		builtinRepositories: z.literal(true).optional().catch(undefined),
 		checkRestore: z.literal(true).optional().catch(undefined),
 		restoreSandboxIssue: restoreSandboxIssueSchema.optional().catch(undefined),
 		restoreSandbox: z.enum(["bubblewrap", "container"]).optional().catch(undefined),

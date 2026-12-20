@@ -417,7 +417,7 @@ describe("Remote-agent feature flag", () => {
 				close: async () => {},
 			},
 		};
-		const localListener = listenForLocalAgent(controller);
+		const localListener = listenForLocalAgent(controller, () => Effect.void);
 		const remoteListener = listenForRemoteAgents(controller, 0);
 
 		try {

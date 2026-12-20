@@ -1,3 +1,4 @@
+import { useBuiltinRepositoryAgent } from "~/test/helpers/repository-agent";
 import waitForExpect from "wait-for-expect";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { SafeSpawnParams } from "@zerobyte/core/node";
@@ -24,6 +25,8 @@ import { db } from "~/server/db/db";
 import { backupSchedulesTable, backupScheduleNotificationsTable } from "~/server/db/schema";
 import { notificationsService } from "~/server/modules/notifications/notifications.service";
 import * as shoutrrr from "~/server/utils/shoutrrr";
+
+useBuiltinRepositoryAgent();
 
 const subscribeToMirrorFailures = async (scheduleId: number) => {
 	const destination = await notificationsService.createDestination("Mirror failures", {
@@ -99,7 +102,6 @@ afterEach(() => {
 
 describe("mirror operations", () => {
 	test("should copy snapshots to mirror repositories", async () => {
-		// arrange
 		const { resticCopyMock } = setup();
 		const volume = await createTestVolume();
 		const sourceRepository = await createTestRepository();
@@ -111,16 +113,14 @@ describe("mirror operations", () => {
 
 		await createTestBackupScheduleMirror(schedule.id, mirrorRepository.id);
 
-		// act
 		await backupsService.executeBackup(schedule.id);
 		await waitForExpect(() => {
 			expect(resticCopyMock).toHaveBeenCalled();
 		});
 
-		// assert
 		expect(resticCopyMock).toHaveBeenCalledWith(
 			sourceRepository.config,
-			mirrorRepository.config,
+			expect.objectContaining(mirrorRepository.config),
 			expect.objectContaining({
 				tag: schedule.shortId,
 				organizationId: TEST_ORG_ID,
@@ -129,7 +129,6 @@ describe("mirror operations", () => {
 	});
 
 	test("should pass custom restic params to mirror copy", async () => {
-		// arrange
 		const { resticCopyMock } = setup();
 		const volume = await createTestVolume();
 		const sourceRepository = await createTestRepository();
@@ -142,16 +141,14 @@ describe("mirror operations", () => {
 
 		await createTestBackupScheduleMirror(schedule.id, mirrorRepository.id);
 
-		// act
 		await backupsService.executeBackup(schedule.id);
 		await waitForExpect(() => {
 			expect(resticCopyMock).toHaveBeenCalled();
 		});
 
-		// assert
 		expect(resticCopyMock).toHaveBeenCalledWith(
 			sourceRepository.config,
-			mirrorRepository.config,
+			expect.objectContaining(mirrorRepository.config),
 			expect.objectContaining({
 				tag: schedule.shortId,
 				organizationId: TEST_ORG_ID,
@@ -161,7 +158,6 @@ describe("mirror operations", () => {
 	});
 
 	test("should skip disabled mirrors", async () => {
-		// arrange
 		const { resticCopyMock, refreshStatsMock } = setup();
 		const volume = await createTestVolume();
 		const sourceRepository = await createTestRepository();
@@ -173,18 +169,15 @@ describe("mirror operations", () => {
 
 		await createTestBackupScheduleMirror(schedule.id, mirrorRepository.id, { enabled: false });
 
-		// act
 		await backupsService.executeBackup(schedule.id);
 		await waitForExpect(() => {
 			expect(refreshStatsMock).toHaveBeenCalled();
 		});
 
-		// assert
 		expect(resticCopyMock).not.toHaveBeenCalled();
 	});
 
 	test("should update mirror status on success", async () => {
-		// arrange
 		setup();
 		const volume = await createTestVolume();
 		const sourceRepository = await createTestRepository();
@@ -196,10 +189,8 @@ describe("mirror operations", () => {
 
 		const mirror = await createTestBackupScheduleMirror(schedule.id, mirrorRepository.id);
 
-		// act
 		await backupsService.executeBackup(schedule.id);
 
-		// assert
 		await waitForExpect(async () => {
 			const mirrors = await backupsService.getMirrors(schedule.id);
 			const updatedMirror = mirrors.find((m) => m.id === mirror.id);
@@ -210,7 +201,6 @@ describe("mirror operations", () => {
 	});
 
 	test("should finalize mirror status when mirror settings are updated during copy", async () => {
-		// arrange
 		const { resticCopyMock } = setup();
 		const volume = await createTestVolume();
 		const sourceRepository = await createTestRepository();
@@ -231,10 +221,8 @@ describe("mirror operations", () => {
 			}),
 		);
 
-		// act
 		await backupsService.executeBackup(schedule.id);
 
-		// assert
 		await waitForExpect(async () => {
 			const mirrors = await backupsService.getMirrors(schedule.id);
 			expect(mirrors).toHaveLength(1);
@@ -246,7 +234,6 @@ describe("mirror operations", () => {
 	});
 
 	test("should update mirror status on failure", async () => {
-		// arrange
 		const { resticCopyMock } = setup();
 		const volume = await createTestVolume();
 		const sourceRepository = await createTestRepository();
@@ -265,10 +252,8 @@ describe("mirror operations", () => {
 			}),
 		);
 
-		// act
 		await backupsService.executeBackup(schedule.id);
 
-		// assert
 		await waitForExpect(async () => {
 			const mirrors = await backupsService.getMirrors(schedule.id);
 			const updatedMirror = mirrors.find((m) => m.id === mirror.id);
@@ -290,7 +275,6 @@ describe("mirror operations", () => {
 	});
 
 	test("should run forget on mirror after successful copy when retention policy exists", async () => {
-		// arrange
 		const { resticCopyMock, resticForgetMock } = setup();
 		const volume = await createTestVolume();
 		const sourceRepository = await createTestRepository();
@@ -306,10 +290,8 @@ describe("mirror operations", () => {
 		resticCopyMock.mockClear();
 		resticCopyMock.mockImplementation(() => Effect.succeed({ success: true }));
 
-		// act
 		await backupsService.executeBackup(schedule.id);
 
-		// assert
 		await waitForExpect(() => {
 			expect(resticCopyMock).toHaveBeenCalled();
 			expect(resticForgetMock).toHaveBeenCalledWith(
@@ -321,7 +303,6 @@ describe("mirror operations", () => {
 	});
 
 	test("should not run forget on mirror when no retention policy", async () => {
-		// arrange
 		const { resticForgetMock, refreshStatsMock } = setup();
 		const volume = await createTestVolume();
 		const sourceRepository = await createTestRepository();
@@ -336,14 +317,12 @@ describe("mirror operations", () => {
 
 		resticForgetMock.mockClear();
 
-		// act
 		await backupsService.executeBackup(schedule.id);
 
 		await waitForExpect(() => {
 			expect(refreshStatsMock).toHaveBeenCalled();
 		});
 
-		// assert
 		expect(resticForgetMock).not.toHaveBeenCalled();
 	});
 
@@ -449,13 +428,13 @@ describe("mirror operations", () => {
 		await waitForExpect(() => {
 			expect(resticCopyMock).toHaveBeenCalledWith(
 				sourceRepository.config,
-				successfulMirrorRepository.config,
+				expect.objectContaining(successfulMirrorRepository.config),
 				expect.any(Object),
 			);
 		});
 		expect(resticCopyMock).not.toHaveBeenCalledWith(
 			sourceRepository.config,
-			failingMirrorRepository.config,
+			expect.objectContaining(failingMirrorRepository.config),
 			expect.any(Object),
 		);
 		expect(send).toHaveBeenCalledExactlyOnceWith({
@@ -557,7 +536,7 @@ describe("mirror operations", () => {
 		await waitForExpect(() => {
 			expect(resticCopyMock).toHaveBeenCalledWith(
 				sourceRepository.config,
-				mirrorRepository.config,
+				expect.objectContaining(mirrorRepository.config),
 				expect.any(Object),
 			);
 		});
@@ -732,7 +711,7 @@ describe("mirror operations", () => {
 		expect(resticCopyMock).toHaveBeenCalledTimes(2);
 		expect(resticCopyMock).toHaveBeenCalledWith(
 			sourceRepository.config,
-			mirrorRepository.config,
+			expect.objectContaining(mirrorRepository.config),
 			expect.objectContaining({
 				snapshotIds: ["snapshot-from-first-backup", "snapshot-from-second-backup"],
 			}),
@@ -823,7 +802,7 @@ describe("mirror operations", () => {
 		await waitForExpect(() => {
 			expect(resticCopyMock).toHaveBeenCalledWith(
 				secondSourceRepository.config,
-				mirrorRepository.config,
+				expect.objectContaining(mirrorRepository.config),
 				expect.any(Object),
 			);
 		});

@@ -51,7 +51,6 @@ export type ConsoleRequest = {
 };
 
 export type ServerRepositoryExecution = {
-	serverExecution: (repository: Repository) => RepositoryExecution;
 	download: (repository: Repository, snapshotRef: string, options: DownloadOptions) => Command<ResticDumpStream>;
 	runConsole: (repository: Repository, request: ConsoleRequest) => Command<{ exitCode: number }>;
 };

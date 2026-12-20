@@ -1,28 +1,42 @@
 import { Effect, Queue } from "effect";
-import { RESTIC_COMMAND_RESULT_CHUNK_SIZE, type ResticCommandPayload } from "@zerobyte/contracts/agent-protocol";
+import {
+	encodeResticFailure,
+	resticDiagnostic,
+	RESTIC_COMMAND_RESULT_CHUNK_SIZE,
+	type ResticCommandPayload,
+} from "@zerobyte/contracts/agent-protocol";
 import { createRestic } from "@zerobyte/core/restic/server";
-import { isResticError, type ResticDeps } from "@zerobyte/core/restic";
 import { failOnAbort, logger } from "@zerobyte/core/node";
 
 import type { ControllerCommandContext } from "../context";
 import { resolveRepositoryConfig } from "../trusted-roots";
 
-const runResticCommand = (deps: ResticDeps, payload: ResticCommandPayload, signal: AbortSignal) => {
-	const restic = createRestic(deps);
+type CommandOptions = {
+	builtinLocal: boolean;
+	signal?: AbortSignal;
+	onMessage?: (message: string) => void;
+};
+
+export const runResticCommand = (
+	restic: ReturnType<typeof createRestic>,
+	payload: Pick<ResticCommandPayload, "command" | "organizationId" | "repositoryConfig">,
+	{ signal, onMessage, builtinLocal }: CommandOptions,
+) => {
 	const { organizationId, repositoryConfig, command } = payload;
 	const options = { organizationId, signal };
 
 	switch (command.name) {
 		case "restic.init":
-			return restic
-				.init(repositoryConfig, options)
-				.pipe(
-					Effect.map((result) =>
-						result.success
-							? result
-							: { success: false, error: "Repository initialization failed on the machine" },
-					),
-				);
+			return restic.init(repositoryConfig, options).pipe(
+				Effect.map((result) => {
+					if (result.success) return result;
+					const error =
+						builtinLocal && result.error
+							? resticDiagnostic(result.error)
+							: "Repository initialization failed on the machine";
+					return { success: false, error };
+				}),
+			);
 		case "restic.snapshots":
 			return restic.snapshots(repositoryConfig, { ...options, tags: command.tags });
 		case "restic.ls":
@@ -47,6 +61,14 @@ const runResticCommand = (deps: ResticDeps, payload: ResticCommandPayload, signa
 			return restic.unlock(repositoryConfig, options);
 		case "restic.repairIndex":
 			return restic.repairIndex(repositoryConfig, options);
+		case "restic.builtinCopy":
+			return restic.copy(repositoryConfig, command.destinationConfig, {
+				...options,
+				tag: command.tag,
+				snapshotIds: command.snapshotIds,
+				customResticParams: command.customResticParams,
+				onMessage,
+			});
 		case "restic.copy":
 			return restic.copy(repositoryConfig, command.destinationConfig, {
 				...options,
@@ -58,14 +80,6 @@ const runResticCommand = (deps: ResticDeps, payload: ResticCommandPayload, signa
 	}
 };
 
-const toResticFailure = (error: unknown) => {
-	if (isResticError(error)) {
-		return { error: error.summary, resticExitCode: error.code };
-	}
-
-	return { error: "Repository operation failed on the machine" };
-};
-
 export const handleResticCommand = (context: ControllerCommandContext, payload: ResticCommandPayload) => {
 	return Effect.gen(function* () {
 		const { commandId } = payload;
@@ -74,19 +88,29 @@ export const handleResticCommand = (context: ControllerCommandContext, payload: 
 		const { signal } = abortController;
 		const resultAcks = yield* Queue.dropping<void>(1);
 		const run = Effect.gen(function* () {
-			const repositoryConfig = yield* Effect.tryPromise({
-				try: async () => {
-					if (payload.repositoryConfig.backend !== "local") throw new Error("Expected an agent repository");
-					return resolveRepositoryConfig(context.trustedRoots, payload.repositoryConfig);
-				},
-				catch: (error) => error,
-			});
+			const { repositoryConfig: source, command } = payload;
+			if (context.builtinLocal) {
+				const hasTrustedRoot = source.backend === "local" && source.trustedRootId !== undefined;
+				if (hasTrustedRoot || command.name === "restic.copy") {
+					return yield* Effect.fail(new Error("Expected a built-in repository"));
+				}
+			} else if (source.backend !== "local" || command.name === "restic.builtinCopy") {
+				return yield* Effect.fail(new Error("Expected an agent repository"));
+			}
+
+			const repositoryConfig = yield* Effect.tryPromise(() =>
+				resolveRepositoryConfig(context.trustedRoots, source, context.builtinLocal),
+			);
 
 			yield* Effect.try(() => signal.throwIfAborted());
 			const result = yield* runResticCommand(
-				context.resticDeps(payload.runtime.password),
+				createRestic(context.resticDeps(payload.runtime.password)),
 				{ ...payload, repositoryConfig },
-				signal,
+				{
+					signal,
+					builtinLocal: context.builtinLocal,
+					onMessage: (message) => context.reportMirrorProgress?.(commandId, message),
+				},
 			);
 
 			yield* Effect.try(() => signal.throwIfAborted());
@@ -114,7 +138,9 @@ export const handleResticCommand = (context: ControllerCommandContext, payload: 
 			});
 		}).pipe(
 			Effect.catch((error) => {
-				const failure = signal.aborted ? { error: "Restic command was cancelled" } : toResticFailure(error);
+				const failure = signal.aborted
+					? { error: "Restic command was cancelled" }
+					: encodeResticFailure(error, context.builtinLocal);
 				if (!signal.aborted) logger.error(failure.error);
 				return context.offerOutbound({
 					type: "restic.commandResult",

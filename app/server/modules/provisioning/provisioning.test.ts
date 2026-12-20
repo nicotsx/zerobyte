@@ -1,3 +1,4 @@
+import { useBuiltinRepositoryAgent } from "~/test/helpers/repository-agent";
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -11,6 +12,8 @@ import { provisionedResourcesSchema, readProvisionedResourcesFile, syncProvision
 import { Effect } from "effect";
 import { eq } from "drizzle-orm";
 import { createTestVolume } from "~/test/helpers/volume";
+
+useBuiltinRepositoryAgent();
 
 describe("provisioning", () => {
 	let session: Awaited<ReturnType<typeof createTestSession>>;

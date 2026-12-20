@@ -34,7 +34,7 @@ const connect = async (onEvent: (event: ConnectionEvent) => Effect.Effect<void, 
 			credentialVersion: 0,
 		},
 		{ send: () => 1, close },
-		{ onEvent, onReady: Effect.void, onClosed: Effect.sync(onClosed) },
+		{ onEvent, retireWorker: Effect.void, onReady: Effect.void, onClosed: Effect.sync(onClosed) },
 	);
 	const receive = async (text: string) => {
 		await Effect.runPromise(connection.receive(text));
@@ -48,7 +48,7 @@ const connect = async (onEvent: (event: ConnectionEvent) => Effect.Effect<void, 
 			protocolVersion: AGENT_PROTOCOL_VERSION,
 			hostname: "host",
 			platform: "linux",
-			capabilities: {},
+			capabilities: { builtinRepositories: true },
 		}),
 	);
 

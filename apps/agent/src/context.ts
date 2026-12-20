@@ -23,5 +23,6 @@ export type ControllerCommandContext = {
 		run: Effect.Effect<unknown, Cause.UnknownError>,
 	) => Effect.Effect<void, JobAdmissionError>;
 	getRunningJob: (jobId: string) => Effect.Effect<RunningJob | undefined, never, never>;
+	reportMirrorProgress?: (commandId: string, message: string) => void;
 	offerOutbound: (message: AgentMessage) => Effect.Effect<boolean, Cause.UnknownError, never>;
 };

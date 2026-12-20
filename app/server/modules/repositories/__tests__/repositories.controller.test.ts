@@ -1,3 +1,4 @@
+import { useBuiltinRepositoryAgent } from "~/test/helpers/repository-agent";
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import waitForExpect from "wait-for-expect";
 import crypto from "node:crypto";
@@ -16,6 +17,8 @@ import { eq } from "drizzle-orm";
 import { config } from "~/server/core/config";
 import { ResticError } from "@zerobyte/core/restic/server";
 import { STORED_SECRET } from "~/server/utils/stored-secret";
+
+useBuiltinRepositoryAgent();
 
 const app = createApp();
 

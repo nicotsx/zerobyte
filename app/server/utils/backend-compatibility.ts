@@ -1,3 +1,4 @@
+import { isAgentRepository } from "@zerobyte/contracts/backup-context";
 import { Result } from "effect";
 import { executionPlanner } from "~/server/execution/planner";
 import type { RepositoryConfig } from "@zerobyte/core/restic";
@@ -127,7 +128,7 @@ export const getMirrorIncompatibility = async (
 ): Promise<string | null> => {
 	const plan = planner.mirror({ ...source, type: source.config.backend }, { ...mirror, type: mirror.config.backend });
 	if (Result.isFailure(plan)) return plan.failure.message;
-	if (plan.success.kind === "agent") return null;
+	if (isAgentRepository(source)) return null;
 
 	const group = getBackendConflictGroup(source.config.backend);
 	if (!group || group !== getBackendConflictGroup(mirror.config.backend)) return null;

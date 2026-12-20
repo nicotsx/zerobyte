@@ -8,7 +8,7 @@ import type {
 import { Data, Effect } from "effect";
 import { ServiceUnavailableError } from "http-errors-enhanced";
 import { runEffectPromise, toMessage } from "../../utils/errors";
-import { AgentSessionClosed, type ResticCommandRequest } from "./controller/connection";
+import { AgentSessionClosed, type ResticCommandRequest } from "./controller/restic-commands";
 import { AGENT_OFFLINE_MESSAGE } from "./constants";
 import { type AgentState, findAgentRuntimeState, getAgentRuntimeState } from "./helpers/runtime-state";
 import {
