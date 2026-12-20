@@ -1,3 +1,4 @@
+import type { RepositoryBackend } from "@zerobyte/core/restic";
 import { Data, Deferred, Effect, Fiber, Queue } from "effect";
 import { logger, createConnectionDiagnostics } from "@zerobyte/core/node";
 import { toMessage } from "@zerobyte/core/utils";
@@ -7,7 +8,6 @@ import {
 	decodeAgentFrame,
 	decodeResticFailure,
 	getAgentStartupRejection,
-	isRemoteMirrorCommand,
 	type AgentFrame,
 	type AgentCapabilities,
 	type AgentMessage,
@@ -17,7 +17,12 @@ import {
 	type FilesystemCommandResponsePayload,
 	type ResticCommandPayload,
 } from "@zerobyte/contracts/agent-protocol";
-import { allowsRepository, allowsRestore, allowsRoot } from "~/server/execution/machine-permissions";
+import {
+	allowsRemoteRestic,
+	allowsRepository,
+	allowsRestore,
+	allowsRoot,
+} from "~/server/execution/machine-permissions";
 import { agentsService } from "../agents.service";
 import type { AgentIdentity } from "../helpers/tokens";
 import { serverHasRuntimeFeature } from "../../../lib/permission-service";
@@ -455,17 +460,14 @@ export const createAgentConnection = (
 		canBackup: (organizationId: string, rootId: string) =>
 			canDispatch(organizationId, (current) => allowsRoot(current, rootId, "backup")),
 
-		canRunRestic: ({ organizationId, repositoryConfig, command }: ResticCommandRequest) =>
-			canDispatch(organizationId, (current) => {
-				if (data.agentKind === "local") return true;
-				if (repositoryConfig.backend !== "local") return false;
-				return (
-					command.name !== "restic.copy" ||
-					(data.connectionSecurity === "secure" &&
-						current.repositoryMirror === true &&
-						isRemoteMirrorCommand(command))
-				);
-			}),
+		canRunRestic: (organizationId: string, backend: RepositoryBackend, command?: ResticCommandRequest["command"]) =>
+			canDispatch(
+				organizationId,
+				(current) =>
+					data.agentKind === "local" ||
+					allowsRemoteRestic(current, data.connectionSecurity, backend, command),
+			),
+
 		canUseRepository,
 		canRestore,
 

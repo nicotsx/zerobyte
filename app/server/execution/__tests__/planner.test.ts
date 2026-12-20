@@ -15,6 +15,7 @@ const managed: SourcePlacement = { organizationId, agentId: "local", sourceKind:
 const repository = (type: ScopedRepository["type"], agentId = "local"): ScopedRepository => ({
 	organizationId,
 	agentId,
+	allowedAgentIds: [agentId],
 	type,
 });
 const agent = (agentId: string) => ({ kind: "agent", organizationId, agentId });
@@ -30,9 +31,9 @@ describe("execution targets", () => {
 	test.each(["s3", "r2", "rest", "sftp", "azure", "gcs"] as const)(
 		"%s management runs on the built-in agent while data moves on the chosen agent",
 		(backend) => {
-			const repo = repository(backend);
+			const repo = { ...repository(backend), allowedAgentIds: ["nas", "local", "desktop"] };
 			expect(getRepositoryLocation(repo)).toEqual({ kind: "network", backend });
-			expect(requirePlan(planner.repository(repo))).toEqual(agent("local"));
+			expect(requirePlan(planner.repository(repo))).toEqual([agent("local"), agent("desktop"), agent("nas")]);
 			expect(requirePlan(planner.serverOperation(repo, "download"))).toEqual(server);
 			expect(requirePlan(planner.backup(organizationId, folder("nas"), repo))).toEqual(agent("nas"));
 			expect(requirePlan(planner.restore(repo, "desktop"))).toEqual(agent("desktop"));
@@ -41,7 +42,7 @@ describe("execution targets", () => {
 	);
 
 	test.each(["local", "rclone"] as const)("%s requires server access for backup and restore", (backend) => {
-		const repo = repository(backend);
+		const repo = { ...repository(backend), allowedAgentIds: ["nas", "local", "desktop"] };
 		expect(Result.isFailure(planner.backup(organizationId, folder("nas"), repo))).toBe(true);
 		expect(Result.isFailure(planner.restore(repo, "nas"))).toBe(true);
 		expect(requirePlan(planner.backup(organizationId, folder("local"), repo))).toEqual(agent("local"));
@@ -50,7 +51,7 @@ describe("execution targets", () => {
 	test("an agent disk stays on its owner for every operation", () => {
 		const disk = repository("local", "nas");
 		expect(getRepositoryLocation(disk)).toEqual({ kind: "agent-disk", agentId: "nas" });
-		expect(requirePlan(planner.repository(disk))).toEqual(agent("nas"));
+		expect(requirePlan(planner.repository(disk))).toEqual([agent("nas")]);
 		expect(requirePlan(planner.backup(organizationId, folder("nas"), disk))).toEqual(agent("nas"));
 		expect(requirePlan(planner.restore(disk, "nas"))).toEqual(agent("nas"));
 		expect(Result.isFailure(planner.serverOperation(disk, "download"))).toBe(true);
@@ -65,9 +66,9 @@ describe("execution targets", () => {
 
 	test("mirroring runs on the primary repository owner and can only reach compatible destinations", () => {
 		const disk = { id: "disk", ...repository("local", "nas") };
-		const cloud = { id: "cloud", ...repository("s3") };
-		expect(requirePlan(planner.mirror(disk, cloud))).toEqual(agent("nas"));
-		expect(requirePlan(planner.mirror(cloud, { id: "server", ...repository("local") }))).toEqual(agent("local"));
+		const cloud = { id: "cloud", ...repository("s3"), allowedAgentIds: ["local", "nas"] };
+		expect(requirePlan(planner.mirror(disk, cloud))).toEqual([agent("nas")]);
+		expect(requirePlan(planner.mirror(cloud, { id: "server", ...repository("local") }))).toEqual([agent("local")]);
 		expect(Result.isFailure(planner.mirror(cloud, disk))).toBe(true);
 		expect(Result.isFailure(planner.mirror(disk, { id: "server", ...repository("rclone") }))).toBe(true);
 		expect(Result.isFailure(planner.mirror(disk, { ...cloud, organizationId: "other" }))).toBe(true);
@@ -85,8 +86,8 @@ describe("execution targets", () => {
 		});
 	});
 
-	test("an agent cannot own a network repository", () => {
-		const invalid = repository("s3", "nas");
+	test("rclone management requires the built-in agent", () => {
+		const invalid = repository("rclone", "nas");
 		expect(Result.isFailure(planner.repository(invalid))).toBe(true);
 		expect(Result.isFailure(planner.backup(organizationId, folder("nas"), invalid))).toBe(true);
 		expect(Result.isFailure(planner.restore(invalid, "nas"))).toBe(true);
@@ -100,6 +101,35 @@ describe("installed execution capabilities", () => {
 		serverRestic: false,
 		remoteAgents: true,
 	});
+
+	test.each(["s3", "r2", "rest", "sftp", "azure", "gcs"] as const)(
+		"%s management, backup and restore use independent targets without a built-in agent",
+		(backend) => {
+			const repo = { ...repository(backend), allowedAgentIds: ["one", "source"] };
+			const source = folder("source");
+			expect(getRepositoryLocation(repo)).toEqual({ kind: "network", backend });
+			expect(Result.isSuccess(remoteOnly.preflight([source], [repo]))).toBe(true);
+			expect(requirePlan(remoteOnly.repository(repo))).toEqual([agent("one"), agent("source")]);
+			expect(requirePlan(remoteOnly.backup(organizationId, source, repo))).toEqual(agent("source"));
+			expect(requirePlan(remoteOnly.restore(repo, "source"))).toEqual(agent("source"));
+			expect(Result.isFailure(remoteOnly.backup(organizationId, folder("other"), repo))).toBe(true);
+			expect(Result.isFailure(remoteOnly.restore(repo, "other"))).toBe(true);
+			const primary = { id: "primary", ...repo };
+			expect(
+				requirePlan(
+					remoteOnly.mirror(primary, {
+						id: "copy",
+						...repository("rest"),
+						allowedAgentIds: ["one", "other"],
+					}),
+				),
+			).toEqual([agent("one")]);
+			expect(Result.isFailure(planner.mirror(primary, { id: "separate", ...repository("rest") }))).toBe(true);
+			expect(Result.isFailure(planner.mirror(primary, { id: "disk", ...repository("local") }))).toBe(true);
+			expect(Result.isFailure(planner.serverOperation(repo, "download"))).toBe(true);
+			expect(Result.isFailure(planner.serverOperation(repo, "console"))).toBe(true);
+		},
+	);
 
 	test("preflights placements without requiring live connections or falling back to a different machine", () => {
 		const disk = repository("local", "nas");
@@ -122,7 +152,7 @@ describe("installed execution capabilities", () => {
 			remoteAgents: true,
 		});
 		const repo = repository("s3");
-		expect(requirePlan(agents.repository(repo))).toEqual(agent("local"));
+		expect(requirePlan(agents.repository(repo))).toEqual([agent("local")]);
 		expect(Result.isFailure(agents.serverOperation(repo, "console"))).toBe(true);
 		expect(Result.isFailure(agents.serverOperation(repo, "download"))).toBe(true);
 	});

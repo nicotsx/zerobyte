@@ -86,6 +86,7 @@ test.each([
 		const repository = await createTestRepository({
 			organizationId: organization.id,
 			type: "s3",
+			allowedAgentIds: [agentId],
 			config: await encryptRepositoryConfig({
 				backend: "s3",
 				endpoint: "https://s3.example.com",

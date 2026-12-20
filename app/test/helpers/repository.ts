@@ -1,10 +1,15 @@
+import { replaceRepositoryAccess } from "~/server/db/repository-access";
+import { BUILT_IN_LOCAL_AGENT_ID, isSharedRepositoryBackend } from "@zerobyte/contracts/backup-context";
 import { db } from "~/server/db/db";
 import { faker } from "@faker-js/faker";
 import { repositoriesTable, type RepositoryInsert } from "~/server/db/schema";
 import { ensureTestOrganization, TEST_ORG_ID } from "./organization";
 import { generateShortId } from "~/server/utils/id";
 
-export const createTestRepository = async (overrides: Partial<RepositoryInsert> = {}) => {
+export const createTestRepository = async ({
+	allowedAgentIds = [BUILT_IN_LOCAL_AGENT_ID],
+	...overrides
+}: Partial<RepositoryInsert> & { allowedAgentIds?: string[] } = {}) => {
 	await ensureTestOrganization();
 
 	const repository: RepositoryInsert = {
@@ -21,5 +26,9 @@ export const createTestRepository = async (overrides: Partial<RepositoryInsert> 
 	};
 
 	const data = await db.insert(repositoriesTable).values(repository).returning();
-	return data[0];
+	const row = data[0];
+	if (isSharedRepositoryBackend(row.type) && allowedAgentIds.length) {
+		db.transaction((tx) => replaceRepositoryAccess(tx, row, allowedAgentIds));
+	}
+	return { ...row, allowedAgentIds: isSharedRepositoryBackend(row.type) ? allowedAgentIds : [] };
 };

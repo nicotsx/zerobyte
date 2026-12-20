@@ -1,9 +1,11 @@
+import { repositoryWithAccess, replaceRepositoryAccess } from "~/server/db/repository-access";
+import { assertAgentAccess, defaultRepositoryAccess } from "./repository-access";
 import { executionPlanner } from "~/server/execution/planner";
 import { requirePlan } from "~/server/execution/require-plan";
 import { normalizeRelativePath, validateTrustedRoot } from "../volumes/source-discovery";
 import { LOCAL_AGENT_ID } from "../agents/constants";
 import {
-	assertAgentOnline,
+	assertRepositoryOnline,
 	withRepositoryRestic,
 	snapshotDownload,
 	runRepositoryConsole,
@@ -108,6 +110,7 @@ const findActiveDoctorTask = (organizationId: string, repositoryShortId: string)
 const findRepository = async (shortId: ShortId) => {
 	const organizationId = getOrganizationId();
 	return await db.query.repositoriesTable.findFirst({
+		...repositoryWithAccess,
 		where: {
 			AND: [{ shortId: { eq: shortId } }, { organizationId }],
 		},
@@ -122,7 +125,10 @@ const requireRepository = async (shortId: ShortId) => {
 
 const listRepositories = async () => {
 	const organizationId = getOrganizationId();
-	const repositories = await db.query.repositoriesTable.findMany({ where: { organizationId } });
+	const repositories = await db.query.repositoriesTable.findMany({
+		...repositoryWithAccess,
+		where: { organizationId },
+	});
 
 	return presentRepositories(repositories);
 };
@@ -133,16 +139,15 @@ const prepareRepositoryLocation = async (
 	config: RepositoryConfig,
 	uniqueSubdirectory?: string,
 ): Promise<RepositoryConfig> => {
-	const target = requirePlan(executionPlanner.repository({ organizationId, agentId, type: config.backend }));
 	if (config.backend !== "local") return config;
-	if (target.agentId === LOCAL_AGENT_ID) {
+	if (agentId === LOCAL_AGENT_ID) {
 		if (config.trustedRootId !== undefined) {
 			throw new BadRequestError("Repositories on this server use an absolute path, not a trusted root.");
 		}
 		return uniqueSubdirectory ? { ...config, path: `${config.path}/${uniqueSubdirectory}` } : config;
 	}
 
-	await validateTrustedRoot(target.agentId, config.trustedRootId, organizationId, "repository");
+	await validateTrustedRoot(agentId, config.trustedRootId, organizationId, "repository");
 	const path = [normalizeRelativePath(config.path), uniqueSubdirectory].filter(Boolean).join("/");
 	return { ...config, path: path || "." };
 };
@@ -172,30 +177,32 @@ const createRepository = async (
 		config,
 		config.isExistingRepository ? undefined : shortId,
 	);
-	assertAgentOnline(agentId);
-
 	const encryptedConfig = await encryptRepositoryConfig(location);
+	const access = defaultRepositoryAccess(organizationId, config.backend, agentId);
+	assertRepositoryOnline({ organizationId, agentId, type: config.backend, allowedAgentIds: access });
 
-	const [created] = await db
-		.insert(repositoriesTable)
-		.values({
-			id,
-			shortId,
-			name: normalizedName,
-			type: config.backend,
-			agentId,
-			config: encryptedConfig,
-			compressionMode: resolvedCompressionMode,
-			autoCheckEnabled: resolvedAutoCheckEnabled,
-			status: "unknown",
-			...bandwidth,
-			organizationId,
-		})
-		.returning();
-
-	if (!created) {
-		throw new InternalServerError("Failed to create repository");
-	}
+	const created = db.transaction((tx) => {
+		const row = tx
+			.insert(repositoriesTable)
+			.values({
+				id,
+				shortId,
+				name: normalizedName,
+				type: config.backend,
+				agentId,
+				config: encryptedConfig,
+				compressionMode: resolvedCompressionMode,
+				autoCheckEnabled: resolvedAutoCheckEnabled,
+				status: "unknown",
+				...bandwidth,
+				organizationId,
+			})
+			.returning()
+			.get();
+		if (!row) throw new InternalServerError("Failed to create repository");
+		replaceRepositoryAccess(tx, row, access);
+		return { ...row, allowedAgentIds: access };
+	});
 
 	return repoMutex.withExclusive(created, "createRepository", async () => {
 		let error: unknown = null;
@@ -358,7 +365,7 @@ const restoreSnapshot = async (
 	const organizationId = getOrganizationId();
 	const repository = await requireRepository(shortId);
 
-	assertAgentOnline(repository.agentId);
+	assertRepositoryOnline(repository);
 	const { targetPath, targetAgentId, targetFolder, ...restoreExecutionOptions } = options ?? {};
 	const destination = planRestoreDestination(repository, { targetPath, targetAgentId, targetFolder });
 	const snapshot = await getRepositorySnapshot(repository, snapshotId);
@@ -394,6 +401,7 @@ const dumpSnapshot = async (shortId: ShortId, snapshotId: string, path?: string,
 	const snapshot = await getRepositorySnapshot(repository, snapshotId);
 
 	return repoMutex.withSharedStream(repository, `dump:${snapshotId}`, async () => {
+		assertAgentAccess(repository, LOCAL_AGENT_ID);
 		const preparedDump = prepareSnapshotDump({
 			snapshotId,
 			snapshotPaths: snapshot.paths,
@@ -512,7 +520,7 @@ const startDoctor = async (shortId: ShortId) => {
 	const organizationId = getOrganizationId();
 	const repository = await requireRepository(shortId);
 
-	assertAgentOnline(repository.agentId);
+	assertRepositoryOnline(repository);
 	const activeDoctorTask = findActiveDoctorTask(organizationId, repository.shortId);
 	if (activeDoctorTask) {
 		throw new ConflictError("Doctor operation already in progress");
@@ -531,7 +539,7 @@ const deleteSnapshot = async (shortId: ShortId, snapshotId: string) => {
 const deleteSnapshots = async (shortId: ShortId, snapshotIds: string[]) => {
 	const repository = await requireRepository(shortId);
 
-	assertAgentOnline(repository.agentId);
+	assertRepositoryOnline(repository);
 	const command = commands.createDeleteSnapshots({
 		repository,
 		snapshotIds,
@@ -548,7 +556,7 @@ const tagSnapshots = async (
 ) => {
 	const repository = await requireRepository(shortId);
 
-	assertAgentOnline(repository.agentId);
+	assertRepositoryOnline(repository);
 	const command = commands.createTagSnapshots({
 		repository,
 		snapshotIds,
@@ -634,17 +642,27 @@ const updateRepository = async (shortId: ShortId, updates: UpdateRepositoryBody)
 		updatePayload.statsUpdatedAt = null;
 	}
 
-	const [updated] = await db
-		.update(repositoriesTable)
-		.set(updatePayload)
-		.where(
-			and(eq(repositoriesTable.id, existing.id), eq(repositoriesTable.organizationId, existing.organizationId)),
-		)
-		.returning();
+	const updated = db.transaction(
+		(tx) => {
+			const row = tx
+				.update(repositoriesTable)
+				.set(updatePayload)
+				.where(
+					and(
+						eq(repositoriesTable.id, existing.id),
+						eq(repositoriesTable.organizationId, existing.organizationId),
+						eq(repositoriesTable.agentId, existing.agentId),
+					),
+				)
+				.returning({ id: repositoriesTable.id })
+				.get();
+			if (!row) throw new ConflictError("The repository changed. Reload and try again.");
+			return tx.query.repositoriesTable.findFirst({ ...repositoryWithAccess, where: { id: row.id } }).sync();
+		},
+		{ behavior: "immediate" },
+	);
 
-	if (!updated) {
-		throw new InternalServerError("Failed to update repository");
-	}
+	if (!updated) throw new ConflictError("The repository changed. Reload and try again.");
 
 	if (configChanged) {
 		cache.delByPrefix(cacheKeys.repository.all(existing.id));
@@ -678,6 +696,7 @@ const execResticCommand = async (
 			Effect.gen(function* () {
 				const existing = db.query.repositoriesTable
 					.findFirst({
+						...repositoryWithAccess,
 						where: { id: repository.id, organizationId },
 					})
 					.sync();

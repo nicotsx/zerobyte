@@ -1,3 +1,5 @@
+import type { AgentTarget } from "~/server/execution/planner";
+import type { RepositoryBackend } from "@zerobyte/core/restic";
 import { logger } from "@zerobyte/core/node";
 import type {
 	BackupRunPayload,
@@ -5,10 +7,10 @@ import type {
 	FilesystemCommand,
 	FilesystemCommandResult,
 } from "@zerobyte/contracts/agent-protocol";
-import { Data, Effect } from "effect";
+import { Data, Effect, Predicate } from "effect";
 import { ServiceUnavailableError } from "http-errors-enhanced";
 import { runEffectPromise, toMessage } from "../../utils/errors";
-import { AgentSessionClosed, type ResticCommandRequest } from "./controller/restic-commands";
+import { ResticNotDispatched, type ResticCommandRequest } from "./controller/restic-commands";
 import { AGENT_OFFLINE_MESSAGE } from "./constants";
 import { type AgentState, findAgentRuntimeState, getAgentRuntimeState } from "./helpers/runtime-state";
 import {
@@ -135,32 +137,26 @@ const runAgentFilesystemCommand = <TCommand extends FilesystemCommand>(
 	});
 
 const runAgentResticCommand = (agentId: string, request: ResticCommandRequest) =>
-	Effect.gen(function* () {
+	Effect.suspend(() => {
 		const controller = getAgentController();
-		if (!controller) return yield* Effect.fail(new ServiceUnavailableError(AGENT_OFFLINE_MESSAGE));
+		if (!controller) return Effect.fail(new ResticNotDispatched({ message: AGENT_OFFLINE_MESSAGE }));
 
-		const result = yield* controller
+		return controller
 			.runResticCommand(agentId, request)
 			.pipe(
 				Effect.mapError((error) =>
-					error instanceof AgentSessionClosed ? new ServiceUnavailableError(AGENT_OFFLINE_MESSAGE) : error,
+					Predicate.isTagged(error, "AgentSessionClosed")
+						? new ServiceUnavailableError(
+								"The machine disconnected before Zerobyte received the result. Check the repository before trying again.",
+							)
+						: error,
 				),
 			);
-
-		if (result === null) {
-			if (request.command.name === "restic.copy")
-				return yield* Effect.fail(
-					new ServiceUnavailableError(
-						"The machine cannot run this mirror. Check HTTPS, storage permissions and agent version.",
-					),
-				);
-			return yield* Effect.fail(new ServiceUnavailableError(AGENT_OFFLINE_MESSAGE));
-		}
-
-		return result;
 	});
 
 export const agentManager = {
+	findRepositoryAgent: (targets: readonly AgentTarget[], backend: RepositoryBackend) =>
+		getAgentController()?.findRepositoryAgent(targets, backend),
 	isAgentReady: (agentId: string) => getAgentController()?.isReady(agentId) ?? false,
 	runBackup: async (agentId: string, request: AgentRunBackupRequest) => {
 		if (request.signal.aborted) {

@@ -1,3 +1,4 @@
+import { replaceRepositoryAccess } from "~/server/db/repository-access";
 import { useBuiltinRepositoryAgent } from "~/test/helpers/repository-agent";
 import { eq } from "drizzle-orm";
 import { Effect } from "effect";
@@ -58,7 +59,9 @@ const setup = async (
 		customPassword: "repository-password",
 	});
 	const repository = await createTestRepository(
-		useLocalRepository ? { organizationId } : { organizationId, type: "rest", config: repositoryConfig },
+		useLocalRepository
+			? { organizationId }
+			: { organizationId, type: "rest", allowedAgentIds: ["local", agentId], config: repositoryConfig },
 	);
 	const volume = await createTestVolume({
 		organizationId,
@@ -324,7 +327,7 @@ test("rejects a different agent, a backup-only root, and an offline source", asy
 	await expect(
 		restore({ targetAgentId: agentId, targetFolder: { rootId: "data", relativePath: "" } }),
 	).rejects.toThrow("does not allow restores");
-	vi.mocked(agentManager.isAgentReady).mockReturnValue(false);
+	vi.mocked(agentManager.isAgentReady).mockImplementation((id) => id === "local");
 	await expect(restore({ targetAgentId: agentId })).rejects.toThrow("offline");
 
 	expect(startRestore).not.toHaveBeenCalled();
@@ -386,7 +389,7 @@ test("the restore plan explains how to enable restores for an eligible machine w
 
 test("the restore plan distinguishes a disconnected machine from one that needs setup", async () => {
 	const { details } = await setup();
-	vi.mocked(agentManager.isAgentReady).mockReturnValue(false);
+	vi.mocked(agentManager.isAgentReady).mockImplementation((id) => id === "local");
 
 	expect((await details()).restore.sourceMachine).toEqual({
 		status: "unavailable",
@@ -396,28 +399,35 @@ test("the restore plan distinguishes a disconnected machine from one that needs 
 	});
 });
 
-test("rechecks source permissions after waiting for the repository lock", async () => {
-	const { agentId, repository, organizationId, details, restore, startRestore } = await setup();
-	await details();
-	const release = await repoMutex.acquireExclusive(repository.id, "check");
-	let taskId: string;
-	try {
-		const result = await restore({
-			targetAgentId: agentId,
-			targetFolder: { rootId: "recovery", relativePath: "" },
-		});
-		taskId = result.restoreId;
-		await db
-			.update(agentsTable)
-			.set({ capabilities: { restore: false } })
-			.where(eq(agentsTable.id, agentId));
-	} finally {
-		release();
-	}
+test.each(["source", "repository"])(
+	"rechecks %s permissions after waiting for the repository lock",
+	async (resource) => {
+		const { agentId, repository, organizationId, details, restore, startRestore } = await setup();
+		await details();
+		const release = await repoMutex.acquireExclusive(repository.id, "check");
+		let taskId: string;
+		try {
+			const result = await restore({
+				targetAgentId: agentId,
+				targetFolder: { rootId: "recovery", relativePath: "" },
+			});
+			taskId = result.restoreId;
+			if (resource === "repository") {
+				db.transaction((tx) => replaceRepositoryAccess(tx, repository, ["local"]));
+			} else {
+				await db
+					.update(agentsTable)
+					.set({ capabilities: { restore: false } })
+					.where(eq(agentsTable.id, agentId));
+			}
+		} finally {
+			release();
+		}
 
-	await vi.waitFor(() => expect(taskStore.findById({ organizationId, taskId })?.status).toBe("failed"));
-	expect(startRestore).not.toHaveBeenCalled();
-});
+		await vi.waitFor(() => expect(taskStore.findById({ organizationId, taskId })?.status).toBe("failed"));
+		expect(startRestore).not.toHaveBeenCalled();
+	},
+);
 
 test("checks the selected paths once before dispatching an original source restore", async () => {
 	const { agentId, restore, startRestore, checkRestore, organizationId } = await setup();

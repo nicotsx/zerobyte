@@ -8,7 +8,7 @@ import { backupSchedulesTable, repositoriesTable, volumesTable } from "~/server/
 import { restic } from "~/server/core/restic";
 import { createTestSession } from "~/test/helpers/auth";
 import { generateShortId } from "~/server/utils/id";
-import { provisionedResourcesSchema, readProvisionedResourcesFile, syncProvisionedResources } from "./provisioning";
+import { provisionedResourcesSchema, readProvisionedResourcesFile, syncProvisionedResources } from "../provisioning";
 import { Effect } from "effect";
 import { eq } from "drizzle-orm";
 import { createTestVolume } from "~/test/helpers/volume";
@@ -63,6 +63,34 @@ describe("provisioning", () => {
 				volumes: [],
 			}),
 		).toThrow("Duplicate provisioned repository id for organization acme: shared-id");
+	});
+
+	test("rejects mismatched repository backends before syncing any resources", async ({ onTestFinished }) => {
+		const directory = await fs.mkdtemp(path.join(os.tmpdir(), "zerobyte-provisioning-"));
+		onTestFinished(() => fs.rm(directory, { recursive: true, force: true }));
+		const file = path.join(directory, "resources.json");
+		const { organizationId } = session;
+		const repository = {
+			id: "archive",
+			organizationId,
+			name: "Archive",
+			backend: "local",
+			config: { backend: "rest", url: "https://archive.test" },
+		};
+		const volumes = [
+			{
+				id: "files",
+				organizationId,
+				name: "Files",
+				backend: "directory",
+				config: { backend: "directory", path: directory },
+			},
+		];
+		await fs.writeFile(file, JSON.stringify({ version: 1, repositories: [repository], volumes }));
+
+		await expect(syncProvisionedResources(file)).rejects.toThrow("Repository backend does not match its config");
+		expect(await db.query.repositoriesTable.findMany({ where: { organizationId } })).toHaveLength(0);
+		expect(await db.query.volumesTable.findMany({ where: { organizationId } })).toHaveLength(0);
 	});
 
 	test("enables automatic repository health checks by default", () => {

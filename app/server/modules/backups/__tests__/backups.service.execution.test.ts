@@ -798,6 +798,7 @@ describe("backup execution - routing", () => {
 			autoRemount: false,
 		});
 		const repository = await createTestRepository({
+			allowedAgentIds: ["agent-remote"],
 			type: "s3",
 			config: {
 				backend: "s3",

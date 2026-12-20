@@ -17,8 +17,8 @@ const startupTask = <A>(run: () => Promise<A>) =>
 const initialize = Effect.gen(function* () {
 	const startedAt = Date.now();
 	yield* startupTask(runDbMigrations);
-	yield* startupTask(runMigrations);
 	yield* startupTask(() => agentsService.ensureLocalAgent());
+	yield* startupTask(runMigrations);
 	yield* startupTask(() => agentsService.markStaleRemoteAgentsOffline());
 
 	return startedAt;

@@ -1,3 +1,4 @@
+import { repositoryWithAccess } from "~/server/db/repository-access";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,8 +17,8 @@ import { createPassphraseProtectedOrganizationConfigExport } from "../export";
 import { decryptConfigTransferPayload } from "../envelope";
 import { InvalidConfigTransferError } from "../errors";
 import { importConfig } from "../import";
-import { parseConfigTransferPayload } from "../payload";
-import { encryptPayload, fixturePassphrase, loadV3Payload } from "./config-transfer-test-helpers";
+import { encodeCurrentConfigTransferPayload, parseConfigTransferPayload } from "../payload";
+import { encryptPayload, fixturePassphrase, loadV3Payload, loadV4Payload } from "./config-transfer-test-helpers";
 import { seedConfig } from "./config-transfer-fixture-test-helpers";
 
 beforeEach(() => {
@@ -128,6 +129,60 @@ test("an imported schedule with an incompatible source can be paused but cannot 
 	});
 });
 
+test("remaps all authorized machines without granting server access during import", async () => {
+	const { organizationId, user } = await createTestSession();
+	const fixture = await loadV4Payload();
+	const result = await importConfig(organizationId, user.id, await encryptPayload(fixture), fixturePassphrase);
+	const machines = await db.query.agentsTable.findMany({ where: { organizationId } });
+	const repository = await db.query.repositoriesTable.findFirst({
+		...repositoryWithAccess,
+		where: { organizationId, type: "s3" },
+	});
+	expect(machines).toHaveLength(2);
+	expect(repository?.allowedAgentIds.toSorted()).toEqual(machines.map((machine) => machine.id).toSorted());
+	expect(result.warnings.join(" ")).toContain("Reconnect an authorized machine");
+	const exported = await createPassphraseProtectedOrganizationConfigExport(organizationId, fixturePassphrase);
+	const payload = parseConfigTransferPayload(
+		JSON.parse(await decryptConfigTransferPayload(exported, fixturePassphrase)),
+	);
+	expect(payload.repositories.find((repo) => repo.config.backend === "s3")?.allowedMachineRefs.toSorted()).toEqual(
+		payload.machines.map((machine) => machine.ref).toSorted(),
+	);
+});
+
+test.each([true, false])("recovers disjoint mirror grants without extending access (enabled=%s)", async (enabled) => {
+	const { organizationId, user } = await createTestSession();
+	const fixture = parseConfigTransferPayload(await loadV4Payload());
+	const mirror = fixture.backupScheduleMirrors.find((row) => row.scheduleRef === "schedule:agent")!;
+	mirror.enabled = enabled;
+	const destination = fixture.repositories.find((repo) => repo.ref === mirror.repositoryRef)!;
+	destination.allowedMachineRefs = ["machine:2"];
+
+	const encrypted = await encryptPayload(encodeCurrentConfigTransferPayload(fixture));
+	const result = await importConfig(organizationId, user.id, encrypted, fixturePassphrase);
+	expect(result.warnings).toContainEqual(
+		expect.stringMatching(
+			/Workstation Repository Backup.*Fixture Regional S3 Repository.*No machine has access to both repositories/,
+		),
+	);
+	const exported = await createPassphraseProtectedOrganizationConfigExport(organizationId, fixturePassphrase);
+	const payload = parseConfigTransferPayload(
+		JSON.parse(await decryptConfigTransferPayload(exported, fixturePassphrase)),
+	);
+	const schedule = payload.backupSchedules.find((job) => job.name === "Workstation Repository Backup")!;
+	const stored = payload.repositories.find((repo) => repo.name === destination.name)!;
+	expect(schedule.enabled).toBe(false);
+	expect(stored.allowedMachineRefs).toEqual([
+		payload.machines.find((machine) => machine.name === "Cloud agent")?.ref,
+	]);
+	expect(payload.backupScheduleMirrors).toContainEqual({
+		scheduleRef: schedule.ref,
+		repositoryRef: stored.ref,
+		enabled,
+	});
+	expect(payload.backupSchedules).toContainEqual(expect.objectContaining({ name: "Fixture Nightly Backup" }));
+});
+
 test("round-trips agent repository ownership, mirror assignments and S3 signing regions", async () => {
 	const session = await createTestSession();
 	const fixture = await loadV3Payload();
@@ -173,8 +228,8 @@ test("round-trips agent repository ownership, mirror assignments and S3 signing 
 
 	const primary = payload.repositories.find((repo) => repo.name === "Workstation Repository");
 	const schedule = payload.backupSchedules.find((job) => job.name === "Workstation Repository Backup");
-	expect(primary?.machineRef).toBe(payload.machines[0]?.ref);
-	expect(exportedS3?.machineRef).toBeNull();
+	expect(primary?.allowedMachineRefs).toEqual([payload.machines[0]?.ref]);
+	expect(exportedS3?.allowedMachineRefs).toEqual([null, payload.machines[0]?.ref]);
 	expect(schedule).toMatchObject({ repositoryRef: primary?.ref, enabled: false });
 	expect(payload.backupScheduleMirrors).toContainEqual({
 		scheduleRef: schedule?.ref,
@@ -182,8 +237,8 @@ test("round-trips agent repository ownership, mirror assignments and S3 signing 
 		enabled: true,
 	});
 	expect(
-		payload.repositories.find((repository) => repository.name === "Fixture Primary Repository")?.machineRef,
-	).toBeNull();
+		payload.repositories.find((repository) => repository.name === "Fixture Primary Repository")?.allowedMachineRefs,
+	).toEqual([null]);
 });
 
 test("exports mixed sources without remote credentials, capabilities or absolute root paths", async () => {

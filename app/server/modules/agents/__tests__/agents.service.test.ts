@@ -1,9 +1,11 @@
+import { repositoryWithAccess, replaceRepositoryAccess } from "~/server/db/repository-access";
 import { eq, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { db } from "~/server/db/db";
 import { agentsTable, repositoriesTable } from "~/server/db/schema";
 import { LOCAL_AGENT_ID } from "../constants";
 import { agentsService } from "../agents.service";
+import { createTestRepository } from "~/test/helpers/repository";
 import { createTestSession } from "~/test/helpers/auth";
 import { cryptoUtils } from "~/server/utils/crypto";
 import { createAgentToken, parseAgentToken, validateRemoteAgentToken } from "../helpers/tokens";
@@ -262,9 +264,28 @@ test("a machine that still owns repositories cannot be deleted until they are re
 	});
 
 	expect(() => agentsService.deleteRemoteAgent(organizationId, machine.id)).toThrow(
-		"Delete this machine's repositories before deleting the machine.",
+		"Remove disk repositories before deleting this machine.",
 	);
 
 	await db.delete(repositoriesTable).where(eq(repositoriesTable.id, repositoryId));
 	expect(() => agentsService.deleteRemoteAgent(organizationId, machine.id)).not.toThrow();
+});
+
+test("deleting a machine removes its grants without silently granting server access", async () => {
+	const { organizationId } = await createTestSession();
+	const { agent } = await agentsService.createRemoteAgent(organizationId, "Laptop");
+	await agentsService.ensureLocalAgent();
+	const repository = await createTestRepository({
+		organizationId,
+		type: "rest",
+		config: { backend: "rest", url: "https://repo.test" },
+		allowedAgentIds: [agent.id],
+	});
+	expect(() => agentsService.deleteRemoteAgent(organizationId, agent.id)).toThrow("Grant another machine");
+	db.transaction((tx) => replaceRepositoryAccess(tx, repository, ["local", agent.id]));
+	agentsService.deleteRemoteAgent(organizationId, agent.id);
+	expect(
+		(await db.query.repositoriesTable.findFirst({ ...repositoryWithAccess, where: { id: repository.id } }))
+			?.allowedAgentIds,
+	).toEqual(["local"]);
 });

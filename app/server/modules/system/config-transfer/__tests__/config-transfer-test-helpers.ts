@@ -52,6 +52,12 @@ export const loadV3Payload = async () => {
 	);
 };
 
+export const loadV4Payload = async () => {
+	return JSON.parse(
+		await readFile(new URL("../../__fixtures__/config-transfer/v4-full.payload.json", import.meta.url), "utf8"),
+	);
+};
+
 export const loadEncryptedConfig = async () => {
 	return (await readFile(new URL("../../__fixtures__/config-transfer/v1-full.zbex", import.meta.url), "utf8")).trim();
 };

@@ -45,11 +45,16 @@ export const validateConfigTransferGraph = (payload: ConfigTransferModel) => {
 	);
 
 	for (const repository of payload.repositories) {
-		if (repository.machineRef !== null) {
-			assertReferenceExists(machineRefs, repository.machineRef, "machine");
+		const refs = repository.allowedMachineRefs;
+		if (new Set(refs).size !== refs.length) throw new Error("Duplicate repository machine reference");
+		for (const ref of refs) {
+			if (ref !== null) assertReferenceExists(machineRefs, ref, "machine");
 		}
-		if (repository.config.backend !== "local" && repository.machineRef !== null) {
-			throw new Error("Only local repositories can belong to a machine");
+		if (repository.config.backend === "local" && refs.length !== 1) {
+			throw new Error("Disk repositories require exactly one machine");
+		}
+		if (repository.config.backend === "rclone" && (refs.length !== 1 || refs[0] !== null)) {
+			throw new Error("Rclone repositories require the built-in agent");
 		}
 	}
 
@@ -62,7 +67,12 @@ export const validateConfigTransferGraph = (payload: ConfigTransferModel) => {
 		}
 	}
 
-	const repositoryOwners = new Map(payload.repositories.map((repo) => [repo.ref, repo.machineRef]));
+	const repositoryOwners = new Map(
+		payload.repositories.map((repo) => [
+			repo.ref,
+			repo.config.backend === "local" ? repo.allowedMachineRefs[0] : null,
+		]),
+	);
 	const sourceOwners = new Map(payload.volumes.map((volume) => [volume.ref, volume.machineRef]));
 	for (const schedule of payload.backupSchedules) {
 		const owner = repositoryOwners.get(schedule.repositoryRef);

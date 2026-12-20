@@ -334,7 +334,7 @@ test.each([
 	["an untagged mirror", { command: { ...remoteMirror, tag: undefined } }],
 	["custom mirror flags", { command: { ...remoteMirror, customResticParams: ["--no-lock"] } }],
 	["an empty snapshot selection", { command: { ...remoteMirror, snapshotIds: [] } }],
-	["a network repository", { repositoryConfig: { backend: "rest", url: "https://repo.test" } }],
+	["an rclone repository", { repositoryConfig: { backend: "rclone", remote: "drive", path: "/repo" } }],
 	[
 		"a repository outside every trusted root",
 		{ repositoryConfig: { backend: "local" as const, path: path.join(outsidePath, "repository") } },
@@ -354,6 +354,23 @@ test.each([
 			error: "Repository operation failed on the machine",
 		}),
 	]);
+});
+
+test("a remote agent can initialize a network repository without a local storage root", async () => {
+	const init = vi.fn(() => Effect.succeed({ success: true, error: null }));
+	vi.spyOn(resticServer, "createRestic").mockReturnValue(fromPartial({ init }));
+	const payload = createRunPayload({
+		repositoryConfig: { backend: "rest", url: "https://repo.test" },
+		command: { name: "restic.init" },
+	});
+	const { context, runningJobs, resultPayloads } = createContext();
+	context.trustedRoots = createTrustedRootRegistry();
+	await runCommand(payload, context, runningJobs);
+	expect(reassemble(resultPayloads())).toEqual({ success: true, error: null });
+	expect(init).toHaveBeenCalledWith(payload.repositoryConfig, {
+		organizationId: "org-1",
+		signal: expect.any(AbortSignal),
+	});
 });
 
 test("the built-in agent preserves network mirror options and progress", async () => {

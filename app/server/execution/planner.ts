@@ -3,8 +3,10 @@ import {
 	INVALID_AGENT_REPOSITORY_REASON,
 	getBackupRepositoryCompatibility,
 	getRepositoryLocation,
-	isAgentRepository,
-	isAgentMirrorBackend,
+	isAgentDisk,
+	hasServerAccess,
+	repositoryAgentIds,
+	isSharedRepositoryBackend,
 	type RepositoryPlacement,
 } from "@zerobyte/contracts/backup-context";
 import { Data, Result } from "effect";
@@ -24,7 +26,7 @@ type ExecutionCapabilities = {
 };
 
 export class PlanningError extends Data.TaggedError("PlanningError")<{
-	reason: "unsupported" | "ownership" | "incompatible";
+	reason: "unsupported" | "ownership" | "incompatible" | "no-common-agent";
 	message: string;
 }> {}
 
@@ -61,8 +63,21 @@ export const createExecutionPlanner = (capabilities: ExecutionCapabilities) => {
 		Result.gen(function* () {
 			const location = getRepositoryLocation(repo);
 			if (!location) return yield* reject("incompatible", INVALID_AGENT_REPOSITORY_REASON);
-			if (location.kind === "agent-disk") return yield* agent(repo.organizationId, location.agentId);
-			return yield* agent(repo.organizationId, BUILT_IN_LOCAL_AGENT_ID);
+			const ids = repositoryAgentIds(repo);
+			const targets: AgentTarget[] = [];
+			for (const id of ids.toSorted()) {
+				const candidate = agent(repo.organizationId, id);
+				if (Result.isFailure(candidate)) {
+					if (ids.length === 1) return yield* Result.fail(candidate.failure);
+					continue;
+				}
+				if (id === BUILT_IN_LOCAL_AGENT_ID) targets.unshift(candidate.success);
+				else targets.push(candidate.success);
+			}
+			if (!targets.length) {
+				return yield* reject("unsupported", "No authorized machine can access this repository.");
+			}
+			return targets;
 		});
 
 	const backup = (organizationId: string, volume: SourcePlacement, repo: ScopedRepository) =>
@@ -80,13 +95,14 @@ export const createExecutionPlanner = (capabilities: ExecutionCapabilities) => {
 	const restore = (repo: ScopedRepository, agentId: string) =>
 		Result.gen(function* () {
 			yield* repository(repo);
-			if (isAgentRepository(repo) && agentId !== repo.agentId) {
+			if (isAgentDisk(repo) && agentId !== repo.agentId) {
 				return yield* reject("incompatible", "Restore this repository on the machine that stores it.");
 			}
-			if (!getBackupRepositoryCompatibility({ agentId }, repo).compatible) {
+			const compatibility = getBackupRepositoryCompatibility({ agentId }, repo);
+			if (!compatibility.compatible) {
 				return yield* reject(
 					"incompatible",
-					"This snapshot cannot be restored on the requested source machine",
+					"This snapshot cannot be restored on the requested source machine. " + compatibility.reason,
 				);
 			}
 			return yield* agent(repo.organizationId, agentId);
@@ -99,30 +115,32 @@ export const createExecutionPlanner = (capabilities: ExecutionCapabilities) => {
 			}
 			if (source.id === destination.id)
 				return yield* reject("incompatible", "Cannot add the primary repository as a mirror");
-			if (isAgentRepository(destination)) {
+			if (isAgentDisk(destination)) {
 				return yield* reject("incompatible", "Repositories stored on an agent cannot receive mirrors.");
 			}
-			const target = yield* repository(source);
-			yield* repository(destination);
-			if (isAgentRepository(source) && !isAgentMirrorBackend(destination.type)) {
-				return yield* reject(
-					"incompatible",
-					"Choose a network repository that the source machine can reach. Server disks and rclone are unavailable.",
-				);
+			const candidates = yield* repository(source);
+			const destinationTargets = yield* repository(destination);
+			const allowed = new Set(destinationTargets.map((target) => target.agentId));
+			const common = candidates.filter((target) => allowed.has(target.agentId));
+			if (!common.length) {
+				if (!isSharedRepositoryBackend(destination.type) && !isSharedRepositoryBackend(source.type)) {
+					return yield* reject(
+						"incompatible",
+						"Choose a network repository that the source machine can reach. Server disks and rclone are unavailable.",
+					);
+				}
+				return yield* reject("no-common-agent", "No machine has access to both repositories.");
 			}
-			return target;
+			return common;
 		});
 
 	const serverOperation = (repo: ScopedRepository, operation: "download" | "console") =>
 		Result.gen(function* () {
 			yield* repository(repo);
-			if (isAgentRepository(repo)) {
-				return yield* reject(
-					"incompatible",
-					operation === "download"
-						? "Snapshot download is not available for repositories stored on another machine."
-						: "Restic commands are not available for repositories stored on another machine.",
-				);
+			if (!hasServerAccess(repo)) {
+				const reason = isAgentDisk(repo) ? "stored on another machine" : "without server access";
+				const action = operation === "download" ? "Snapshot download is" : "Restic commands are";
+				return yield* reject("incompatible", `${action} not available for repositories ${reason}.`);
 			}
 			if (!capabilities.serverRestic)
 				return yield* reject("unsupported", "This operation requires Restic on the server.");

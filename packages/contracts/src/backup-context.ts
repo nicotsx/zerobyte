@@ -4,7 +4,7 @@ export const BUILT_IN_LOCAL_AGENT_ID = "local";
 
 export type BackupRepositoryCompatibility = { compatible: true; reason: null } | { compatible: false; reason: string };
 
-export type RepositoryPlacement = { type: RepositoryBackend; agentId: string };
+export type RepositoryPlacement = { type: RepositoryBackend; agentId: string; allowedAgentIds: readonly string[] };
 
 export type RepositoryLocation =
 	| { kind: "server-disk" }
@@ -18,12 +18,23 @@ export const isRemoteSource = (volume: { agentId: string }) => volume.agentId !=
 
 export const isAgentRepository = (repository: { agentId: string }) => repository.agentId !== BUILT_IN_LOCAL_AGENT_ID;
 
-export const INVALID_AGENT_REPOSITORY_REASON = "Only local repositories can be stored on another machine.";
+export const isAgentDisk = (repository: RepositoryPlacement) =>
+	repository.type === "local" && isAgentRepository(repository);
+
+export const isSharedRepositoryBackend = (backend: RepositoryBackend) =>
+	["s3", "r2", "rest", "azure", "gcs", "sftp"].includes(backend);
+
+export const repositoryAgentIds = (repository: RepositoryPlacement): readonly string[] =>
+	isSharedRepositoryBackend(repository.type) ? repository.allowedAgentIds : [repository.agentId];
+
+export const hasServerAccess = (repository: RepositoryPlacement) =>
+	repositoryAgentIds(repository).includes(BUILT_IN_LOCAL_AGENT_ID);
+
+export const INVALID_AGENT_REPOSITORY_REASON = "Only disk repositories can belong to a remote machine.";
 
 export const getRepositoryLocation = (repository: RepositoryPlacement): RepositoryLocation | null => {
-	if (isAgentRepository(repository)) {
-		return repository.type === "local" ? { kind: "agent-disk", agentId: repository.agentId } : null;
-	}
+	if (isAgentDisk(repository)) return { kind: "agent-disk", agentId: repository.agentId };
+	if (isAgentRepository(repository)) return null;
 	return repository.type === "local" ? { kind: "server-disk" } : { kind: "network", backend: repository.type };
 };
 
@@ -39,6 +50,13 @@ export const getBackupRepositoryCompatibility = (
 			: { compatible: false, reason: AGENT_REPOSITORY_FOREIGN_SOURCE_REASON };
 	}
 
+	if (
+		location.kind === "network" &&
+		isSharedRepositoryBackend(location.backend) &&
+		!repository.allowedAgentIds.includes(volume.agentId)
+	) {
+		return { compatible: false, reason: "This machine does not have access to the repository." };
+	}
 	if (!isRemoteSource(volume)) return { compatible: true, reason: null };
 	if (location.kind === "server-disk") {
 		return { compatible: false, reason: "Local repositories are only available to sources on this server." };
@@ -51,6 +69,3 @@ export const getBackupRepositoryCompatibility = (
 	}
 	return { compatible: true, reason: null };
 };
-
-export const isAgentMirrorBackend = (backend: RepositoryBackend) =>
-	["s3", "r2", "rest", "azure", "gcs", "sftp"].includes(backend);

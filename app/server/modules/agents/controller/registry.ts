@@ -1,3 +1,5 @@
+import type { AgentTarget } from "~/server/execution/planner";
+import type { RepositoryBackend } from "@zerobyte/core/restic";
 import { Cause, Effect, Latch, Stream, SubscriptionRef, type Duration } from "effect";
 import { logger } from "@zerobyte/core/node";
 import { toMessage } from "@zerobyte/core/utils";
@@ -9,7 +11,7 @@ import type {
 	RestoreCancelPayload,
 	RestoreRunPayload,
 } from "@zerobyte/contracts/agent-protocol";
-import { LOCAL_AGENT_ID } from "../constants";
+import { AGENT_OFFLINE_MESSAGE, LOCAL_AGENT_ID } from "../constants";
 import { agentsService } from "../agents.service";
 import {
 	createAgentConnection,
@@ -18,7 +20,7 @@ import {
 	type ConnectionEvent,
 	type ControllerTransport,
 } from "./connection";
-import type { ResticCommandRequest } from "./restic-commands";
+import { ResticNotDispatched, type ResticCommandRequest } from "./restic-commands";
 
 type AgentEventContext = { agentId: string; agentName: string };
 
@@ -74,6 +76,13 @@ export const createAgentController = (onEvent: (event: AgentManagerEvent) => voi
 	};
 
 	const isReady = (agentId: string) => connections.get(agentId)?.isReady() ?? false;
+
+	const findRepositoryAgent = (targets: readonly AgentTarget[], backend: RepositoryBackend) =>
+		targets.find(({ agentId, organizationId }) => {
+			const connection = connections.get(agentId);
+			if (!connection?.canRunRestic(organizationId, backend)) return false;
+			return agentId === LOCAL_AGENT_ID || !agentsService.isJobDispatchFenced(agentId);
+		});
 
 	const open = (data: AgentConnectionData, transport: ControllerTransport) =>
 		Effect.gen(function* () {
@@ -170,7 +179,6 @@ export const createAgentController = (onEvent: (event: AgentManagerEvent) => voi
 		socket,
 		disconnect,
 		isReady,
-
 		waitForReady: (agentId: string, timeout: Duration.Input) =>
 			SubscriptionRef.changes(readiness).pipe(
 				Stream.filter(() => !running || isReady(agentId)),
@@ -178,6 +186,8 @@ export const createAgentController = (onEvent: (event: AgentManagerEvent) => voi
 				Effect.timeoutOption(timeout),
 				Effect.map(() => isReady(agentId)),
 			),
+
+		findRepositoryAgent,
 
 		sendBackup: (agentId: string, payload: BackupRunPayload) =>
 			dispatch(
@@ -228,14 +238,28 @@ export const createAgentController = (onEvent: (event: AgentManagerEvent) => voi
 
 				if (request.signal?.aborted)
 					return Effect.fail(new Error(`Restic command ${request.command.name} was cancelled`));
-				if (!connection?.canRunRestic(request)) return Effect.succeed(null);
+				if (!connection?.isReady())
+					return Effect.fail(new ResticNotDispatched({ message: AGENT_OFFLINE_MESSAGE }));
+				if (
+					!connection.canRunRestic(request.organizationId, request.repositoryConfig.backend, request.command)
+				) {
+					const message =
+						request.command.name === "restic.copy"
+							? "The machine cannot run this mirror. Check HTTPS, storage permissions and agent version."
+							: "This machine cannot run repository tasks. Check HTTPS and the agent version.";
+					return Effect.fail(new ResticNotDispatched({ message }));
+				}
 				if (!connection.canUseRepository(request.repositoryConfig)) {
 					return Effect.fail(
 						new Error("Check the storage permissions for this repository folder on the machine."),
 					);
 				}
 				if (agentsService.isJobDispatchFenced(agentId)) {
-					return Effect.fail(new Error("The agent is updating. Try again after the update finishes."));
+					return Effect.fail(
+						new ResticNotDispatched({
+							message: "The agent is updating. Try again after the update finishes.",
+						}),
+					);
 				}
 
 				return connection.runResticCommand(request);

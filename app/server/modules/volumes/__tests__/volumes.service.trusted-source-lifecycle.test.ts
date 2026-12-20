@@ -217,7 +217,12 @@ describe("trusted filesystem source lifecycle", () => {
 		const repository = await createTestRepository(
 			type === "local"
 				? { organizationId, agentId, config: { backend: "local", trustedRootId: "disk", path: "repo" } }
-				: { organizationId, type, config: { backend: "rest", url: "https://archive.test" } },
+				: {
+						organizationId,
+						type,
+						allowedAgentIds: [agentId, destination],
+						config: { backend: "rest", url: "https://archive.test" },
+					},
 		);
 		await createTestBackupSchedule({
 			organizationId,

@@ -2,7 +2,8 @@ import waitForExpect from "wait-for-expect";
 import { taskStore } from "../../tasks/tasks.store";
 import { commands } from "../commands";
 import { startPostBackupMirrorSyncs } from "../helpers/backup-lifecycle";
-import { sqlite } from "~/server/db/db";
+import { agentsTable } from "~/server/db/schema";
+import { db, sqlite } from "~/server/db/db";
 import { Effect } from "effect";
 import { repositorySecrets } from "~/server/core/repository-secrets";
 import { agentManager } from "../../agents/agents-manager";
@@ -147,8 +148,49 @@ test("lists and saves compatible SFTP mirrors and consistently explains rejected
 	});
 });
 
-const agentDisk = () =>
-	createTestRepository({ agentId: "nas", config: { backend: "local", trustedRootId: "disk", path: "snapshots" } });
+const registerNas = async () => {
+	await db
+		.insert(agentsTable)
+		.values({ id: "nas", kind: "remote", name: "NAS", organizationId: TEST_ORG_ID })
+		.onConflictDoNothing();
+};
+
+const agentDisk = async () => {
+	await registerNas();
+	return createTestRepository({
+		agentId: "nas",
+		config: { backend: "local", trustedRootId: "disk", path: "snapshots" },
+	});
+};
+
+test("manual sync requires an online machine with access to both repositories", async ({ onTestFinished }) => {
+	await registerNas();
+	const mirror = await createTestRepository({
+		type: "rest",
+		allowedAgentIds: ["nas"],
+		config: { backend: "rest", url: "https://mirror.test" },
+	});
+	const source = await createTestRepository({
+		type: "rest",
+		allowedAgentIds: ["local", "nas"],
+		config: { backend: "rest", url: "https://source.test" },
+	});
+	const volume = await createTestVolume();
+	const schedule = await createTestBackupSchedule({ volumeId: volume.id, repositoryId: source.id });
+	const ready = vi
+		.spyOn(agentManager, "findRepositoryAgent")
+		.mockImplementation((targets) => targets.find((target) => target.agentId === "local"));
+	onTestFinished(() => ready.mockRestore());
+
+	await withContext({ organizationId: TEST_ORG_ID }, async () => {
+		await backupsService.updateMirrors(schedule.shortId, {
+			mirrors: [{ repositoryId: mirror.shortId, enabled: true }],
+		});
+		await expect(backupsService.startMirrorSync(schedule.shortId, mirror.shortId)).rejects.toThrow(
+			"No authorized machine",
+		);
+	});
+});
 
 test("only offers network mirrors for an agent disk and requires explicit reassignment when switching machines", async () => {
 	const source = await agentDisk();
@@ -163,6 +205,7 @@ test("only offers network mirrors for an agent disk and requires explicit reassi
 	const schedule = await createTestBackupSchedule({ volumeId: volume.id, repositoryId: source.id });
 	const network = await createTestRepository({
 		type: "rest",
+		allowedAgentIds: ["nas"],
 		config: { backend: "rest", url: "https://mirror.test" },
 	});
 	const server = await createTestRepository();
@@ -200,6 +243,7 @@ test.each([
 ])(
 	"prepares mirror credentials and selectors with custom password $custom and snapshots $snapshotIds",
 	async ({ custom, snapshotIds, expected }) => {
+		const ready = vi.spyOn(agentManager, "findRepositoryAgent").mockImplementation((targets) => targets[0]);
 		const source = await agentDisk();
 		source.config = {
 			...source.config,
@@ -208,6 +252,7 @@ test.each([
 		};
 		const destination = await createTestRepository({
 			type: "rest",
+			allowedAgentIds: ["nas"],
 			config: {
 				backend: "rest",
 				url: "https://mirror.test",
@@ -267,6 +312,7 @@ test.each([
 		} finally {
 			dispatch.mockRestore();
 			password.mockRestore();
+			ready.mockRestore();
 		}
 	},
 );
@@ -413,7 +459,7 @@ test("incompatible mirrors show a failed sync in the job history", async ({ onTe
 		const execution = await backupsService.validateBackupExecution(schedule.id);
 		if (execution.type !== "success") throw new Error("Backup did not start");
 		const check = vi
-			.spyOn(backendCompatibility, "getMirrorIncompatibility")
+			.spyOn(backendCompatibility, "getMirrorCredentialConflict")
 			.mockResolvedValue("Incompatible credentials");
 		onTestFinished(() => check.mockRestore());
 		await startPostBackupMirrorSyncs(execution.context, schedule.id, { snapshot_id: "snapshot" });

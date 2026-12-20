@@ -1,3 +1,4 @@
+import { repositoryWithAccess, replaceRepositoryAccess } from "~/server/db/repository-access";
 import { useBuiltinRepositoryAgent } from "~/test/helpers/repository-agent";
 import waitForExpect from "wait-for-expect";
 import { repoMutex } from "~/server/core/repository-mutex";
@@ -18,7 +19,7 @@ import { createTestRepository } from "~/test/helpers/repository";
 import { createTestSession } from "~/test/helpers/auth";
 import { createExecutionPlanner } from "~/server/execution/planner";
 import { LOCAL_AGENT_ID } from "../../agents/constants";
-import { createRepositoryRouter } from "../repository-restic";
+import { createRepositoryRouter, withRepositoryRestic } from "../repository-restic";
 import { repositoriesService } from "../repositories.service";
 
 useBuiltinRepositoryAgent();
@@ -48,7 +49,7 @@ const insertAgentRepository = async (agentId: string, organizationId: string) =>
 		})
 		.returning();
 
-	return repository;
+	return { ...repository, allowedAgentIds: [] };
 };
 
 const createMachine = async (organizationId: string, name: string) => {
@@ -77,6 +78,9 @@ beforeEach(() => {
 	vi.spyOn(repositorySecrets, "getOrganizationResticPassword").mockResolvedValue("encrypted-password");
 	vi.spyOn(repositorySecrets, "resolveSecret").mockResolvedValue("password");
 	vi.spyOn(agentManager, "isAgentReady").mockReturnValue(true);
+	vi.spyOn(agentManager, "findRepositoryAgent").mockImplementation((targets) =>
+		targets.find((t) => agentManager.isAgentReady(t.agentId)),
+	);
 });
 
 afterEach(() => {
@@ -208,15 +212,68 @@ describe("agent-owned repositories", () => {
 		).rejects.toThrow("Machine is revoked");
 	});
 
-	test("only local repositories can be stored on another machine", async () => {
-		const machine = await createMachine(session.organizationId, "Lab");
-		const restConfig = { backend: "rest", url: "https://rest.example.test" } as RepositoryConfig;
+	const networkConfig = { backend: "rest", url: "https://rest.example.test" } as const;
+	const asAdmin = <T>(callback: () => Promise<T>) =>
+		withContext(
+			{
+				organizationId: session.organizationId,
+				userId: session.user.id,
+				orgRole: "admin",
+				authSource: "browser-session",
+			},
+			callback,
+		);
 
-		await expect(
-			inOrganization(() =>
-				repositoriesService.createRepository("Rest", restConfig, undefined, undefined, machine.id),
-			),
-		).rejects.toThrow("Only local repositories can be stored on another machine.");
+	const createNetworkAgent = async (name: string) => {
+		const { agent, token } = await agentsService.createRemoteAgent(session.organizationId, name);
+		await agentsService.exchangeEnrollmentToken(token);
+		return agent;
+	};
+
+	test("selects a live authorized agent for every command, preferring the server and failing closed", async () => {
+		const a = await createNetworkAgent("First");
+		const b = await createNetworkAgent("Second");
+		const [first, second] = a.id < b.id ? ([a, b] as const) : ([b, a] as const);
+		const online = new Set([first.id, second.id, LOCAL_AGENT_ID]);
+		vi.spyOn(agentManager, "isAgentReady").mockImplementation((id) => online.has(id));
+		const dispatch = vi
+			.spyOn(agentManager, "runResticCommand")
+			.mockReturnValueOnce(Effect.succeed({ success: true, error: null }))
+			.mockReturnValue(Effect.succeed([]));
+		const { repository } = await asAdmin(() => repositoriesService.createRepository("Network", networkConfig));
+		const saved = await db.query.repositoriesTable.findFirst({
+			...repositoryWithAccess,
+			where: { id: repository.id },
+		});
+		if (!saved) throw new Error("Missing repository");
+		saved.allowedAgentIds = [second.id, LOCAL_AGENT_ID, first.id];
+		const browse = withRepositoryRestic(saved, (ops) => ops.snapshots());
+		online.delete(LOCAL_AGENT_ID);
+		await Effect.runPromise(browse);
+		online.delete(first.id);
+		await Effect.runPromise(browse);
+		online.delete(second.id);
+		online.add((await createNetworkAgent("New")).id);
+		await expect(Effect.runPromise(browse)).rejects.toThrow("No authorized machine");
+		expect(dispatch.mock.calls.map(([id]) => id)).toEqual([LOCAL_AGENT_ID, first.id, second.id]);
+	});
+
+	test("a mirror copy uses only the intersection and rechecks both grants", async () => {
+		const first = await createNetworkAgent("Primary");
+		const both = await createNetworkAgent("Both");
+		const common = { organizationId: session.organizationId, type: "rest" as const, config: networkConfig };
+		const primary = await createTestRepository({ ...common, allowedAgentIds: ["local", first.id, both.id] });
+		const mirror = await createTestRepository({ ...common, allowedAgentIds: [both.id] });
+		const dispatch = vi.spyOn(agentManager, "runResticCommand").mockReturnValue(Effect.succeed({ success: true }));
+		const copy = withRepositoryRestic(primary, (ops) => ops.copy(mirror, { tag: "job" }));
+		await Effect.runPromise(copy);
+		expect(dispatch).toHaveBeenCalledWith(
+			both.id,
+			expect.objectContaining({ command: expect.objectContaining({ name: "restic.copy" }) }),
+		);
+		db.transaction((tx) => replaceRepositoryAccess(tx, mirror, [first.id]));
+		await expect(Effect.runPromise(copy)).rejects.toThrow("access changed");
+		expect(dispatch).toHaveBeenCalledTimes(1);
 	});
 
 	test("refuses to create a repository on a machine that is offline", async () => {
@@ -314,6 +371,7 @@ describe("agent-owned repositories", () => {
 		const mirror = {
 			...disk,
 			id: "network-mirror",
+			allowedAgentIds: [LOCAL_AGENT_ID],
 			type: "rest" as const,
 			config: { backend: "rest" as const, url: "https://archive.test" },
 		};
