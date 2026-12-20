@@ -10,9 +10,13 @@ import { AGENT_BUNDLE_PATH } from "../constants";
 const GRACEFUL_EXIT_MS = 6_000;
 const FORCED_EXIT_MS = 4_000;
 
-type LocalAgentState = { localAgent: ChildProcess | null };
+export type LocalAgentState = { localAgent: ChildProcess | null };
 
-const observeLocalAgentExit = (child: ChildProcess, resume: (result: Effect.Effect<void, Error>) => void) => {
+const observeLocalAgentExit = (
+	child: ChildProcess,
+	resume: (result: Effect.Effect<void, Error>) => void,
+	onError: "fail" | "wait" = "fail",
+) => {
 	const cleanup = () => {
 		child.off("exit", finish);
 		child.off("close", finish);
@@ -24,6 +28,7 @@ const observeLocalAgentExit = (child: ChildProcess, resume: (result: Effect.Effe
 		resume(Effect.void);
 	};
 	const fail = (error: Error) => {
+		if (onError === "wait") return;
 		cleanup();
 		resume(Effect.fail(error));
 	};
@@ -33,10 +38,37 @@ const observeLocalAgentExit = (child: ChildProcess, resume: (result: Effect.Effe
 	} else {
 		child.once("exit", finish);
 		child.once("close", finish);
-		child.once("error", fail);
+		child.on("error", fail);
 	}
 
 	return cleanup;
+};
+
+export const createLocalAgentLifetime = () => {
+	const worker: LocalAgentState = { localAgent: null };
+	let pending: Promise<void> | undefined;
+
+	const waitForCleanup = Effect.promise(async () => {
+		await pending;
+		pending = undefined;
+	});
+
+	const afterExit = (cleanup: () => Promise<void>) =>
+		Effect.suspend(() => {
+			const child = worker.localAgent;
+			if (!child) return Effect.promise(cleanup);
+
+			pending = new Promise<void>((resolve) => {
+				observeLocalAgentExit(child, () => resolve(), "wait");
+			}).then(() => {
+				worker.localAgent = null;
+				return cleanup();
+			});
+			void pending.catch((error) => logger.error("Deferred local agent cleanup failed", error));
+			return Effect.void;
+		});
+
+	return { worker, waitForCleanup, afterExit };
 };
 
 export const waitForLocalAgentExit = (child: ChildProcess) =>

@@ -1,3 +1,4 @@
+import { useTestController } from "~/test/helpers/agent-lifecycle";
 import { eq, sql } from "drizzle-orm";
 import { Effect, Stream } from "effect";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
@@ -31,9 +32,9 @@ import {
 import { getAgentUpdateRelease } from "../agent-update-release";
 import { agentUpdates } from "../agent-updates";
 import { agentsService } from "../agents.service";
-import { createAgentController } from "../controller/server";
+import { createAgentController } from "../controller/registry";
 import { listenForRemoteAgents } from "../remote/dev-listener";
-import { getAgentRuntimeState } from "../helpers/runtime-state";
+import { getAgentRuntimeState } from "~/server/modules/agents/helpers/runtime-state";
 import { validateRemoteAgentToken } from "../helpers/tokens";
 
 vi.mock("@zerobyte/contracts/agent-release", async (importOriginal) => ({
@@ -55,6 +56,8 @@ const originalVersion = config.appVersion;
 let owner: Awaited<ReturnType<typeof createTestSession>>;
 let outsider: Awaited<ReturnType<typeof createTestSessionWithOrgAdmin>>;
 let member: Awaited<ReturnType<typeof createTestSessionWithRegularMember>>;
+
+beforeEach(useTestController);
 
 beforeAll(async () => {
 	owner = await createTestSession();
@@ -1022,29 +1025,29 @@ test("final authorization waits for the controller to resolve the tracked backup
 	const queued = await (await queue(identity.agentId)).json();
 	const start = { action: "start", requestId: queued.request.id, attemptId: Bun.randomUUIDv7() };
 
-	const runs = getAgentRuntimeState().activeBackupsByScheduleId;
+	const runs = getAgentRuntimeState();
 	const run = {
 		agentId: identity.agentId,
 		scheduleId: -1,
 		scheduleShortId: "schedule",
 		jobId: "terminal-in-inbox",
 		onProgress: vi.fn(),
-		resolve: vi.fn(),
-		cancellationRequested: false,
 	};
 
-	runs.set(-1, run);
+	void runs.registerBackup(run);
 	try {
 		expect((await maintenance(token, start)).status).toBe(409);
 		expect((await agentsService.getAgent(identity.agentId))?.updateRequest?.status).toBe("queued");
-		runs.set(-1, { ...run, agentId: "another-agent" });
+		runs.clearActiveBackupRun(run.jobId);
+		void runs.registerBackup({ ...run, agentId: "another-agent" });
 		expect(await (await maintenance(token, start)).json()).toEqual({
 			update: { requestId: start.requestId, status: "started", target: release },
 		});
-		runs.set(-1, run);
+		runs.clearActiveBackupRun(run.jobId);
+		void runs.registerBackup(run);
 		expect((await maintenance(token, start)).status).toBe(409);
 	} finally {
-		runs.delete(-1);
+		runs.clearActiveBackupRun(run.jobId);
 	}
 	expect((await maintenance(token, start)).status).toBe(200);
 });

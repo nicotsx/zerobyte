@@ -21,6 +21,7 @@ type TaskLifecycleOptions<TResult extends TaskResult> = {
 	taskId: string;
 	label: string;
 	cancellable?: boolean;
+	shutdownSignal?: AbortSignal;
 	onStarted?: (task: ParsedTask) => void | Promise<void>;
 	onSucceeded?: (task: ParsedTask, result: TResult) => void | Promise<void>;
 	beforeFail?: (errorMessage: string) => void | Promise<void>;
@@ -152,9 +153,12 @@ export const requestTaskCancel = (taskId: string) => {
 };
 
 export const runTaskLifecycle = async <TResult extends TaskResult>(options: TaskLifecycleOptions<TResult>) => {
-	const abortController = new AbortController();
+	const cancellation = new AbortController();
+	const signal = options.shutdownSignal
+		? AbortSignal.any([cancellation.signal, options.shutdownSignal])
+		: cancellation.signal;
 	const cancellable = options.cancellable === true;
-	const cancelExecution = () => abortController.abort(new TaskCancelledError(TASK_CANCELLED_ERROR));
+	const cancelExecution = () => cancellation.abort(new TaskCancelledError(TASK_CANCELLED_ERROR));
 	const unregisterExecution = registerTaskExecution(options.taskId, cancelExecution, cancellable);
 
 	const handleError = async (error: unknown) => {
@@ -168,8 +172,11 @@ export const runTaskLifecycle = async <TResult extends TaskResult>(options: Task
 			return;
 		}
 
-		if (abortController.signal.aborted || isAbortError(error)) {
-			const cancelledError = isTaskCancelledError(error) ? error : null;
+		if (options.shutdownSignal?.aborted && !cancellation.signal.aborted) return;
+
+		if (signal.aborted || isAbortError(error)) {
+			const reason = options.shutdownSignal?.aborted ? cancellation.signal.reason : error;
+			const cancelledError = isTaskCancelledError(reason) ? reason : null;
 			const errorMessage = cancelledError?.message || toMessage(error) || "Task was cancelled";
 			const result = (cancelledError?.result as TResult | null) ?? null;
 			await cancelTask(options, errorMessage, result);
@@ -180,7 +187,7 @@ export const runTaskLifecycle = async <TResult extends TaskResult>(options: Task
 	};
 
 	const start = async () => {
-		abortController.signal.throwIfAborted();
+		signal.throwIfAborted();
 		const startedTask = taskStore.markRunning(options.taskId);
 		await options.onStarted?.(startedTask);
 
@@ -191,10 +198,10 @@ export const runTaskLifecycle = async <TResult extends TaskResult>(options: Task
 		try {
 			let result: TResult;
 			if ("runQueued" in options) {
-				result = await options.runQueued(abortController.signal, start);
+				result = await options.runQueued(signal, start);
 			} else {
 				await start();
-				result = await options.run(abortController.signal);
+				result = await options.run(signal);
 			}
 
 			const completedTask = taskStore.complete(options.taskId, result, deferredTerminalEvent);
@@ -211,7 +218,7 @@ export const runTaskLifecycle = async <TResult extends TaskResult>(options: Task
 
 	try {
 		if ("withResources" in options && options.withResources) {
-			await options.withResources(abortController.signal, run);
+			await options.withResources(signal, run);
 		} else {
 			await run();
 		}

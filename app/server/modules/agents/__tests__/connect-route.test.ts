@@ -74,7 +74,7 @@ beforeEach(() => {
 });
 
 const startController = async () => {
-	const { createAgentController } = await import("../controller/server");
+	const { createAgentController } = await import("../controller/registry");
 	const controller = createAgentController(vi.fn());
 
 	await Effect.runPromise(controller.start);
@@ -126,7 +126,7 @@ test("buffers agent.ready before delayed connection registration completes", asy
 		credentialVersion: 3,
 	};
 
-	const peer = { context, send: vi.fn(), close: vi.fn() };
+	const peer = { context: { ...context, socket: controller.socket }, send: vi.fn(), close: vi.fn() };
 
 	const open = Promise.resolve(handler.open?.(peer));
 
@@ -180,7 +180,7 @@ test("credential rejection closes the connection without processing buffered ing
 		credentialVersion: 3,
 	};
 
-	const peer = { context, send: vi.fn(), close: vi.fn() };
+	const peer = { context: { ...context, socket: controller.socket }, send: vi.fn(), close: vi.fn() };
 
 	const open = Promise.resolve(handler.open?.(peer));
 	await handler.message?.(peer, {
@@ -329,13 +329,17 @@ test("a failed registration closes the socket and permits reconnect", async () =
 		throw new Error("peer already closed");
 	});
 
-	await handler.open?.({ context, send: vi.fn(), close });
+	await handler.open?.({ context: { ...context, socket: controller.socket }, send: vi.fn(), close });
 
 	await vi.waitFor(() => expect(mocks.markAgentOffline).toHaveBeenCalledOnce());
 	expect(close).toHaveBeenCalledOnce();
 	expect(close).toHaveBeenLastCalledWith(1011, "registration_failed");
 
-	const peer = { context: { ...context, id: "connection-valid" }, send: vi.fn(), close: vi.fn() };
+	const peer = {
+		context: { ...context, id: "connection-valid", socket: controller.socket },
+		send: vi.fn(),
+		close: vi.fn(),
+	};
 
 	await handler.open?.(peer);
 
@@ -385,7 +389,7 @@ test.each(["secure", "insecure"] as const)(
 			credentialVersion: 3,
 			connectionSecurity,
 		};
-		const peer = { context: data, send: vi.fn(), close: vi.fn() };
+		const peer = { context: { ...data, socket: controller.socket }, send: vi.fn(), close: vi.fn() };
 		const handler = await loadHandler();
 
 		try {
@@ -410,3 +414,25 @@ test.each(["secure", "insecure"] as const)(
 		}
 	},
 );
+
+test("an upgraded socket stays with its original controller after a reload", async () => {
+	const handler = await loadHandler();
+	const socket = { open: vi.fn(), message: vi.fn(), close: vi.fn() };
+	mocks.getController.mockReturnValue({ isRunning: () => true, socket });
+	mocks.validateToken.mockResolvedValue({ agentId: "remote-1", agentKind: "remote" });
+	const upgrade = await handler.upgrade?.(
+		new Request("https://localhost/api/v1/agents/connect", {
+			headers: { authorization: "Bearer token" },
+		}),
+	);
+	const peer = { context: upgrade?.context };
+	mocks.getController.mockImplementation(() => {
+		throw new Error("looked up the replacement controller");
+	});
+	await handler.open?.(peer);
+	await handler.message?.(peer, { rawData: "ready", text: () => "ready" });
+	await handler.close?.(peer);
+	expect(socket.open).toHaveBeenCalledOnce();
+	expect(socket.message).toHaveBeenCalledOnce();
+	expect(socket.close).toHaveBeenCalledOnce();
+});

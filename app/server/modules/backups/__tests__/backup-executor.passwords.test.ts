@@ -1,7 +1,9 @@
+import { getAgentRuntimeState } from "~/server/modules/agents/helpers/runtime-state";
+import { useTestController } from "~/test/helpers/agent-lifecycle";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { Effect } from "effect";
-import { afterEach, expect, test, vi } from "vitest";
+import { beforeEach, afterEach, expect, test, vi } from "vitest";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { AGENT_PROTOCOL_VERSION, createAgentMessage, parseControllerMessage } from "@zerobyte/contracts/agent-protocol";
 import { buildEnv, cleanupTemporaryKeys } from "@zerobyte/core/restic/server";
@@ -11,7 +13,6 @@ import { cryptoUtils } from "~/server/utils/crypto";
 import { createTestOrganization } from "~/test/helpers/organization";
 import { createTestRepository } from "~/test/helpers/repository";
 import { createTestBackupSchedule } from "~/test/helpers/backup";
-import { getAgentController, type ProcessWithAgentRuntime } from "../../agents/agents-manager";
 import { createTrustedFilesystemSource } from "../../volumes/__tests__/trusted-filesystem-source.fixture";
 import { encryptRepositoryConfig } from "../../repositories/repository-config-secrets";
 import { backupExecutor } from "../backup-executor";
@@ -21,9 +22,9 @@ vi.unmock("~/server/utils/crypto");
 const ORGANIZATION_PASSWORD = "organization-default-password";
 const CUSTOM_PASSWORD = "custom-repository-password";
 
-afterEach(async () => {
-	await Effect.runPromise(getAgentController().stop);
-	delete (process as ProcessWithAgentRuntime).__zerobyteAgentRuntime;
+beforeEach(useTestController);
+
+afterEach(() => {
 	vi.restoreAllMocks();
 });
 
@@ -104,7 +105,7 @@ test.each([
 		vi.spyOn(config, "flags", "get").mockReturnValue({ ...config.flags, enableRemoteAgents: true });
 		vi.spyOn(Bun, "serve").mockReturnValue(fromPartial({ port: 4567, stop: async () => {} }));
 
-		const controller = getAgentController();
+		const { controller } = getAgentRuntimeState();
 		const connection = {
 			id: randomUUID(),
 			agentId,
@@ -115,7 +116,6 @@ test.each([
 		};
 		const transport = { send: vi.fn((_message: string) => 1), close: vi.fn() };
 
-		await Effect.runPromise(controller.start);
 		await controller.socket.open(connection, transport);
 		await controller.socket.message(
 			connection,

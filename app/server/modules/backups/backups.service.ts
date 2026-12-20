@@ -425,7 +425,8 @@ const cleanupOrphanedSchedules = async () => {
 
 	return { deletedSchedules: orphanScheduleIds.length };
 };
-const executeBackup = async (scheduleId: number, manual = false) => {
+
+const startBackup = async (scheduleId: number, manual: boolean, signal?: AbortSignal) => {
 	const organizationId = getOrganizationId();
 	const activeBackup = taskStore
 		.listActive({ organizationId, kind: "backup", resourceType: BACKUP_TASK_RESOURCE_TYPE })
@@ -435,6 +436,7 @@ const executeBackup = async (scheduleId: number, manual = false) => {
 	}
 
 	const result = await validateBackupExecution(scheduleId, manual);
+	if (signal?.aborted) return;
 
 	if (result.type !== "success") {
 		if (result.type === "failure" && manual) {
@@ -445,7 +447,19 @@ const executeBackup = async (scheduleId: number, manual = false) => {
 	}
 
 	const { context: ctx } = result;
-	return createBackupCommand({ context: ctx, manual }).start();
+	return createBackupCommand({ context: ctx, manual, shutdownSignal: signal }).start();
+};
+
+const executeBackup = async (scheduleId: number, manual = false) => {
+	const started = await startBackup(scheduleId, manual);
+	if (!started) return;
+
+	return { taskId: started.taskId, status: started.status };
+};
+
+const runScheduledBackup = async (scheduleId: number, signal: AbortSignal) => {
+	const started = await startBackup(scheduleId, false, signal);
+	await started?.completion;
 };
 
 const getSchedulesToExecute = async () => {
@@ -648,6 +662,7 @@ export const backupsService = {
 	cleanupOrphanedSchedules,
 	validateBackupExecution,
 	executeBackup,
+	runScheduledBackup,
 	getSchedulesToExecute,
 	recoverInterruptedBackups,
 	runForget,

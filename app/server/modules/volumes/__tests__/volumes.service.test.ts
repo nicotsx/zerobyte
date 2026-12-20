@@ -224,7 +224,8 @@ test("periodic checks recover directories while preserving manually unmounted ne
 			type: "nfs",
 			config: { backend: "nfs", server: "nas", exportPath: "/data", version: "4", port: 2049, readOnly: false },
 		});
-		await new VolumeHealthCheckJob().run();
+		const context = { signal: new AbortController().signal, track: vi.fn() };
+		await new VolumeHealthCheckJob().run(context);
 		expect(await db.query.volumesTable.findFirst({ where: { id: volume.id } })).toMatchObject({
 			status: "mounted",
 		});
@@ -234,7 +235,7 @@ test("periodic checks recover directories while preserving manually unmounted ne
 		await fs.rm(root, { recursive: true });
 		await withContext({ organizationId }, () => volumeService.checkHealth(volume.shortId));
 		await fs.mkdir(root);
-		await new VolumeAutoRemountJob().run();
+		await new VolumeAutoRemountJob().run(context);
 		expect(await db.query.volumesTable.findFirst({ where: { id: volume.id } })).toMatchObject({
 			status: "mounted",
 			autoRemount: false,

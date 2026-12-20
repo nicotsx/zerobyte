@@ -1,3 +1,4 @@
+import { useTestController } from "~/test/helpers/agent-lifecycle";
 import { eq } from "drizzle-orm";
 import { db } from "~/server/db/db";
 import { agentsTable } from "~/server/db/schema";
@@ -10,7 +11,7 @@ import type { AgentSocketHandler } from "../controller/listener";
 import { deriveLocalAgentToken } from "../helpers/tokens";
 import type { BackupRunPayload } from "@zerobyte/contracts/agent-protocol";
 import { createAgentBody } from "../agents.dto";
-import { afterEach, beforeAll, describe, expect, test, vi } from "vitest";
+import { beforeEach, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import { createApp } from "~/server/app";
 import {
 	createTestSession,
@@ -20,7 +21,7 @@ import {
 import { agentsService } from "../agents.service";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { Effect } from "effect";
-import { getAgentRuntimeState } from "../helpers/runtime-state";
+import { getAgentRuntimeState } from "~/server/modules/agents/helpers/runtime-state";
 import { validateRemoteAgentToken } from "../helpers/tokens";
 
 import { createTestVolume } from "~/test/helpers/volume";
@@ -32,6 +33,8 @@ const app = createApp();
 let owner: Awaited<ReturnType<typeof createTestSession>>;
 let admin: Awaited<ReturnType<typeof createTestSessionWithOrgAdmin>>;
 let member: Awaited<ReturnType<typeof createTestSessionWithRegularMember>>;
+
+beforeEach(useTestController);
 
 afterEach(() => {
 	vi.restoreAllMocks();
@@ -191,20 +194,18 @@ describe("remote agent enrollment API", () => {
 
 			const enrollment = await created.json();
 
-			const runtimeState = getAgentRuntimeState();
-			const originalController = runtimeState.controller;
+			const { controller } = getAgentRuntimeState();
 
 			const committedVersions: number[] = [];
 
-			runtimeState.controller = fromPartial({
-				disconnect: (agentId: string) =>
-					Effect.promise(async () => {
-						const stored = await agentsService.getAgent(agentId);
+			const disconnect = vi.spyOn(controller, "disconnect").mockImplementation((agentId: string) =>
+				Effect.promise(async () => {
+					const stored = await agentsService.getAgent(agentId);
 
-						committedVersions.push(stored!.credentialVersion);
-						return disconnected;
-					}),
-			});
+					committedVersions.push(stored!.credentialVersion);
+					return disconnected;
+				}),
+			);
 
 			try {
 				const response = await app.request(`/api/v1/agents/${enrollment.agent.id}/token/rotate`, {
@@ -234,7 +235,7 @@ describe("remote agent enrollment API", () => {
 				expect(committedVersions).toEqual([rotation.agent.credentialVersion, revoked.credentialVersion]);
 				expect(await validateRemoteAgentToken(rotation.token)).toBeNull();
 			} finally {
-				runtimeState.controller = originalController;
+				disconnect.mockRestore();
 			}
 		},
 	);

@@ -1,4 +1,3 @@
-import { Scheduler } from "../../core/scheduler";
 import { withContext } from "../../core/request-context";
 import { db } from "../../db/db";
 import { logger } from "@zerobyte/core/node";
@@ -6,15 +5,8 @@ import { LOCAL_AGENT_ID } from "../agents/constants";
 import { volumeService } from "../volumes/volume.service";
 import { toMessage } from "../../utils/errors";
 import { cleanupDanglingVolumeMountDirectories } from "../volumes/volume-host/cleanup";
-import { stopAgentController } from "../agents/lifecycle";
 
-export const shutdown = async () => {
-	try {
-		await Scheduler.stop();
-	} finally {
-		await stopAgentController();
-	}
-
+export const unmountLocalVolumes = async () => {
 	const volumes = await db.query.volumesTable.findMany({
 		where: {
 			AND: [{ agentId: LOCAL_AGENT_ID }, { sourceKind: "managed" }, { status: "mounted" }],
