@@ -2,7 +2,7 @@ import { logger } from "@zerobyte/core/node";
 import { Effect } from "effect";
 import { toMessage } from "../../../utils/errors";
 import type { AgentConnectionData } from "./connection";
-import type { AgentController } from "./server";
+import type { AgentController } from "./registry";
 
 export type AgentSocketHandler = Pick<AgentController, "isRunning" | "socket">;
 

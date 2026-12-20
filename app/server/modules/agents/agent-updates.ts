@@ -24,7 +24,7 @@ import { evaluatePermission } from "~/lib/permission-policy";
 import { getInstanceFeatures } from "~/server/lib/permission-service";
 import { getCurrentAuthorizationMembership, type AuthorizationGrant } from "../auth/authorization-grant";
 import type { AgentIdentity } from "./helpers/tokens";
-import { getAgentRuntimeState } from "./helpers/runtime-state";
+import { getAgentRuntimeState } from "~/server/runtime/application";
 
 const presentUpdate = (agent: Agent, release: AgentReleaseManifest | null) =>
 	presentAgentUpdate(getAgentUpdateState(agent, getAgentUpdateTag()), release);

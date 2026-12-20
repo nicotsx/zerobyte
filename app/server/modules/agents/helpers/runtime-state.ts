@@ -4,8 +4,8 @@ import type {
 	RestoreCompletedPayload,
 	RestoreProgressPayload,
 } from "@zerobyte/contracts/agent-protocol";
-import { getProcessSingleton } from "~/server/utils/process-singleton";
-import type { AgentController } from "../controller/server";
+import { Context } from "effect";
+import type { AgentController } from "../controller/registry";
 
 export type BackupExecutionProgress = BackupProgressPayload["progress"];
 export type BackupExecutionResult =
@@ -57,8 +57,4 @@ export const createAgentRuntimeState = (): AgentRuntimeState => ({
 	activeRestoresByRestoreId: new Map(),
 });
 
-export type ProcessWithAgentRuntime = NodeJS.Process & {
-	__zerobyteAgentRuntime?: AgentRuntimeState;
-};
-
-export const getAgentRuntimeState = () => getProcessSingleton("__zerobyteAgentRuntime", createAgentRuntimeState);
+export class AgentState extends Context.Service<AgentState, AgentRuntimeState>()("zerobyte/AgentState") {}

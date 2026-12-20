@@ -11,7 +11,7 @@ import { cryptoUtils } from "~/server/utils/crypto";
 import { createTestOrganization } from "~/test/helpers/organization";
 import { createTestRepository } from "~/test/helpers/repository";
 import { createTestBackupSchedule } from "~/test/helpers/backup";
-import { getAgentController, type ProcessWithAgentRuntime } from "../../agents/agents-manager";
+import { getAgentController } from "../../agents/agents-manager";
 import { createTrustedFilesystemSource } from "../../volumes/__tests__/trusted-filesystem-source.fixture";
 import { encryptRepositoryConfig } from "../../repositories/repository-config-secrets";
 import { backupExecutor } from "../backup-executor";
@@ -23,7 +23,6 @@ const CUSTOM_PASSWORD = "custom-repository-password";
 
 afterEach(async () => {
 	await Effect.runPromise(getAgentController().stop);
-	delete (process as ProcessWithAgentRuntime).__zerobyteAgentRuntime;
 	vi.restoreAllMocks();
 });
 

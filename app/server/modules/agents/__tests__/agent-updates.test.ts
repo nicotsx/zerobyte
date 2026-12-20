@@ -31,9 +31,9 @@ import {
 import { getAgentUpdateRelease } from "../agent-update-release";
 import { agentUpdates } from "../agent-updates";
 import { agentsService } from "../agents.service";
-import { createAgentController } from "../controller/server";
+import { createAgentController } from "../controller/registry";
 import { listenForRemoteAgents } from "../remote/dev-listener";
-import { getAgentRuntimeState } from "../helpers/runtime-state";
+import { getAgentRuntimeState } from "~/server/runtime/application";
 import { validateRemoteAgentToken } from "../helpers/tokens";
 
 vi.mock("@zerobyte/contracts/agent-release", async (importOriginal) => ({

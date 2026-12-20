@@ -1,6 +1,4 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { Scheduler } from "../../../core/scheduler";
-import * as agentsModule from "../../agents/lifecycle";
 import { createTestVolume } from "~/test/helpers/volume";
 import { db } from "~/server/db/db";
 import { volumeService } from "~/server/modules/volumes/volume.service";
@@ -16,7 +14,7 @@ afterEach(() => {
 	vi.restoreAllMocks();
 });
 
-test("unmounts saved local managed volumes after stopping their agent without changing stored intent", async () => {
+test("unmounts saved local managed volumes without changing stored intent", async () => {
 	const events: string[] = [];
 	const localManaged = await createTestVolume({ name: "Shutdown local managed", status: "mounted" });
 	const remoteManaged = await createTestVolume({
@@ -36,24 +34,16 @@ test("unmounts saved local managed volumes after stopping their agent without ch
 		status: "mounted",
 	});
 
-	vi.spyOn(Scheduler, "stop").mockImplementation(async () => {
-		events.push("scheduler.stop");
-	});
-
-	vi.spyOn(agentsModule, "stopAgentController").mockImplementation(async () => {
-		events.push("agents.stop");
-	});
-
 	const unmountVolume = vi.spyOn(volumeService, "unmountVolume").mockImplementation(async (shortId) => {
 		events.push(`volume.unmount:${shortId}`);
 		return { status: "unmounted", error: undefined };
 	});
 
-	const { shutdown } = await loadShutdownModule();
+	const { unmountLocalVolumes } = await loadShutdownModule();
 
-	await shutdown();
+	await unmountLocalVolumes();
 
-	expect(events).toEqual(["scheduler.stop", "agents.stop", `volume.unmount:${localManaged.shortId}`]);
+	expect(events).toEqual([`volume.unmount:${localManaged.shortId}`]);
 	expect(unmountVolume).toHaveBeenCalledWith(localManaged.shortId, { persistStatus: false });
 	expect(unmountVolume).not.toHaveBeenCalledWith(remoteManaged.shortId, expect.anything());
 	expect(unmountVolume).not.toHaveBeenCalledWith(remoteFilesystem.shortId, expect.anything());

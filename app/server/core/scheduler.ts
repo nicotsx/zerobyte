@@ -81,13 +81,9 @@ class ScheduledTask {
 		this.active = false;
 		this.clearTimer();
 	}
-
-	async destroy() {
-		await this.stop();
-	}
 }
 
-class SchedulerClass {
+export class Scheduler {
 	private tasks: ScheduledTask[] = [];
 
 	async start() {
@@ -119,14 +115,4 @@ class SchedulerClass {
 		this.tasks = [];
 		logger.info("Scheduler stopped");
 	}
-
-	async clear() {
-		for (const task of this.tasks) {
-			await task.destroy();
-		}
-		this.tasks = [];
-		logger.info("Scheduler cleared all tasks");
-	}
 }
-
-export const Scheduler = new SchedulerClass();

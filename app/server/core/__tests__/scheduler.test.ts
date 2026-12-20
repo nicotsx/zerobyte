@@ -2,6 +2,8 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { logger } from "@zerobyte/core/node";
 import { Job, Scheduler } from "../scheduler";
 
+const scheduler = new Scheduler();
+
 const flushMicrotasks = async () => {
 	await Promise.resolve();
 };
@@ -18,7 +20,7 @@ const mockTimeZone = (timeZone: string) => {
 
 describe("Scheduler", () => {
 	afterEach(async () => {
-		await Scheduler.clear();
+		await scheduler.stop();
 		vi.restoreAllMocks();
 		vi.useRealTimers();
 	});
@@ -39,7 +41,7 @@ describe("Scheduler", () => {
 			}
 		}
 
-		Scheduler.build(TestJob).schedule("* * * * *");
+		scheduler.build(TestJob).schedule("* * * * *");
 
 		expect(vi.getTimerCount()).toBe(1);
 
@@ -69,7 +71,7 @@ describe("Scheduler", () => {
 			}
 		}
 
-		expect(() => Scheduler.build(InvalidCronJob).schedule("not a cron")).toThrow();
+		expect(() => scheduler.build(InvalidCronJob).schedule("not a cron")).toThrow();
 		expect(vi.getTimerCount()).toBe(0);
 	});
 
@@ -85,7 +87,7 @@ describe("Scheduler", () => {
 			}
 		}
 
-		Scheduler.build(MidnightJob).schedule("0 0 * * *");
+		scheduler.build(MidnightJob).schedule("0 0 * * *");
 
 		vi.advanceTimersByTime(59_000);
 		await flushMicrotasks();
@@ -108,7 +110,7 @@ describe("Scheduler", () => {
 			}
 		}
 
-		Scheduler.build(SpringForwardJob).schedule("0 2 * * *");
+		scheduler.build(SpringForwardJob).schedule("0 2 * * *");
 
 		vi.advanceTimersByTime(60_000);
 		await flushMicrotasks();
@@ -132,7 +134,7 @@ describe("Scheduler", () => {
 			}
 		}
 
-		Scheduler.build(FallBackJob).schedule("30 1 * * *");
+		scheduler.build(FallBackJob).schedule("30 1 * * *");
 
 		vi.advanceTimersByTime(10 * 60_000);
 		await flushMicrotasks();

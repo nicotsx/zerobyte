@@ -1,10 +1,10 @@
 import { Effect } from "effect";
-import { createAgentRuntimeState } from "../helpers/runtime-state";
+import { getAgentRuntimeState } from "~/server/runtime/application";
 import { afterEach, expect, test, vi } from "vitest";
 import waitForExpect from "wait-for-expect";
 import { fromAny, fromPartial } from "@total-typescript/shoehorn";
-import { agentManager, type ProcessWithAgentRuntime } from "../agents-manager";
-import type { AgentController } from "../controller/server";
+import { agentManager } from "../agents-manager";
+import type { AgentController } from "../controller/registry";
 import type {
 	BackupRunPayload,
 	FilesystemCommand,
@@ -12,14 +12,14 @@ import type {
 } from "@zerobyte/contracts/agent-protocol";
 
 const setAgentController = (controller: Partial<AgentController> | null) => {
-	(process as ProcessWithAgentRuntime).__zerobyteAgentRuntime = {
-		...createAgentRuntimeState(),
-		controller: fromAny(controller),
-	};
+	getAgentRuntimeState().controller = fromAny(controller);
 };
 
 afterEach(() => {
-	delete (process as ProcessWithAgentRuntime).__zerobyteAgentRuntime;
+	const state = getAgentRuntimeState();
+	state.controller = null;
+	state.activeBackupsByScheduleId.clear();
+	state.activeBackupScheduleIdsByJobId.clear();
 	vi.restoreAllMocks();
 });
 

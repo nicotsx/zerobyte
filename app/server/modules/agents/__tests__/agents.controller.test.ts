@@ -20,7 +20,7 @@ import {
 import { agentsService } from "../agents.service";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { Effect } from "effect";
-import { getAgentRuntimeState } from "../helpers/runtime-state";
+import { getAgentRuntimeState } from "~/server/runtime/application";
 import { validateRemoteAgentToken } from "../helpers/tokens";
 
 import { createTestVolume } from "~/test/helpers/volume";

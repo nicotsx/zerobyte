@@ -8,11 +8,11 @@ import type {
 import { Data, Effect } from "effect";
 import { ServiceUnavailableError } from "http-errors-enhanced";
 import { runEffectPromise, toMessage } from "../../utils/errors";
-import { createAgentController, type AgentController, type AgentManagerEvent } from "./controller/server";
+import { createAgentController, type AgentController, type AgentManagerEvent } from "./controller/registry";
 import { AgentSessionClosed, type ResticCommandRequest } from "./controller/connection";
 import { AGENT_OFFLINE_MESSAGE } from "./constants";
+import { getAgentRuntimeState } from "../../runtime/application";
 import {
-	getAgentRuntimeState,
 	type BackupExecutionProgress,
 	type BackupExecutionResult,
 	type RestoreExecutionProgress,
@@ -26,7 +26,6 @@ export type {
 	RestoreExecutionProgress,
 	RestoreExecutionResult,
 } from "./helpers/runtime-state";
-export type { ProcessWithAgentRuntime } from "./helpers/runtime-state";
 
 type AgentRunBackupRequest = {
 	scheduleId: number;
@@ -347,9 +346,7 @@ const handleAgentManagerEvent = (event: AgentManagerEvent) => {
 	}
 };
 
-export const getAgentController = (): AgentController => {
-	const runtime = getAgentRuntimeState();
-
+export const getAgentController = (runtime = getAgentRuntimeState()): AgentController => {
 	runtime.controller ??= createAgentController(handleAgentManagerEvent);
 	return runtime.controller;
 };

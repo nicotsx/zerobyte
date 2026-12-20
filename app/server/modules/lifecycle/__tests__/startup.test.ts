@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { Scheduler } from "~/server/core/scheduler";
 import { db } from "~/server/db/db";
 import { volumesTable } from "~/server/db/schema";
 import { backupsService } from "~/server/modules/backups/backups.service";
@@ -31,9 +30,6 @@ const loadStartupModule = async () => {
 
 beforeEach(async () => {
 	await db.delete(volumesTable);
-	vi.spyOn(Scheduler, "start").mockResolvedValue();
-	vi.spyOn(Scheduler, "clear").mockResolvedValue();
-	vi.spyOn(Scheduler, "build").mockImplementation(() => ({ schedule: vi.fn() }));
 	vi.spyOn(provisioningModule, "syncProvisionedResources").mockResolvedValue();
 	vi.spyOn(backupsService, "cleanupOrphanedSchedules").mockResolvedValue({ deletedSchedules: 0 });
 	vi.spyOn(volumeService, "updateVolume").mockResolvedValue(undefined as never);

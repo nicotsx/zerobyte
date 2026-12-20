@@ -74,7 +74,7 @@ beforeEach(() => {
 });
 
 const startController = async () => {
-	const { createAgentController } = await import("../controller/server");
+	const { createAgentController } = await import("../controller/registry");
 	const controller = createAgentController(vi.fn());
 
 	await Effect.runPromise(controller.start);

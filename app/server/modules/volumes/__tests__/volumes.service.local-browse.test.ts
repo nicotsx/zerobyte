@@ -6,8 +6,8 @@ import { db } from "~/server/db/db";
 import { agentsTable } from "~/server/db/schema";
 import { createApp } from "~/server/app";
 import { createTestSession } from "~/test/helpers/auth";
-import { getAgentRuntimeState } from "../../agents/helpers/runtime-state";
-import { createAgentController } from "../../agents/controller/server";
+import { getAgentRuntimeState } from "~/server/runtime/application";
+import { createAgentController } from "../../agents/controller/registry";
 import { volumeService } from "../volume.service";
 
 const remoteAgentsEnabled = config.flags.enableRemoteAgents;
