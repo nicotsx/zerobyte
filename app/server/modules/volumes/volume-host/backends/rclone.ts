@@ -5,7 +5,7 @@ import { logger, safeExec } from "@zerobyte/core/node";
 import { buildRcloneRemotePath } from "@zerobyte/core/restic";
 import { toMessage } from "@zerobyte/core/utils";
 import { OPERATION_TIMEOUT, RCLONE_CONFIG_FILE, RCLONE_TIMEOUT } from "../constants";
-import { TimeoutError, withTimeout } from "../timeout";
+import { TimeoutError, withMountChangeTimeout, withTimeout } from "../timeout";
 import { getMountForPath } from "../fs";
 import type { VolumeBackend, VolumeBackendResult } from "../types";
 import { assertMounted, executeUnmount } from "./utils";
@@ -69,7 +69,7 @@ const unmount = async (mountPath: string) => {
 	};
 
 	try {
-		return await withTimeout(run(), OPERATION_TIMEOUT, "Rclone unmount");
+		return await withMountChangeTimeout(run(), OPERATION_TIMEOUT, "Rclone unmount");
 	} catch (error) {
 		logger.error("Error unmounting rclone volume", { mountPath, error: toMessage(error) });
 		return { status: "error" as const, error: toMessage(error) };
@@ -125,7 +125,7 @@ const mount = async (config: BackendConfig, mountPath: string) => {
 	};
 
 	try {
-		await withTimeout(run(), RCLONE_TIMEOUT, "Rclone mount");
+		await withMountChangeTimeout(run(), RCLONE_TIMEOUT, "Rclone mount");
 	} catch (error) {
 		const errorMsg = toMessage(error);
 		logger.error("Error mounting rclone volume", { error: errorMsg });

@@ -24,12 +24,13 @@ describe("Scheduler", () => {
 	});
 
 	afterEach(async () => {
-		await scheduler.stop();
+		scheduler.stop();
+		await scheduler.drain();
 		vi.restoreAllMocks();
 		vi.useRealTimers();
 	});
 
-	test("shutdown waits for running ticks before draining dispatched work", async () => {
+	test("stop cancels immediately and drain joins running ticks and late dispatches", async () => {
 		vi.useFakeTimers({ now: new Date("2026-03-08T00:00:00.000Z") });
 		const tick = Promise.withResolvers<void>();
 		const task = Promise.withResolvers<void>();
@@ -37,16 +38,16 @@ describe("Scheduler", () => {
 		const started = vi.fn();
 
 		class SlowJob extends Job {
-			async run({ signal }: JobContext) {
+			async run({ signal, track }: JobContext) {
 				signal.addEventListener("abort", onAbort);
 				await tick.promise;
+				track(task.promise);
 			}
 		}
 
 		class DispatchJob extends Job {
-			async run({ track }: JobContext) {
+			async run() {
 				started();
-				track(task.promise);
 			}
 		}
 
@@ -54,19 +55,17 @@ describe("Scheduler", () => {
 		scheduler.build(DispatchJob).schedule("* * * * *");
 		await vi.advanceTimersByTimeAsync(120_000);
 		const stopped = vi.fn();
-		const ticksDone = vi.fn();
-		const stoppedTicks = scheduler.stop().then(ticksDone);
-		const stopping = stoppedTicks.then(() => scheduler.drain()).then(stopped);
+		scheduler.stop();
+		const stopping = scheduler.drain().then(stopped);
 		try {
 			expect(onAbort).toHaveBeenCalledOnce();
 			expect(vi.getTimerCount()).toBe(0);
 			expect(() => scheduler.build(DispatchJob).schedule("* * * * *")).toThrow();
 			await vi.advanceTimersByTimeAsync(60_000);
 			expect(started).toHaveBeenCalledTimes(2);
-			expect(ticksDone).not.toHaveBeenCalled();
 			expect(stopped).not.toHaveBeenCalled();
 			tick.resolve();
-			await stoppedTicks;
+			await vi.advanceTimersByTimeAsync(0);
 			expect(stopped).not.toHaveBeenCalled();
 		} finally {
 			tick.resolve();

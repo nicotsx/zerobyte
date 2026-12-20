@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({
 	stopListener: vi.fn(async () => undefined),
 	prepareStartup: vi.fn(async () => undefined),
 	activateScheduledJobs: vi.fn(async () => undefined),
-	stopScheduler: vi.fn(async () => undefined),
+	stopScheduler: vi.fn(() => undefined),
 	drainScheduler: vi.fn(async () => undefined),
 	unmount: vi.fn(async () => undefined),
 }));
@@ -220,27 +220,35 @@ test("failed deferred cleanup is retried before a replacement can start", async 
 	}
 });
 
-test("running ticks finish before worker shutdown and dispatched backups settle before unmount", async () => {
-	const ticks = Promise.withResolvers<undefined>();
-	const backups = Promise.withResolvers<undefined>();
-	mocks.stopScheduler.mockReturnValueOnce(ticks.promise);
-	mocks.drainScheduler.mockReturnValueOnce(backups.promise);
-	const app = await acquireApplication();
-	const closing = app.release();
-
+test("agent teardown precedes drain and a timed-out drain still gates cleanup and replacement", async () => {
+	vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+	const work = Promise.withResolvers<undefined>();
+	mocks.drainScheduler.mockReturnValueOnce(work.promise);
 	try {
-		await vi.waitFor(() => expect(mocks.stopScheduler).toHaveBeenCalledOnce());
-		expect(kill).not.toHaveBeenCalled();
-		ticks.resolve(undefined);
-
-		await vi.waitFor(() => expect(mocks.drainScheduler).toHaveBeenCalledOnce());
-		expect(kill).toHaveBeenCalledOnce();
-		expect(mocks.stopController).toHaveBeenCalledOnce();
-		expect(mocks.unmount).not.toHaveBeenCalled();
-	} finally {
-		ticks.resolve(undefined);
-		backups.resolve(undefined);
+		const app = await acquireApplication();
+		const closing = expect(app.release()).rejects.toThrow("Host cleanup is still pending");
+		await vi.advanceTimersByTimeAsync(0);
+		expect(mocks.stopScheduler).toHaveBeenCalledBefore(kill);
+		expect(kill).toHaveBeenCalledBefore(mocks.stopController);
+		expect(mocks.stopController).toHaveBeenCalledBefore(mocks.drainScheduler);
+		await vi.advanceTimersByTimeAsync(30_000);
 		await closing;
+
+		const blocked = expect(acquireApplication()).rejects.toThrow("Host cleanup is still pending");
+		await vi.advanceTimersByTimeAsync(30_000);
+		await blocked;
+		expect(mocks.unmount).not.toHaveBeenCalled();
+		expect(mocks.spawn).toHaveBeenCalledOnce();
+
+		const retry = acquireApplication();
+		work.resolve(undefined);
+		const replacement = await retry;
+		expect(mocks.drainScheduler).toHaveBeenCalledOnce();
+		expect(mocks.unmount).toHaveBeenCalledOnce();
+		expect(mocks.spawn).toHaveBeenCalledTimes(2);
+		await replacement.release();
+	} finally {
+		work.resolve(undefined);
+		vi.useRealTimers();
 	}
-	expect(mocks.unmount).toHaveBeenCalledOnce();
 });

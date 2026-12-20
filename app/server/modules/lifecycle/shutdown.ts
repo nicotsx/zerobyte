@@ -4,9 +4,11 @@ import { logger } from "@zerobyte/core/node";
 import { LOCAL_AGENT_ID } from "../agents/constants";
 import { volumeService } from "../volumes/volume.service";
 import { toMessage } from "../../utils/errors";
+import { drainMountChanges } from "../volumes/volume-host/timeout";
 import { cleanupDanglingVolumeMountDirectories } from "../volumes/volume-host/cleanup";
 
 export const unmountLocalVolumes = async () => {
+	await drainMountChanges();
 	const volumes = await db.query.volumesTable.findMany({
 		where: {
 			AND: [{ agentId: LOCAL_AGENT_ID }, { sourceKind: "managed" }, { status: "mounted" }],
@@ -31,6 +33,7 @@ export const unmountLocalVolumes = async () => {
 		}
 	}
 
+	await drainMountChanges();
 	await cleanupDanglingVolumeMountDirectories().catch((error) => logger.warn("Volume cleanup failed:", error));
 	if (failures.length) throw new AggregateError(failures, "Failed to unmount local volumes");
 };

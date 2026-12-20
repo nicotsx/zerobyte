@@ -13,7 +13,7 @@ const mocks = vi.hoisted(() => ({
 	stopAgentController: vi.fn(async () => undefined),
 	startup: vi.fn(async () => undefined),
 	activateScheduledJobs: vi.fn(async () => undefined),
-	stopScheduler: vi.fn(async () => undefined),
+	stopScheduler: vi.fn(() => undefined),
 	drainScheduler: vi.fn(async () => undefined),
 	findVolumes: vi.fn(async () => [{ shortId: "local-volume", organizationId: "org-1", name: "Local volume" }]),
 	unmountVolume: vi.fn(async () => ({ status: "unmounted", error: undefined })),
@@ -113,7 +113,9 @@ test.each(["startup", "startLocalAgent", "activateScheduledJobs"] as const)(
 test("scheduler failure still stops the agent before failing shutdown", async () => {
 	const schedulerError = new Error("scheduler stop failed");
 
-	mocks.stopScheduler.mockRejectedValueOnce(schedulerError);
+	mocks.stopScheduler.mockImplementationOnce(() => {
+		throw schedulerError;
+	});
 
 	const app = await acquireApplication();
 

@@ -44,40 +44,14 @@ const observeLocalAgentExit = (
 	return cleanup;
 };
 
-export const createLocalAgentLifetime = () => {
-	const worker: LocalAgentState = { localAgent: null };
-	let pending: Promise<void> | undefined;
-	let cleanupRequired: (() => Promise<void>) | undefined;
+export const awaitWorkerExit = async (worker: LocalAgentState) => {
+	const child = worker.localAgent;
+	if (!child) return;
 
-	const runCleanup = async () => {
-		await cleanupRequired?.();
-		cleanupRequired = undefined;
-	};
-
-	const waitForCleanup = Effect.promise(async () => {
-		await pending;
-		pending = undefined;
-		await runCleanup();
+	await new Promise<void>((resolve) => {
+		observeLocalAgentExit(child, () => resolve(), "wait");
 	});
-
-	const afterExit = (cleanup: () => Promise<void>) =>
-		Effect.suspend(() => {
-			cleanupRequired = cleanup;
-			const child = worker.localAgent;
-			if (!child) return Effect.promise(runCleanup);
-
-			pending = new Promise<void>((resolve) => {
-				observeLocalAgentExit(child, () => resolve(), "wait");
-			})
-				.then(() => {
-					worker.localAgent = null;
-					return runCleanup();
-				})
-				.catch((error) => logger.error("Deferred local agent cleanup failed", error));
-			return Effect.void;
-		});
-
-	return { worker, waitForCleanup, afterExit };
+	worker.localAgent = null;
 };
 
 export const waitForLocalAgentExit = (child: ChildProcess) =>

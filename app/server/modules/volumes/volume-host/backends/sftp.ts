@@ -8,7 +8,7 @@ import { FILE_MODES, logger, writeFileWithMode } from "@zerobyte/core/node";
 import { toMessage } from "@zerobyte/core/utils";
 import { OPERATION_TIMEOUT, SSH_KEYS_DIR } from "../constants";
 import { getMountForPath } from "../fs";
-import { withTimeout } from "../timeout";
+import { withMountChangeTimeout, withTimeout } from "../timeout";
 import type { VolumeBackend } from "../types";
 import { executeUnmount } from "./utils";
 
@@ -39,7 +39,7 @@ const isNodeErrnoException = (error: unknown): error is NodeJS.ErrnoException =>
 
 const runSshfs = async (args: string[], password?: string) =>
 	new Promise<void>((resolve, reject) => {
-		const child = spawn("sshfs", args, { stdio: ["pipe", "pipe", "pipe"] });
+		const child = spawn("sshfs", args, { stdio: ["pipe", "pipe", "pipe"], timeout: OPERATION_TIMEOUT * 2 });
 		let stdout = "";
 		let stderr = "";
 
@@ -70,7 +70,7 @@ const runSshfs = async (args: string[], password?: string) =>
 	});
 
 const checkHealth = async (mountPath: string) => {
-	const mount = await getMountForPath(mountPath);
+	const mount = await withTimeout(getMountForPath(mountPath), OPERATION_TIMEOUT, "SFTP health check");
 	if (!mount || mount.mountPoint !== mountPath) return { status: "unmounted" as const };
 	if (mount.fstype !== "fuse.sshfs") {
 		return { status: "error" as const, error: `Invalid filesystem type: ${mount.fstype} (expected fuse.sshfs)` };
@@ -101,7 +101,7 @@ const unmount = async (mountPath: string) => {
 	};
 
 	try {
-		return await withTimeout(run(), OPERATION_TIMEOUT, "SFTP unmount");
+		return await withMountChangeTimeout(run(), OPERATION_TIMEOUT, "SFTP unmount");
 	} catch (error) {
 		logger.error("Error unmounting SFTP volume", { mountPath, error: toMessage(error) });
 		return { status: "error" as const, error: toMessage(error) };
@@ -186,7 +186,7 @@ const mount = async (config: BackendConfig, mountPath: string) => {
 	};
 
 	try {
-		return await withTimeout(run(), OPERATION_TIMEOUT * 2, "SFTP mount");
+		return await withMountChangeTimeout(run(), OPERATION_TIMEOUT * 2, "SFTP mount");
 	} catch (error) {
 		logger.error("Error mounting SFTP volume", { error: toMessage(error) });
 		return { status: "error" as const, error: toMessage(error) };

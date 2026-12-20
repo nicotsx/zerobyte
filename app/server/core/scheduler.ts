@@ -1,5 +1,6 @@
 import { CronExpressionParser } from "cron-parser";
 import { logger } from "@zerobyte/core/node";
+import { PendingWork } from "./pending-work";
 
 export type JobContext = {
 	signal: AbortSignal;
@@ -15,7 +16,7 @@ type JobConstructor = new () => Job;
 class ScheduledTask {
 	private timer: ReturnType<typeof setTimeout> | null = null;
 	private active = true;
-	private running: Promise<void> | undefined;
+	private running = false;
 	private readonly timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
 
 	constructor(
@@ -74,33 +75,25 @@ class ScheduledTask {
 			return;
 		}
 
-		this.running = this.run();
+		this.running = true;
 		try {
-			await this.running;
+			await this.run();
 		} finally {
-			this.running = undefined;
+			this.running = false;
 		}
 	}
 
 	stop() {
 		this.active = false;
 		this.clearTimer();
-		return this.running ?? Promise.resolve();
 	}
 }
 
 export class Scheduler {
 	private readonly tasks: ScheduledTask[] = [];
 	private readonly shutdown = new AbortController();
-	private readonly work = new Set<Promise<void>>();
-	private readonly context: JobContext = {
-		signal: this.shutdown.signal,
-		track: (work) => {
-			this.work.add(work);
-			const done = () => this.work.delete(work);
-			void work.then(done, done);
-		},
-	};
+	private readonly work = new PendingWork();
+	private readonly context: JobContext = { signal: this.shutdown.signal, track: this.work.track };
 
 	async start() {
 		logger.info("Scheduler started");
@@ -111,13 +104,7 @@ export class Scheduler {
 		return {
 			schedule: (cronExpression: string) => {
 				this.shutdown.signal.throwIfAborted();
-				const task = new ScheduledTask(JobClass.name, cronExpression, async () => {
-					try {
-						await job.run(this.context);
-					} catch (error) {
-						logger.error(`Job ${JobClass.name} failed:`, error);
-					}
-				});
+				const task = new ScheduledTask(JobClass.name, cronExpression, () => this.work.track(this.run(job)));
 
 				this.tasks.push(task);
 				logger.info(`Scheduled job ${JobClass.name} with cron: ${cronExpression}`);
@@ -125,14 +112,21 @@ export class Scheduler {
 		};
 	}
 
-	async stop() {
-		const ticks = this.tasks.map((task) => task.stop());
+	private async run(job: Job) {
+		try {
+			await job.run(this.context);
+		} catch (error) {
+			if (error !== this.shutdown.signal.reason) logger.error(`Job ${job.constructor.name} failed:`, error);
+		}
+	}
+
+	stop() {
+		for (const task of this.tasks) task.stop();
 		this.shutdown.abort();
-		await Promise.all(ticks);
 		logger.info("Scheduler stopped");
 	}
 
-	async drain() {
-		await Promise.allSettled(this.work);
+	drain() {
+		return this.work.drain();
 	}
 }

@@ -2,14 +2,13 @@ import { Effect, Layer, Scope } from "effect";
 import { createApplicationHost } from "../../runtime/application";
 import { getProcessSingleton } from "../../utils/process-singleton";
 import { AgentState, withAgentRuntime } from "../agents/helpers/runtime-state";
-import { createLocalAgentLifetime } from "../agents/local/process";
+import { createHostCleanup } from "./host-cleanup";
 import { Scheduler } from "../../core/scheduler";
 import { runDbMigrations } from "../../db/db";
 import { agentsService } from "../agents/agents.service";
 import { agentConnectionsLayer } from "../agents/controller/layer";
 import { makeLocalAgentSupervisor } from "../agents/local/supervisor";
 import { runMigrations } from "./migrations";
-import { unmountLocalVolumes } from "./shutdown";
 import { activateScheduledJobs, prepareStartup } from "./startup";
 
 const startupTask = (run: () => Promise<unknown>) =>
@@ -26,30 +25,23 @@ const initialize = Effect.gen(function* () {
 });
 
 const createApplication = () => {
-	const localAgent = createLocalAgentLifetime();
+	const host = createHostCleanup();
 	const applicationLayer = Layer.unwrap(
 		Effect.gen(function* () {
-			yield* localAgent.waitForCleanup;
+			yield* host.waitForCleanup;
 			const startedAt = yield* initialize;
 			const hostScope = yield* Effect.scope;
 
 			const startup = Effect.gen(function* () {
 				const agents = yield* AgentState;
-				yield* Scope.addFinalizer(hostScope, localAgent.afterExit(unmountLocalVolumes));
+				const scheduler = new Scheduler();
+				yield* Scope.addFinalizer(hostScope, host.cleanup(scheduler));
 				yield* startupTask(() => withAgentRuntime(agents, () => prepareStartup(startedAt)));
 
-				const local = yield* makeLocalAgentSupervisor(localAgent.worker);
+				const local = yield* makeLocalAgentSupervisor(host.worker);
 				yield* local.start;
 
-				const scheduler = yield* Effect.acquireRelease(
-					Effect.sync(() => new Scheduler()),
-					(instance) => Effect.promise(() => instance.stop()),
-				);
-
-				yield* Scope.addFinalizer(
-					hostScope,
-					Effect.promise(() => scheduler.drain()),
-				);
+				yield* Effect.addFinalizer(() => Effect.sync(() => scheduler.stop()));
 				yield* startupTask(() => withAgentRuntime(agents, () => activateScheduledJobs(scheduler)));
 			});
 
