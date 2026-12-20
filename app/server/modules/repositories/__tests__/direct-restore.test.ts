@@ -6,7 +6,8 @@ import { auth } from "~/server/lib/auth";
 import { repoMutex } from "~/server/core/repository-mutex";
 import { config } from "~/server/core/config";
 import { withContext } from "~/server/core/request-context";
-import { restic, resticDeps } from "~/server/core/restic";
+import { restic } from "~/server/core/restic";
+import { repositorySecrets } from "~/server/core/repository-secrets";
 import { db } from "~/server/db/db";
 import { agentsTable, volumesTable } from "~/server/db/schema";
 import { taskStore } from "~/server/modules/tasks/tasks.store";
@@ -244,7 +245,7 @@ test("follows repeated Restic tag changes only in the repository that recorded t
 
 test("offers only the snapshot source and passes each original path to the agent", async () => {
 	const { agentId, details, restore, paths, startRestore, fullSnapshotId } = await setup();
-	const organizationPassword = vi.spyOn(resticDeps, "getOrganizationResticPassword");
+	const organizationPassword = vi.spyOn(repositorySecrets, "getOrganizationResticPassword");
 
 	expect((await details()).restore).toMatchObject({
 		queryBasePath: "/",

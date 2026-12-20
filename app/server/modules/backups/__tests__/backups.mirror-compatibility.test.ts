@@ -4,7 +4,7 @@ import { commands } from "../commands";
 import { startPostBackupMirrorSyncs } from "../helpers/backup-lifecycle";
 import { sqlite } from "~/server/db/db";
 import { Effect } from "effect";
-import { resticDeps } from "~/server/core/restic";
+import { repositorySecrets } from "~/server/core/repository-secrets";
 import { agentManager } from "../../agents/agents-manager";
 import { withRepositoryRestic } from "../../repositories/repository-restic";
 import type { RepositoryConfig } from "@zerobyte/core/restic";
@@ -218,7 +218,7 @@ test.each([
 			},
 		});
 		const password = vi
-			.spyOn(resticDeps, "getOrganizationResticPassword")
+			.spyOn(repositorySecrets, "getOrganizationResticPassword")
 			.mockResolvedValue(await cryptoUtils.sealSecret("default"));
 		const dispatch = vi.spyOn(agentManager, "runResticCommand").mockReturnValue(Effect.succeed({ success: true }));
 		try {

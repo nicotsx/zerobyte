@@ -1,9 +1,8 @@
-import { z } from "zod";
+import { snapshotInfoSchema } from "../snapshot-schemas";
 import { addCommonArgs } from "../helpers/add-common-args";
 import { buildEnv } from "../helpers/build-env";
 import { buildRepoUrl } from "../helpers/build-repo-url";
 import { cleanupTemporaryKeys } from "../helpers/cleanup-temporary-keys";
-import { resticSnapshotSummarySchema } from "../restic-dto";
 import type { RepositoryConfig } from "../schemas";
 import { logger, safeSpawn } from "../../node";
 import type { ResticDeps } from "../types";
@@ -15,21 +14,6 @@ class ResticSnapshotsCommandError extends Data.TaggedError("ResticSnapshotsComma
 	cause: unknown;
 	message: string;
 }> {}
-
-export const snapshotInfoSchema = z.object({
-	gid: z.number().optional(),
-	hostname: z.string(),
-	id: z.string(),
-	parent: z.string().optional(),
-	paths: z.array(z.string()),
-	program_version: z.string().optional(),
-	short_id: z.string(),
-	time: z.string(),
-	uid: z.number().optional(),
-	username: z.string().optional(),
-	tags: z.array(z.string()).optional(),
-	summary: resticSnapshotSummarySchema.optional(),
-});
 
 export const snapshots = (
 	config: RepositoryConfig,

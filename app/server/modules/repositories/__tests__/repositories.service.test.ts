@@ -13,6 +13,7 @@ import { withContext } from "~/server/core/request-context";
 import { db } from "~/server/db/db";
 import { repositoriesTable, type RepositoryInsert } from "~/server/db/schema";
 import { generateShortId } from "~/server/utils/id";
+import * as processes from "@zerobyte/core/node";
 import { restic } from "~/server/core/restic";
 import { agentManager, type RestoreExecutionResult } from "~/server/modules/agents/agents-manager";
 import { createTestSession } from "~/test/helpers/auth";
@@ -67,6 +68,24 @@ let session: Awaited<ReturnType<typeof createTestSession>>;
 
 beforeAll(async () => {
 	session = await createTestSession();
+});
+
+test("console startup failure removes the temporary repository password", async ({ onTestFinished }) => {
+	const { organizationId } = session;
+	const repository = await createTestRepository(organizationId);
+	const failure = new Error("Failed to start Restic");
+	const spawn = vi.spyOn(processes, "safeSpawn").mockRejectedValueOnce(failure);
+	onTestFinished(() => spawn.mockRestore());
+
+	await expect(
+		withContext({ organizationId }, () =>
+			repositoriesService.execResticCommand(repository.shortId, "stats", undefined, vi.fn(), vi.fn()),
+		),
+	).rejects.toBe(failure);
+
+	const passwordFile = spawn.mock.calls[0]?.[0].env?.RESTIC_PASSWORD_FILE;
+	if (!passwordFile) throw new Error("Expected a temporary password file");
+	await expect(fs.stat(passwordFile)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
 describe("repositoriesService.createRepository", () => {

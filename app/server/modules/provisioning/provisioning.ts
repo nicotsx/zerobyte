@@ -9,7 +9,7 @@ import {
 } from "@zerobyte/core/restic";
 import { logger } from "@zerobyte/core/node";
 import { z } from "zod";
-import { restic } from "~/server/core/restic";
+import { withRepositoryRestic } from "../repositories/repository-restic";
 import { executionPlanner, type SourcePlacement } from "~/server/execution/planner";
 import { Result } from "effect";
 import { db } from "~/server/db/db";
@@ -173,25 +173,27 @@ const syncProvisionedRepositories = async (repositories: ProvisionedRepository[]
 		if (!existing) {
 			const id = Bun.randomUUIDv7();
 
-			await db.insert(repositoriesTable).values({
-				id,
-				provisioningId: provisioningId,
-				shortId: generateShortId(),
-				name: repository.name,
-				type: repository.backend,
-				config: encryptedConfig,
-				compressionMode: repository.compressionMode,
-				autoCheckEnabled: repository.autoCheckEnabled,
-				status: "unknown",
-				organizationId: repository.organizationId,
-			});
+			const created = db
+				.insert(repositoriesTable)
+				.values({
+					id,
+					provisioningId: provisioningId,
+					shortId: generateShortId(),
+					name: repository.name,
+					type: repository.backend,
+					config: encryptedConfig,
+					compressionMode: repository.compressionMode,
+					autoCheckEnabled: repository.autoCheckEnabled,
+					status: "unknown",
+					organizationId: repository.organizationId,
+				})
+				.returning()
+				.get();
 
 			if (!repository.config.isExistingRepository) {
-				const result = await runEffectPromise(
-					restic.init(encryptedConfig, {
-						organizationId: repository.organizationId,
-					}),
-				).catch((error) => ({ success: false, error }));
+				const result = await runEffectPromise(withRepositoryRestic(created, (ops) => ops.init())).catch(
+					(error) => ({ success: false, error }),
+				);
 
 				await db
 					.update(repositoriesTable)

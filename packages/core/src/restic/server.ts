@@ -19,8 +19,7 @@ import { ResticLockError } from "./error";
 import type { RepositoryConfig } from "./schemas";
 import type { ResticDeps } from "./types";
 
-export { snapshotInfoSchema } from "./commands/snapshots";
-export { lsResultSchema } from "./commands/ls";
+export { snapshotInfoSchema, lsResultSchema } from "./snapshot-schemas";
 export { addCommonArgs } from "./helpers/add-common-args";
 export { buildEnv } from "./helpers/build-env";
 export { buildRepoUrl } from "./helpers/build-repo-url";
