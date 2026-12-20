@@ -3,10 +3,64 @@ title: SSO
 description: Register OIDC providers, control access with invitations, and understand account-linking behavior
 ---
 
-Zerobyte's current SSO implementation is organization-scoped and OIDC-based. You register providers under **Settings > Organization > Single sign-on**, or directly at `/settings/sso/new`.
+Zerobyte supports optional instance-wide Google sign-in and organization-scoped OIDC providers. Both are described below.
+
+## Instance-wide Google sign-in
+
+For an internal shared instance where each new user needs their own organization, configure Google sign-in through environment variables. It is disabled by default and is available only in server mode.
+
+```yaml compose.yaml
+services:
+  zerobyte:
+    environment:
+      - BASE_URL=https://backup.example.com
+      - GOOGLE_SSO_ENABLED=true
+      - GOOGLE_SSO_ALLOW_SIGNUP=true
+      - GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
+      - GOOGLE_CLIENT_SECRET=your-client-secret
+```
+
+1. Create a **Web application** OAuth client in Google Cloud and configure its consent screen for your intended users. An **Internal** audience is limited to users in your Google Workspace or Cloud Identity organization; use **External** for personal Google accounts and add test users while the app is in testing.
+2. Register this exact authorized redirect URI:
+
+   ```text
+   https://backup.example.com/api/auth/callback/google
+   ```
+
+3. Set the variables above and restart Zerobyte.
+4. Users open the instance and choose **Continue with Google** on the login page.
+
+The first successful signup creates a workspace such as `Alice's Workspace`, makes the user its `owner`, and sends them to download their recovery key. Each new user gets a separate organization. Returning users reuse their existing organization membership. No invitation is required for this signup flow.
+
+On the recovery screen, create a local password to authorize recovery-key downloads and encrypted configuration exports. Save both the password and downloaded recovery key securely. Password enrollment requires a Google sign-in within the last five minutes. If you submit your password after that window, the page explains why a recent sign-in is required and offers **Sign in with Google again**. That button is hidden until a submission requires it; an older sign-in does not mean your whole session has expired. Google authorization returns you to the recovery screen to finish setup. Setting the password alone does not complete recovery onboarding.
+
+| Variable                  | Default | Behavior                                                                                         |
+| ------------------------- | ------- | ------------------------------------------------------------------------------------------------ |
+| `GOOGLE_SSO_ENABLED`      | `false` | Enables the Google login button and authentication provider. Credentials alone do not enable it. |
+| `GOOGLE_SSO_ALLOW_SIGNUP` | `false` | Allows new Google users to register. When disabled, existing Google users can still sign in.     |
+| `GOOGLE_CLIENT_ID`        | Unset   | Required when Google sign-in is enabled.                                                         |
+| `GOOGLE_CLIENT_SECRET`    | Unset   | Required when Google sign-in is enabled. Keep it in your deployment secrets.                     |
+
+After setup, Google signup requires both `GOOGLE_SSO_ALLOW_SIGNUP` and **Enable new user registrations**. Bootstrap the instance administrator before opening Google signup; the first account on an empty instance becomes the instance administrator.
+
+Only verified Google email addresses are accepted. A Google identity is not automatically linked to an existing local or organization SSO account with a matching email. Those conflicts are blocked, and the user should continue using their existing sign-in method.
+
+The provider ID `google` is reserved while instance-wide Google sign-in is enabled and remains reserved after disabling it while instance Google accounts remain. If an existing organization provider already uses that ID, Zerobyte refuses to start with Google sign-in enabled. Register that organization provider under another ID and migrate its users before switching on this feature. Existing organization providers named `google` continue working when instance-wide Google sign-in is disabled.
+
+## Internal network deployment
+
+Use an HTTPS hostname under a real domain you control, such as `backup.example.com`, with internal DNS resolving it to your private server. The user's browser must reach that hostname and the identity provider, and Zerobyte needs outbound access to the provider's OAuth endpoints. The callback is a browser redirect, so inbound access from the provider to the private server is not required.
+
+Google's [redirect URI validation rules](https://developers.google.com/identity/protocols/oauth2/web-server#uri-validation) require HTTPS and a domain with a public suffix, except for localhost development. Private IP addresses and names such as `backup.local` cannot be used as production redirect URIs.
+
+With signup enabled, users of that provider who can reach the instance can create an organization. Google access also follows your OAuth audience configuration. Restrict access to your internal network or VPN. Organizations scope Zerobyte resources; users remain trusted operators of the instance's available backup and storage capabilities.
+
+## Organization-scoped OIDC
+
+Register providers under **Settings > Organization > Single sign-on**, or directly at `/settings/sso/new`.
 
 <Callout type="warn">
-	Zerobyte SSO requires an invitation for new users. Existing users link SSO from their signed-in account.
+	Organization SSO requires an invitation for new users. Existing users link SSO from their signed-in account.
 </Callout>
 
 ## What Zerobyte supports

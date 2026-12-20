@@ -69,6 +69,22 @@ export const downloadResticPasswordBodySchema = z.object({
 	password: z.string(),
 });
 
+export const enrollRecoveryPasswordBodySchema = z.object({
+	password: z.string().min(8).max(128),
+});
+
+export const enrollRecoveryPasswordDto = describeRoute({
+	description: "Set an initial local password for instance social sign-in recovery onboarding",
+	tags: ["System"],
+	operationId: "enrollRecoveryPassword",
+	responses: {
+		200: {
+			description: "Password enrolled",
+			content: { "application/json": { schema: resolver(z.object({ success: z.boolean() })) } },
+		},
+	},
+});
+
 export const exportConfigBodySchema = z.object({
 	password: z.string(),
 	exportPassphrase: configTransferPassphraseSchema,

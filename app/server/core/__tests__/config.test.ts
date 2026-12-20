@@ -35,6 +35,54 @@ describe("parseConfig", () => {
 		vi.restoreAllMocks();
 	});
 
+	test("Google sign-in and signup are disabled by default, including when credentials are supplied", () => {
+		const config = parseConfig(createEnv({ GOOGLE_CLIENT_ID: "client-id", GOOGLE_CLIENT_SECRET: "client-secret" }));
+
+		expect(config.googleSso).toMatchObject({ enabled: false, allowSignup: false });
+	});
+
+	test("enables Google sign-in and signup only with explicit environment flags", () => {
+		const config = parseConfig(
+			createEnv({
+				GOOGLE_SSO_ENABLED: "true",
+				GOOGLE_SSO_ALLOW_SIGNUP: "true",
+				GOOGLE_CLIENT_ID: "client-id",
+				GOOGLE_CLIENT_SECRET: "client-secret",
+			}),
+		);
+
+		expect(config.googleSso).toEqual({
+			enabled: true,
+			allowSignup: true,
+			clientId: "client-id",
+			clientSecret: "client-secret",
+		});
+	});
+
+	test.each([
+		{ GOOGLE_CLIENT_ID: "client-id" },
+		{ GOOGLE_CLIENT_SECRET: "client-secret" },
+		{ GOOGLE_CLIENT_ID: " ", GOOGLE_CLIENT_SECRET: "client-secret" },
+	])("rejects incomplete Google credentials when enabled: %j", (credentials) => {
+		expectParseConfigToExit(
+			createEnv({ GOOGLE_SSO_ENABLED: "true", ...credentials }),
+			"GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are required",
+		);
+	});
+
+	test("does not enable Google sign-in in desktop mode", () => {
+		const config = parseConfig(
+			createEnv({
+				ZEROBYTE_RUNTIME: "desktop",
+				GOOGLE_SSO_ENABLED: "true",
+				GOOGLE_CLIENT_ID: "client-id",
+				GOOGLE_CLIENT_SECRET: "client-secret",
+			}),
+		);
+
+		expect(config.googleSso.enabled).toBe(false);
+	});
+
 	test("parses quoted origins and derives runtime flags", () => {
 		const config = parseConfig(
 			createEnv({
@@ -76,6 +124,7 @@ describe("parseConfig", () => {
 			},
 			resticCommand: "restic",
 			isSecure: true,
+			googleSso: { enabled: false, allowSignup: false, clientId: "", clientSecret: "" },
 			flags: {
 				disableRateLimiting: true,
 				enableDevPanel: true,
