@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { config } from "~/server/core/config";
+import { withContext } from "~/server/core/request-context";
+import { backupsService } from "~/server/modules/backups/backups.service";
 import { db } from "~/server/db/db";
 import { agentsTable, backupSchedulesTable, volumesTable } from "~/server/db/schema";
 import { cryptoUtils } from "~/server/utils/crypto";
@@ -98,6 +100,32 @@ test("imports filesystem ownership and schedules with safe remote reconnection d
 		enabled: false,
 	});
 	expect(result.warnings.join("\n")).toContain("Rotate its enrollment token and reconnect");
+	expect(result.warnings).toContain(
+		'Schedule "Filesystem backup 0" cannot run until its source or repository changes. Rclone repositories use configuration on this server and are unavailable to remote sources.',
+	);
+});
+
+test("an imported schedule with an incompatible source can be paused but cannot be enabled", async () => {
+	const { organizationId, user } = await createTestSession();
+	const fixture = await loadV3Payload();
+	await importConfig(organizationId, user.id, await encryptPayload(fixture), fixturePassphrase);
+	const schedule = await db.query.backupSchedulesTable.findFirst({
+		where: { organizationId, name: "Filesystem backup 0" },
+	});
+	if (!schedule) throw new Error("Missing imported schedule");
+
+	await withContext({ organizationId }, async () => {
+		await backupsService.setScheduleEnabled(schedule.id, false);
+		await expect(backupsService.setScheduleEnabled(schedule.id, true)).rejects.toThrow(
+			"unavailable to remote sources",
+		);
+	});
+
+	expect(await db.query.backupSchedulesTable.findFirst({ where: { id: schedule.id } })).toMatchObject({
+		enabled: false,
+		timingRevision: schedule.timingRevision,
+		nextBackupAt: schedule.nextBackupAt,
+	});
 });
 
 test("round-trips agent repository ownership, mirror assignments and S3 signing regions", async () => {

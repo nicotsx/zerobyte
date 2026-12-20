@@ -77,11 +77,10 @@ const executeBackup = async (
 	const { context: ctx } = params;
 	const executionResult = await backupExecutor.execute({
 		jobId: taskId,
-		scheduleId: ctx.schedule.id,
+		target: ctx.target,
 		schedule: ctx.schedule,
 		volume: ctx.volume,
 		repository: ctx.repository,
-		organizationId: ctx.organizationId,
 		signal,
 		onProgress,
 	});
@@ -142,7 +141,7 @@ export const createBackupCommand = (params: BackupCommandParams) => {
 				resourceType: "backup_schedule",
 				resourceId: scheduleShortId,
 				targetDisplayName: ctx.schedule.name,
-				targetAgentId: ctx.volume.agentId,
+				targetAgentId: ctx.target.agentId,
 				input: {
 					kind: "backup",
 					scheduleId,

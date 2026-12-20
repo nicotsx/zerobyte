@@ -23,7 +23,8 @@ import { commands } from "./commands";
 import { createBackupCommand } from "./commands/backup-command";
 import { taskStore } from "../tasks/tasks.store";
 import type { ParsedTask } from "~/schemas/tasks";
-import { assertBackupRepositoryCompatibility } from "./backup-context";
+import { executionPlanner } from "~/server/execution/planner";
+import { requirePlan } from "~/server/execution/require-plan";
 import { presentRepositories } from "../repositories/repository-presentation";
 import { assertAgentOnline } from "../repositories/repository-restic";
 import { presentBackupSchedule, presentBackupSchedules } from "./backup-presentation";
@@ -114,7 +115,7 @@ const createSchedule = async (data: CreateBackupScheduleBody) => {
 	if (!repository) {
 		throw new NotFoundError("Repository not found");
 	}
-	assertBackupRepositoryCompatibility(volume, repository);
+	requirePlan(executionPlanner.backup(organizationId, volume, repository));
 
 	if (data.customResticParams && data.customResticParams.length > 0) {
 		const paramError = validateCustomResticParams(data.customResticParams);
@@ -211,6 +212,10 @@ const setScheduleEnabled = async (scheduleIdOrShortId: number | string, enabled:
 	const schedule = await getScheduleByIdOrShortId(scheduleIdOrShortId);
 	const error = validateScheduleTiming({ cronExpression: schedule.cronExpression, enabled });
 	if (error) throw new BadRequestError(error);
+
+	if (enabled) {
+		requirePlan(executionPlanner.backup(schedule.organizationId, schedule.volume, schedule.repository));
+	}
 	saveScheduleEnabled(schedule, enabled);
 };
 

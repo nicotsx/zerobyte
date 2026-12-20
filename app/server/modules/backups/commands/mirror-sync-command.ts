@@ -1,5 +1,5 @@
 import { scheduleQueries } from "../backups.queries";
-import { repositoryRestic } from "~/server/modules/repositories/repository-restic";
+import { withRepositoryRestic } from "~/server/modules/repositories/repository-restic";
 import { ConflictError } from "http-errors-enhanced";
 import { logger } from "@zerobyte/core/node";
 import type { RetentionPolicy } from "@zerobyte/core/restic";
@@ -67,17 +67,19 @@ const copySnapshots = async (
 		const snapshotIds = getTaskSnapshotIds(plan.organizationId, taskId);
 		progressBuffer.update({ kind: "mirrorSync", phase: "copying", message: null });
 		await runEffectPromise(
-			repositoryRestic(sourceRepository).copy(mirrorRepository, {
-				tag: plan.scheduleShortId,
-				snapshotIds,
-				customResticParams: plan.customResticParams,
-				signal,
-				onMessage: (message) => {
-					if (message.trim().length > 0) {
-						progressBuffer.update({ kind: "mirrorSync", phase: "copying", message });
-					}
-				},
-			}),
+			withRepositoryRestic(sourceRepository, (ops) =>
+				ops.copy(mirrorRepository, {
+					tag: plan.scheduleShortId,
+					snapshotIds,
+					customResticParams: plan.customResticParams,
+					signal,
+					onMessage: (message) => {
+						if (message.trim().length > 0) {
+							progressBuffer.update({ kind: "mirrorSync", phase: "copying", message });
+						}
+					},
+				}),
+			),
 		);
 	} finally {
 		progressBuffer.flush();

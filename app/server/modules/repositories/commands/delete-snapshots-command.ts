@@ -1,4 +1,4 @@
-import { repositoryRestic } from "~/server/modules/repositories/repository-restic";
+import { withRepositoryRestic } from "~/server/modules/repositories/repository-restic";
 import { logger } from "@zerobyte/core/node";
 import { repoMutex } from "../../../core/repository-mutex";
 import type { Repository } from "../../../db/schema";
@@ -23,7 +23,9 @@ type DeleteSnapshotsTaskContext = DeleteSnapshotsCommandParams & {
 const deleteSnapshots = async (context: DeleteSnapshotsTaskContext): Promise<DeleteSnapshotsTaskResult> => {
 	const repositoryCachePrefix = cacheKeys.repository.all(context.repository.id);
 	await repoMutex.withExclusive(context.repository, "delete:snapshots", async () => {
-		await runEffectPromise(repositoryRestic(context.repository).deleteSnapshots(context.snapshotIds));
+		await runEffectPromise(
+			withRepositoryRestic(context.repository, (ops) => ops.deleteSnapshots(context.snapshotIds)),
+		);
 		cache.delByPrefix(repositoryCachePrefix);
 	});
 

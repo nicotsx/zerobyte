@@ -764,6 +764,29 @@ describe("Dispatch", () => {
 		credentialVersion: 1,
 	} satisfies AgentConnectionData;
 
+	test("a backup-enabled root does not grant access to other roots", async () => {
+		const { controller } = await startController();
+		const socket = createSocket(remoteData.id, remoteData.agentId);
+		await connect(controller, socket, remoteData);
+		await markReady(controller, socket, {
+			...readyPayload,
+			capabilities: {
+				trustedRoots: [
+					{ id: "root", label: "Photos", canBackup: true },
+					{ id: "disk", label: "Repository", canBackup: false, canStoreRepository: true },
+				],
+			},
+		});
+
+		for (const rootId of ["unadvertised", "disk"]) {
+			const payload = { ...backupPayload, source: { rootId, relativePath: "" } };
+			await expect(run(controller.sendBackup(remoteData.agentId, payload))).resolves.toBe(false);
+		}
+		expect(sentMessages(socket).some((message) => message.type === "backup.run")).toBe(false);
+		await expect(run(controller.sendBackup(remoteData.agentId, backupPayload))).resolves.toBe(true);
+		await run(controller.stop);
+	});
+
 	test("disabling remote agents blocks dispatch on an existing connection", async () => {
 		const { controller } = await startController();
 		const { config } = await import("../../../core/config");

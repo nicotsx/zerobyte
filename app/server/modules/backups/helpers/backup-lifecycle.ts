@@ -10,9 +10,11 @@ import { notificationsService } from "../../notifications/notifications.service"
 import { getOrganizationId } from "~/server/core/request-context";
 import { mirrorQueries, scheduleQueries } from "../backups.queries";
 import { commands } from "../commands";
-import { getBackupRepositoryCompatibility } from "@zerobyte/contracts/backup-context";
+import { Result } from "effect";
+import { executionPlanner, type AgentTarget } from "~/server/execution/planner";
 
 export interface BackupContext {
+	target: AgentTarget;
 	schedule: BackupSchedule & { mirrors: { id: string }[] };
 	volume: Volume;
 	repository: Repository;
@@ -68,18 +70,18 @@ export async function validateBackupExecution(scheduleId: number, manual = false
 		};
 	}
 
-	const compatibility = getBackupRepositoryCompatibility(volume, repository);
-	if (!compatibility.compatible) {
+	const plan = executionPlanner.backup(organizationId, volume, repository);
+	if (Result.isFailure(plan)) {
 		return {
 			type: "failure",
-			error: new BadRequestError(compatibility.reason),
+			error: new BadRequestError(plan.failure.message),
 			partialContext: { schedule, volume, repository },
 		};
 	}
 
 	return {
 		type: "success",
-		context: { schedule, volume, repository, organizationId },
+		context: { schedule, volume, repository, organizationId, target: plan.success },
 	};
 }
 

@@ -1,5 +1,5 @@
 import { scheduleQueries } from "../backups.queries";
-import { repositoryRestic } from "~/server/modules/repositories/repository-restic";
+import { withRepositoryRestic } from "~/server/modules/repositories/repository-restic";
 import type { Repository } from "~/server/db/schema";
 import type { TaskResult } from "~/schemas/tasks";
 import { assertRepositoryExists, repoMutex } from "../../../core/repository-mutex";
@@ -52,18 +52,14 @@ const getLockRequests = (plan: MirrorStatusPlan, taskId: string) => {
 const getMirrorStatus = async (plan: MirrorStatusPlan, signal: AbortSignal): Promise<MirrorStatusTaskResult> => {
 	const peerAbort = new AbortController();
 	const lookupSignal = AbortSignal.any([signal, peerAbort.signal]);
-	const sourceLookup = runEffectPromise(
-		repositoryRestic(plan.sourceRepository).snapshots({
-			tags: [plan.scheduleShortId],
-			signal: lookupSignal,
-		}),
-	);
-	const mirrorLookup = runEffectPromise(
-		repositoryRestic(plan.mirrorRepository).snapshots({
-			tags: [plan.scheduleShortId],
-			signal: lookupSignal,
-		}),
-	);
+	const lookup = (repository: Repository) =>
+		runEffectPromise(
+			withRepositoryRestic(repository, (ops) =>
+				ops.snapshots({ tags: [plan.scheduleShortId], signal: lookupSignal }),
+			),
+		);
+	const sourceLookup = lookup(plan.sourceRepository);
+	const mirrorLookup = lookup(plan.mirrorRepository);
 	const [sourceSnapshots, mirrorSnapshots] = await Promise.all([sourceLookup, mirrorLookup]).catch(
 		async (error: unknown) => {
 			peerAbort.abort();

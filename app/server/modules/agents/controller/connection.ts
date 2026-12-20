@@ -16,7 +16,7 @@ import {
 	type ResticCommandPayload,
 	type ResticCommandResponsePayload,
 } from "@zerobyte/contracts/agent-protocol";
-import { trustedRootAllows } from "@zerobyte/contracts/volumes";
+import { allowsRepository, allowsRestore, allowsRoot } from "~/server/execution/machine-permissions";
 import { agentsService } from "../agents.service";
 import type { AgentIdentity } from "../helpers/tokens";
 import { serverHasRuntimeFeature } from "../../../lib/permission-service";
@@ -467,29 +467,23 @@ export const createAgentConnection = (
 			return Fiber.interrupt(fiber);
 		}).pipe(Effect.asVoid);
 
-	const isReady = () => closeReason === null && capabilities !== null;
+	const readyCapabilities = () => (closeReason === null ? capabilities : null);
+	const isReady = () => readyCapabilities() !== null;
 
 	const ownedBy = (organizationId: string) =>
 		data.agentKind === "local" ||
 		(serverHasRuntimeFeature("remoteAgents") && data.organizationId === organizationId);
 
-	const canUseRepository = (config: ResticCommandPayload["repositoryConfig"]) => {
-		if (config.backend !== "local") return data.agentKind === "local" || config.backend !== "rclone";
-		if (data.agentKind === "local") return config.trustedRootId === undefined;
-		return (
-			capabilities?.trustedRoots?.some((root) => root.id === config.trustedRootId && root.canStoreRepository) ===
-			true
-		);
+	const canDispatch = (organizationId: string, allows: (current: AgentCapabilities) => boolean) => {
+		const current = readyCapabilities();
+		return current !== null && ownedBy(organizationId) && allows(current);
 	};
+
+	const canUseRepository = (config: ResticCommandPayload["repositoryConfig"]) =>
+		capabilities !== null && allowsRepository(data.agentKind, capabilities, config);
+
 	const canRestore = (organizationId: string, rootId?: string) =>
-		isReady() &&
-		ownedBy(organizationId) &&
-		capabilities?.restore === true &&
-		(data.agentKind === "local" ||
-			(capabilities.restoreSandbox !== undefined &&
-				capabilities.trustedRoots?.some(
-					(root) => root.canRestore && (rootId === undefined || root.id === rootId),
-				) === true));
+		canDispatch(organizationId, (current) => allowsRestore(data.agentKind, current, rootId));
 
 	return {
 		data,
@@ -523,16 +517,18 @@ export const createAgentConnection = (
 
 		close,
 
-		canBackup: (organizationId: string) =>
-			isReady() && ownedBy(organizationId) && capabilities?.trustedRoots?.some((root) => root.canBackup) === true,
+		canBackup: (organizationId: string, rootId: string) =>
+			canDispatch(organizationId, (current) => allowsRoot(current, rootId, "backup")),
 
 		canRunRestic: ({ organizationId, repositoryConfig, command }: ResticCommandRequest) =>
 			data.agentKind === "remote" &&
-			isReady() &&
-			ownedBy(organizationId) &&
-			(command.name !== "restic.copy" ||
-				(data.connectionSecurity === "secure" && capabilities?.repositoryMirror === true)) &&
-			repositoryConfig.backend === "local",
+			repositoryConfig.backend === "local" &&
+			canDispatch(
+				organizationId,
+				(current) =>
+					command.name !== "restic.copy" ||
+					(data.connectionSecurity === "secure" && current.repositoryMirror === true),
+			),
 		canUseRepository,
 		canRestore,
 
@@ -540,15 +536,8 @@ export const createAgentConnection = (
 			if (command.name === "filesystem.checkRestore") {
 				return capabilities?.checkRestore === true && canRestore(organizationId);
 			}
-			return (
-				isReady() &&
-				ownedBy(organizationId) &&
-				capabilities?.trustedRoots?.some(
-					(root) =>
-						root.id === command.source.rootId &&
-						trustedRootAllows(root, command.name === "filesystem.browse" ? "browse" : "backup"),
-				) === true
-			);
+			const purpose = command.name === "filesystem.browse" ? "browse" : "backup";
+			return canDispatch(organizationId, (current) => allowsRoot(current, command.source.rootId, purpose));
 		},
 
 		send,

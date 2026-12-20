@@ -1,7 +1,8 @@
+import type { AgentTarget } from "~/server/execution/planner";
 import type { BackupSchedule, Volume, Repository } from "../../db/schema";
 import { config } from "../../core/config";
 import type { BackupRunPayload } from "@zerobyte/contracts/agent-protocol";
-import { agentManager, type BackupExecutionProgress } from "../agents/agents-manager";
+import { agentManager, type BackupExecutionProgress, type BackupExecutionResult } from "../agents/agents-manager";
 import { prepareRepositoryExecution } from "../repositories/helpers/repository-execution";
 import { volumeService } from "../volumes/volume.service";
 import { assembleVolumeExecutionSource } from "../volumes/volume-execution-source";
@@ -10,11 +11,10 @@ const FUSE_VOLUME_BACKENDS = new Set<Volume["type"]>(["rclone", "sftp", "webdav"
 const IGNORE_INODE_FLAG = "--ignore-inode";
 type BackupExecutionRequest = {
 	jobId: string;
-	scheduleId: number;
 	schedule: BackupSchedule;
 	volume: Volume;
 	repository: Repository;
-	organizationId: string;
+	target: AgentTarget;
 	signal: AbortSignal;
 	onProgress: (progress: BackupExecutionProgress) => void;
 };
@@ -26,7 +26,7 @@ const createBackupRunPayload = async ({
 	schedule,
 	volume,
 	repository,
-	organizationId,
+	target: { organizationId },
 	signal,
 }: BackupExecutionRequest): Promise<BackupRunPayload> => {
 	const customResticParams = schedule.customResticParams ?? [];
@@ -64,15 +64,19 @@ const createBackupRunPayload = async ({
 	};
 };
 
-export const backupExecutor = {
+export interface BackupExecution {
+	execute(request: BackupExecutionRequest): Promise<BackupExecutionResult>;
+}
+
+export const backupExecutor: BackupExecution = {
 	execute: async (request: BackupExecutionRequest) => {
 		request.signal.throwIfAborted();
 		const payload = await createBackupRunPayload(request);
 
 		request.signal.throwIfAborted();
 
-		return agentManager.runBackup(request.volume.agentId, {
-			scheduleId: request.scheduleId,
+		return agentManager.runBackup(request.target.agentId, {
+			scheduleId: request.schedule.id,
 			payload,
 			signal: request.signal,
 			onProgress: request.onProgress,

@@ -1,4 +1,4 @@
-import { repositoryRestic } from "~/server/modules/repositories/repository-restic";
+import { withRepositoryRestic } from "~/server/modules/repositories/repository-restic";
 import type { ResticStatsDto } from "@zerobyte/core/restic";
 import { and, eq } from "drizzle-orm";
 import { repoMutex } from "~/server/core/repository-mutex";
@@ -17,7 +17,7 @@ export const emptyRepositoryStats: ResticStatsDto = {
 
 export const refreshStoredRepositoryStats = async (repository: Repository): Promise<ResticStatsDto> => {
 	return repoMutex.withShared(repository, "stats", async () => {
-		const stats = await runEffectPromise(repositoryRestic(repository).stats());
+		const stats = await runEffectPromise(withRepositoryRestic(repository, (ops) => ops.stats()));
 
 		await db
 			.update(repositoriesTable)

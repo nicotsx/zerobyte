@@ -4,7 +4,8 @@ import { db } from "../../db/db";
 import { backupSchedulesTable, type BackupSchedule, type BackupScheduleInsert, type Repository } from "../../db/schema";
 import type { UpdateBackupScheduleBody } from "./backups.dto";
 import { calculateNextRun } from "./backup.helpers";
-import { assertBackupRepositoryCompatibility } from "./backup-context";
+import { executionPlanner } from "~/server/execution/planner";
+import { requirePlan } from "~/server/execution/require-plan";
 
 const assertScheduleNameAvailable = (
 	tx: Pick<typeof db, "select">,
@@ -102,11 +103,11 @@ export const saveScheduleEdit = (schedule: BackupSchedule, { repository, validat
 			const volume = tx.query.volumesTable
 				.findFirst({
 					where: { id: schedule.volumeId, organizationId },
-					columns: { agentId: true },
+					columns: { organizationId: true, sourceKind: true, agentId: true },
 				})
 				.sync();
 			if (!volume) throw new NotFoundError("Volume not found");
-			assertBackupRepositoryCompatibility(volume, repository);
+			requirePlan(executionPlanner.backup(organizationId, volume, repository));
 
 			assertMirrorsUnchanged(tx, schedule.id, validatedMirrors);
 

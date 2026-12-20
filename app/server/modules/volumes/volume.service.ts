@@ -6,10 +6,11 @@ import { volumesTable } from "../../db/schema";
 import { runEffectPromise, toMessage } from "../../utils/errors";
 import { generateShortId } from "../../utils/id";
 import type { StatFs } from "@zerobyte/core/filesystem";
-import { getBackupRepositoryCompatibility } from "@zerobyte/contracts/backup-context";
+import { executionPlanner } from "~/server/execution/planner";
+import { requirePlan } from "~/server/execution/require-plan";
 import { LOCAL_AGENT_ID } from "../agents/constants";
 import { testVolumeConnection } from "./volume-host/operations";
-import { Effect } from "effect";
+import { Effect, Result } from "effect";
 import type { CreateVolumeBody, UpdateVolumeBody } from "./volume.dto";
 import { logger } from "@zerobyte/core/node";
 import { findVolume } from "./volume-queries";
@@ -102,6 +103,7 @@ const createVolume = async (body: CreateVolumeBody, signal?: AbortSignal) => {
 		return { volume: readVolume(created), status: 201 };
 	}
 
+	requirePlan(executionPlanner.source({ organizationId, sourceKind: "managed", agentId: LOCAL_AGENT_ID }));
 	const backendConfig = body.config;
 	const encryptedConfig = await encryptVolumeConfig(backendConfig);
 
@@ -201,10 +203,11 @@ const updateFilesystemVolume = async (
 		const schedules = await db.query.backupSchedulesTable.findMany({
 			where: { organizationId: existing.organizationId, volumeId: existing.id },
 			columns: { name: true },
-			with: { repository: { columns: { agentId: true, type: true } } },
+			with: { repository: { columns: { agentId: true, type: true, organizationId: true } } },
 		});
-		const incompatible = schedules.filter(
-			({ repository }) => !getBackupRepositoryCompatibility({ agentId }, repository).compatible,
+		const moved = { ...existing, agentId };
+		const incompatible = schedules.filter(({ repository }) =>
+			Result.isFailure(executionPlanner.backup(existing.organizationId, moved, repository)),
 		);
 		if (incompatible.length) {
 			throw new BadRequestError(

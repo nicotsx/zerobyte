@@ -297,6 +297,7 @@ test("dispatches a custom restore as a root and relative path", async () => {
 		targetFolder: { rootId: "recovery", relativePath: "photos/" },
 	});
 	expect(taskStore.findById({ organizationId, taskId: restoreId })).toMatchObject({
+		organizationId,
 		targetAgentId: agentId,
 		operationKey: "12345678",
 		input: { target: "recovery/photos" },
@@ -306,7 +307,7 @@ test("dispatches a custom restore as a root and relative path", async () => {
 		expect(startRestore).toHaveBeenCalledWith(
 			agentId,
 			expect.objectContaining({
-				payload: expect.objectContaining({ target: "photos", targetRootId: "recovery" }),
+				payload: expect.objectContaining({ organizationId, target: "photos", targetRootId: "recovery" }),
 			}),
 		),
 	);

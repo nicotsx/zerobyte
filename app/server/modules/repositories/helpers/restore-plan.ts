@@ -1,7 +1,11 @@
 import { BadRequestError, ServiceUnavailableError } from "http-errors-enhanced";
 import { normalizeTrustedSourceRelativePath } from "@zerobyte/contracts/volumes";
 import nodePath from "node:path";
-import { getBackupRepositoryCompatibility } from "@zerobyte/contracts/backup-context";
+import { Result } from "effect";
+import { allowsRestore, restoreRoots } from "~/server/execution/machine-permissions";
+import { executionPlanner, type AgentTarget } from "~/server/execution/planner";
+import { requirePlan } from "~/server/execution/require-plan";
+import { runFilesystemCommand } from "../../volumes/volume-execution-source";
 import { findCommonAncestor, isPathWithin } from "@zerobyte/core/utils";
 import { getSafeAllowedLocationLabel, getSafeMachinePresentationLabel } from "~/lib/safe-presentation-label";
 import { db } from "~/server/db/db";
@@ -19,31 +23,29 @@ import type { GetSnapshotDetailsDto, RestoreSnapshotBody } from "../repositories
 type RestoreRepository = Pick<Repository, "id" | "organizationId" | "type" | "agentId">;
 export type RestoreSnapshot = Pick<Snapshot, "id" | "short_id" | "paths" | "tags">;
 
-export type RestoreDestination =
-	| { kind: "server"; agentId: typeof LOCAL_AGENT_ID; target: string; targetRootId?: never; displayTarget: string }
-	| { kind: "source-original"; agentId: string; target: "/"; targetRootId?: never; displayTarget: "/" }
-	| { kind: "source-folder"; agentId: string; target: string; targetRootId: string; displayTarget: string };
+type RestoreLocation =
+	| { kind: "server"; target: string; targetRootId?: never; displayTarget: string }
+	| { kind: "source-original"; target: "/"; targetRootId?: never; displayTarget: "/" }
+	| { kind: "source-folder"; target: string; targetRootId: string; displayTarget: string };
 
-export const readRestoreDestination = ({
-	targetPath,
-	targetAgentId = LOCAL_AGENT_ID,
-	targetFolder,
-}: Pick<RestoreSnapshotBody, "targetPath" | "targetAgentId" | "targetFolder">): RestoreDestination => {
-	if (targetAgentId === LOCAL_AGENT_ID) {
+type DestinationInput = Pick<RestoreSnapshotBody, "targetPath" | "targetAgentId" | "targetFolder">;
+export type RestoreDestination = RestoreLocation & { agent: AgentTarget };
+
+const readRestoreLocation = (agentId: string, { targetPath, targetFolder }: DestinationInput): RestoreLocation => {
+	if (agentId === LOCAL_AGENT_ID) {
 		if (targetFolder) throw new BadRequestError("Choose a server folder for this restore");
 		const target = !targetPath || nodePath.resolve(targetPath) === "/" ? "/" : targetPath;
-		return { kind: "server", agentId: targetAgentId, target, displayTarget: target };
+		return { kind: "server", target, displayTarget: target };
 	}
 
 	if (targetPath !== undefined) throw new BadRequestError("Choose a source-machine folder for this restore");
-	if (!targetFolder) return { kind: "source-original", agentId: targetAgentId, target: "/", displayTarget: "/" };
+	if (!targetFolder) return { kind: "source-original", target: "/", displayTarget: "/" };
 
 	const { rootId, relativePath } = targetFolder;
 	try {
 		const target = normalizeTrustedSourceRelativePath(relativePath);
 		return {
 			kind: "source-folder",
-			agentId: targetAgentId,
 			target,
 			targetRootId: rootId,
 			displayTarget: target ? `${rootId}/${target}` : rootId,
@@ -51,6 +53,13 @@ export const readRestoreDestination = ({
 	} catch (error) {
 		throw new BadRequestError(toMessage(error));
 	}
+};
+
+export const planRestoreDestination = (repository: RestoreRepository, input: DestinationInput): RestoreDestination => {
+	const agentId = input.targetAgentId ?? LOCAL_AGENT_ID;
+	const location = readRestoreLocation(agentId, input);
+	const agent = requirePlan(executionPlanner.restore(repository, agentId));
+	return { ...location, agent };
 };
 
 const unknownRestoreSourceReason =
@@ -87,8 +96,13 @@ const resolveSource = async (repository: RestoreRepository, snapshot: RestoreSna
 	}
 	if (agentId === LOCAL_AGENT_ID) return unavailable("This snapshot has no remote source machine.");
 	if (!serverHasRuntimeFeature("remoteAgents")) return unavailable("Remote agents are disabled.");
-	if (!getBackupRepositoryCompatibility({ agentId }, repository).compatible) {
-		return unavailable("The source machine cannot access this type of repository.");
+	const plan = executionPlanner.restore(repository, agentId);
+	if (Result.isFailure(plan)) {
+		return unavailable(
+			plan.failure.reason === "incompatible"
+				? "The source machine cannot access this type of repository."
+				: plan.failure.message,
+		);
 	}
 
 	const scheduleShortIds = schedules
@@ -114,26 +128,27 @@ const resolveSource = async (repository: RestoreRepository, snapshot: RestoreSna
 			kind: "remote",
 			revokedAt: { isNull: true },
 		},
-		columns: { id: true, name: true, capabilities: true },
+		columns: { name: true, capabilities: true },
 	});
 	if (!agent) return unavailable("The source machine is no longer available in this organization.");
 
-	const roots = agent.capabilities.trustedRoots?.filter((root) => root.canRestore);
-	if (!roots?.length) return { status: "setup" as const, name: agent.name };
-	if (!agent.capabilities.restore || !agent.capabilities.restoreSandbox) {
+	const roots = restoreRoots(agent.capabilities);
+	if (!roots.length) return { status: "setup" as const, name: agent.name };
+	if (!allowsRestore("remote", agent.capabilities)) {
 		return unavailable(
 			"Update the agent and run zerobyte-agent check on the source machine to verify restore isolation.",
 		);
 	}
-	if (!agentManager.isAgentReady(agent.id)) return { status: "offline" as const, id: agent.id, name: agent.name };
-	return { status: "available" as const, id: agent.id, name: agent.name, roots, verified };
+	const target = plan.success;
+	if (!agentManager.isAgentReady(target.agentId)) return { status: "offline" as const, target, name: agent.name };
+	return { status: "available" as const, target, name: agent.name, roots, verified };
 };
 
-export const sourceOriginalReason = async (agentId: string, organizationId: string, paths: string[]) => {
+export const sourceOriginalReason = async ({ agentId, organizationId }: AgentTarget, paths: string[]) => {
 	if (!paths.length || paths.some((path) => !path.startsWith("/"))) return nonPosixRestoreReason;
 	try {
 		const check = await runEffectPromise(
-			agentManager.runFilesystemCommand(agentId, organizationId, { name: "filesystem.checkRestore", paths }),
+			runFilesystemCommand(agentId, organizationId, { name: "filesystem.checkRestore", paths }),
 		);
 		return check.result
 			? null
@@ -166,7 +181,6 @@ const serverLocations = (schedules: LinkedSchedules, paths: string[]) => {
 
 const presentSource = async (
 	source: Awaited<ReturnType<typeof resolveSource>>,
-	organizationId: string,
 	paths: string[],
 ): Promise<GetSnapshotDetailsDto["restore"]["sourceMachine"]> => {
 	if (source.status === "unavailable") return { ...source, name: null, needsSetup: false };
@@ -189,12 +203,12 @@ const presentSource = async (
 	}
 	return {
 		status: "available",
-		id: source.id,
+		id: source.target.agentId,
 		name,
 		roots: source.roots.map(({ id, label }) => ({ id, label: getSafeAllowedLocationLabel(label) })),
 		originalLocationUnavailableReason: !source.verified
 			? unverifiedHostedSourceReason
-			: await sourceOriginalReason(source.id, organizationId, paths),
+			: await sourceOriginalReason(source.target, paths),
 	};
 };
 
@@ -209,7 +223,7 @@ export const getSnapshotRestorePlan = async (repository: RestoreRepository, snap
 					displayBasePath: null,
 					serverOriginalLocationUnavailableReason: "Restore on the machine that stores this repository.",
 				}),
-		sourceMachine: await presentSource(source, repository.organizationId, snapshot.paths),
+		sourceMachine: await presentSource(source, snapshot.paths),
 	};
 };
 
@@ -226,7 +240,11 @@ export const assertSourceRestoreAccess = async (
 ) => {
 	const schedules = await getLinkedSchedules(repository, snapshot);
 	const source = await resolveSource(repository, snapshot, schedules);
-	if (source.status === "unavailable" || source.status === "setup" || source.id !== destination.agentId) {
+	if (
+		source.status === "unavailable" ||
+		source.status === "setup" ||
+		source.target.agentId !== destination.agent.agentId
+	) {
 		throw new BadRequestError("This snapshot cannot be restored on the requested source machine");
 	}
 	if (source.status === "offline") {
