@@ -23,7 +23,7 @@ afterEach(() => {
 	cleanup();
 });
 
-test.each(["google"] as const)(
+test.each(["google", "github"] as const)(
 	"%s onboarding enrolls a password and downloads the recovery key before continuing",
 	async (provider) => {
 		const { DownloadRecoveryKeyPage } = await import("../download-recovery-key");
@@ -64,7 +64,7 @@ test.each(["google"] as const)(
 	},
 );
 
-test.each(["google"] as const)(
+test.each(["google", "github"] as const)(
 	"stale %s enrollment can restart OAuth from onboarding and retry a provider failure",
 	async (provider) => {
 		const { DownloadRecoveryKeyPage } = await import("../download-recovery-key");
@@ -114,7 +114,7 @@ test.each(["google"] as const)(
 		expect(mockNavigate).not.toHaveBeenCalled();
 
 		const signInAgain = screen.getByRole("button", {
-			name: `Sign in with ${"Google"} again`,
+			name: `Sign in with ${provider === "google" ? "Google" : "GitHub"} again`,
 		});
 		await userEvent.click(signInAgain);
 
@@ -142,37 +142,40 @@ test.each(["google"] as const)(
 	},
 );
 
-test.each(["google"] as const)("%s enrollment errors do not ask the user to sign in again", async (provider) => {
-	const { DownloadRecoveryKeyPage } = await import("../download-recovery-key");
-	server.use(
-		http.post("/api/v1/system/recovery-password", () =>
-			HttpResponse.json({ message: "Unable to save your password. Please try again." }, { status: 500 }),
-		),
-	);
+test.each(["google", "github"] as const)(
+	"%s enrollment errors do not ask the user to sign in again",
+	async (provider) => {
+		const { DownloadRecoveryKeyPage } = await import("../download-recovery-key");
+		server.use(
+			http.post("/api/v1/system/recovery-password", () =>
+				HttpResponse.json({ message: "Unable to save your password. Please try again." }, { status: 500 }),
+			),
+		);
 
-	render(
-		<>
-			<DownloadRecoveryKeyPage
-				passwordAuthSupported
-				hasPassword={false}
-				recoveryProviders={[provider]}
-				userId="google-user"
-				runtime="server"
-			/>
-			<Toaster />
-		</>,
-	);
-	await userEvent.type(screen.getByLabelText("Create Your Recovery Password"), "my-recovery-password");
-	await userEvent.click(screen.getByRole("button", { name: "Set Password & Download Recovery Key" }));
+		render(
+			<>
+				<DownloadRecoveryKeyPage
+					passwordAuthSupported
+					hasPassword={false}
+					recoveryProviders={[provider]}
+					userId="google-user"
+					runtime="server"
+				/>
+				<Toaster />
+			</>,
+		);
+		await userEvent.type(screen.getByLabelText("Create Your Recovery Password"), "my-recovery-password");
+		await userEvent.click(screen.getByRole("button", { name: "Set Password & Download Recovery Key" }));
 
-	expect(await screen.findByText("Unable to save your password. Please try again.")).toBeTruthy();
-	expect(screen.queryByRole("button", { name: /sign in with .* again/i })).toBeNull();
-	await waitFor(() =>
-		expect(
-			screen.getByRole("button", { name: "Set Password & Download Recovery Key" }).hasAttribute("disabled"),
-		).toBe(false),
-	);
-});
+		expect(await screen.findByText("Unable to save your password. Please try again.")).toBeTruthy();
+		expect(screen.queryByRole("button", { name: /sign in with .* again/i })).toBeNull();
+		await waitFor(() =>
+			expect(
+				screen.getByRole("button", { name: "Set Password & Download Recovery Key" }).hasAttribute("disabled"),
+			).toBe(false),
+		);
+	},
+);
 
 test("shows import warnings until the user acknowledges them", async () => {
 	const { DownloadRecoveryKeyPage } = await import("../download-recovery-key");

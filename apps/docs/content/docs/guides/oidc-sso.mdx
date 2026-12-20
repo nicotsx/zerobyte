@@ -3,7 +3,7 @@ title: SSO
 description: Register OIDC providers, control access with invitations, and understand account-linking behavior
 ---
 
-Zerobyte supports optional instance-wide Google sign-in and organization-scoped OIDC providers. Both are described below.
+Zerobyte supports optional instance-wide Google and GitHub sign-in and organization-scoped OIDC providers. Both are described below.
 
 ## Instance-wide Google sign-in
 
@@ -46,6 +46,46 @@ After setup, Google signup requires both `GOOGLE_SSO_ALLOW_SIGNUP` and **Enable 
 Only verified Google email addresses are accepted. A Google identity is not automatically linked to an existing local or organization SSO account with a matching email. Those conflicts are blocked, and the user should continue using their existing sign-in method.
 
 The provider ID `google` is reserved while instance-wide Google sign-in is enabled and remains reserved after disabling it while instance Google accounts remain. If an existing organization provider already uses that ID, Zerobyte refuses to start with Google sign-in enabled. Register that organization provider under another ID and migrate its users before switching on this feature. Existing organization providers named `google` continue working when instance-wide Google sign-in is disabled.
+
+## Instance-wide GitHub sign-in
+
+GitHub sign-in is configured independently from Google sign-in. It is disabled by default and available only in server mode. Both providers can be enabled together.
+
+```yaml compose.yaml
+services:
+  zerobyte:
+    environment:
+      - BASE_URL=https://backup.example.com
+      - GITHUB_SSO_ENABLED=true
+      - GITHUB_SSO_ALLOW_SIGNUP=true
+      - GITHUB_CLIENT_ID=your-client-id
+      - GITHUB_CLIENT_SECRET=your-client-secret
+```
+
+1. Create a [GitHub OAuth app](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/creating-an-oauth-app) under **Settings > Developer settings > OAuth Apps**. Set its homepage URL to your instance URL.
+2. Set its **Authorization callback URL** to:
+
+   ```text
+   https://backup.example.com/api/auth/callback/github
+   ```
+
+3. Set the variables above and restart Zerobyte.
+4. Users choose **Continue with GitHub** on the login page. New users receive their own organization with owner access and recovery-key onboarding. Returning users reuse their organization.
+
+| Variable                  | Default | Behavior                                                                                         |
+| ------------------------- | ------- | ------------------------------------------------------------------------------------------------ |
+| `GITHUB_SSO_ENABLED`      | `false` | Enables the GitHub login button and authentication provider. Credentials alone do not enable it. |
+| `GITHUB_SSO_ALLOW_SIGNUP` | `false` | Allows new GitHub users to register. Existing GitHub users can still sign in when disabled.      |
+| `GITHUB_CLIENT_ID`        | Unset   | Required when GitHub sign-in is enabled.                                                         |
+| `GITHUB_CLIENT_SECRET`    | Unset   | Required when GitHub sign-in is enabled. Keep it in deployment secrets.                          |
+
+Only verified GitHub email addresses are accepted, including private addresses retrieved through GitHub's email API. A matching email on an existing local, Google, or organization SSO account does not automatically link accounts; use the existing sign-in method to resolve that conflict. After setup, GitHub signup requires both `GITHUB_SSO_ALLOW_SIGNUP` and **Enable new user registrations**. Bootstrap the instance administrator before enabling signup on an empty instance.
+
+Recovery onboarding supports the same initial local password setup as Google. If a password submission is rejected because the GitHub sign-in is more than five minutes old, the page explains the recent-sign-in requirement and reveals **Sign in with GitHub again**. That button stays hidden during normal onboarding and for unrelated errors. GitHub authorization returns you to the recovery screen to finish. The password is required for recovery-key downloads and encrypted configuration exports.
+
+The provider ID `github` is reserved while GitHub sign-in is enabled and remains reserved after disabling it while instance GitHub accounts remain. An existing organization provider with that ID must be migrated before enabling instance-wide GitHub sign-in; otherwise startup fails. Legacy organization providers keep their existing lifecycle while instance-wide GitHub sign-in is disabled.
+
+For local testing through Tailscale, use the same HTTPS hostname for the browser and callback URL. In development, Portless's Tailscale URL overrides `BASE_URL`; register that actual URL followed by `/api/auth/callback/github`.
 
 ## Internal network deployment
 

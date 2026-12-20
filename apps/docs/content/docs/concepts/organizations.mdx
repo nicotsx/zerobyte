@@ -16,7 +16,7 @@ Zerobyte is organization-scoped. Repositories, volumes, backup schedules, notifi
 
 For a normal local signup, if the new user has no existing membership, Zerobyte creates a default workspace named like `Alice's Workspace` and makes that user an `owner`.
 
-Optional [instance-wide Google signup](/docs/guides/oidc-sso#instance-wide-google-sign-in) creates the same personal workspace automatically. It is disabled by default and configured through environment variables.
+Optional instance-wide [Google signup](/docs/guides/oidc-sso#instance-wide-google-sign-in) or [GitHub signup](/docs/guides/oidc-sso#instance-wide-github-sign-in) creates the same personal workspace automatically. It is disabled by default and configured through environment variables.
 
 Invited SSO users behave differently: Zerobyte creates their membership in the invited organization during the first successful SSO callback, so they land in that organization instead of getting a separate default workspace.
 

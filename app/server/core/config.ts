@@ -31,6 +31,10 @@ const envSchema = z
 		GOOGLE_SSO_ALLOW_SIGNUP: z.enum(["true", "false"]).default("false"),
 		GOOGLE_CLIENT_ID: z.string().trim().optional(),
 		GOOGLE_CLIENT_SECRET: z.string().trim().optional(),
+		GITHUB_SSO_ENABLED: z.enum(["true", "false"]).default("false"),
+		GITHUB_SSO_ALLOW_SIGNUP: z.enum(["true", "false"]).default("false"),
+		GITHUB_CLIENT_ID: z.string().trim().optional(),
+		GITHUB_CLIENT_SECRET: z.string().trim().optional(),
 		ENABLE_DEV_PANEL: z.string().default("false"),
 		ENABLE_REMOTE_AGENTS: z.string().default("false"),
 		ZEROBYTE_AGENT_ALLOW_INSECURE_HTTP: z.string().default("false"),
@@ -54,6 +58,13 @@ const envSchema = z
 			ctx.addIssue({
 				code: "custom",
 				message: "GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are required when GOOGLE_SSO_ENABLED is true.",
+			});
+		}
+
+		if (s.GITHUB_SSO_ENABLED === "true" && (!s.GITHUB_CLIENT_ID || !s.GITHUB_CLIENT_SECRET)) {
+			ctx.addIssue({
+				code: "custom",
+				message: "GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET are required when GITHUB_SSO_ENABLED is true.",
 			});
 		}
 
@@ -161,6 +172,12 @@ const envSchema = z
 				allowSignup: s.GOOGLE_SSO_ALLOW_SIGNUP === "true",
 				clientId: s.GOOGLE_CLIENT_ID ?? "",
 				clientSecret: s.GOOGLE_CLIENT_SECRET ?? "",
+			},
+			githubSso: {
+				enabled: s.GITHUB_SSO_ENABLED === "true" && s.ZEROBYTE_RUNTIME === "server",
+				allowSignup: s.GITHUB_SSO_ALLOW_SIGNUP === "true",
+				clientId: s.GITHUB_CLIENT_ID ?? "",
+				clientSecret: s.GITHUB_CLIENT_SECRET ?? "",
 			},
 			flags: {
 				disableRateLimiting: s.DISABLE_RATE_LIMITING === "true" || s.NODE_ENV === "test",

@@ -11,15 +11,33 @@ import { systemService } from "~/server/modules/system/system.service";
 type ValidateUserInfo = NonNullable<NonNullable<BetterAuthOptions["user"]>["validateUserInfo"]>;
 
 export function getInstanceSsoConfig(provider: InstanceSocialProvider) {
-	return { google: config.googleSso }[provider];
+	return provider === "google" ? config.googleSso : config.githubSso;
+}
+
+export function enabledSocialProviders() {
+	if (config.runtime !== "server") return [];
+
+	return INSTANCE_SOCIAL_PROVIDERS.filter((provider) => getInstanceSsoConfig(provider).enabled);
+}
+
+export function instanceSocialProviders() {
+	const providers: NonNullable<BetterAuthOptions["socialProviders"]> = {};
+	for (const provider of enabledSocialProviders()) {
+		const { clientId, clientSecret } = getInstanceSsoConfig(provider);
+		providers[provider] = {
+			clientId,
+			clientSecret,
+			redirectURI: `${config.baseUrl}/api/auth/callback/${provider}`,
+			requireEmailVerification: true,
+		};
+	}
+
+	return providers;
 }
 
 export async function assertInstanceSsoConfiguration() {
-	for (const provider of INSTANCE_SOCIAL_PROVIDERS) {
-		if (
-			getInstanceSsoConfig(provider).enabled &&
-			(await db.query.ssoProvider.findFirst({ where: { providerId: provider } }))
-		) {
+	for (const provider of enabledSocialProviders()) {
+		if (await db.query.ssoProvider.findFirst({ where: { providerId: provider } })) {
 			throw new Error(
 				`Cannot enable ${provider.toUpperCase()}_SSO_ENABLED: an organization SSO provider already uses the ID ${provider}. Register it with a different provider ID before enabling instance-wide sign-in.`,
 			);
@@ -28,12 +46,8 @@ export async function assertInstanceSsoConfiguration() {
 }
 
 export async function getRecoveryPasswordProviders(userId: string): Promise<InstanceSocialProvider[]> {
-	if (
-		config.runtime !== "server" ||
-		!INSTANCE_SOCIAL_PROVIDERS.some((provider) => getInstanceSsoConfig(provider).enabled)
-	) {
-		return [];
-	}
+	const providers = enabledSocialProviders();
+	if (!providers.length) return [];
 
 	const accounts = await db.query.account.findMany({
 		where: { userId },
@@ -42,10 +56,7 @@ export async function getRecoveryPasswordProviders(userId: string): Promise<Inst
 
 	if (accounts.some((account) => account.providerId === "credential" && account.password)) return [];
 
-	return INSTANCE_SOCIAL_PROVIDERS.filter(
-		(provider) =>
-			getInstanceSsoConfig(provider).enabled && accounts.some((account) => account.providerId === provider),
-	);
+	return providers.filter((provider) => accounts.some((account) => account.providerId === provider));
 }
 
 export const validateInstanceSocialUserInfo: ValidateUserInfo = async ({ user, source }) => {

@@ -47,7 +47,7 @@ export function SocialSignInButton({ provider, callbackURL = "/volumes", label }
 					aria-hidden="true"
 					width={20}
 					height={20}
-					className="size-5 shrink-0 rounded-sm"
+					className={provider === "github" ? "size-5 shrink-0 dark:invert" : "size-5 shrink-0 rounded-sm"}
 				/>
 				{label ?? `Continue with ${providerName}`}
 			</span>
