@@ -377,19 +377,29 @@ class RepositoryMutex {
 		});
 	}
 
+	private hold<E>(acquisition: Effect.Effect<AcquiredLock[], E>) {
+		return Effect.uninterruptibleMask((restore) =>
+			Effect.gen({ self: this }, function* () {
+				const locks = yield* restore(acquisition);
+				for (const lock of locks) {
+					this.held.add(lock.id);
+					yield* Effect.addFinalizer(() => this.release(lock));
+				}
+				for (const lock of locks) {
+					yield* this.heartbeat("lock", lock.id).pipe(Effect.interruptible, Effect.forkScoped);
+				}
+			}),
+		);
+	}
+
+	acquireExclusiveScoped(repositoryId: string, operation: string) {
+		return this.hold(this.acquireOne({ repositoryId, operation, type: "exclusive" }));
+	}
+
 	private async acquire<E>(acquisition: Effect.Effect<AcquiredLock[], E>, signal?: AbortSignal) {
 		signal?.throwIfAborted();
 		const scope = Scope.makeUnsafe();
-		const hold = Effect.gen({ self: this }, function* () {
-			const locks = yield* acquisition;
-			for (const lock of locks) {
-				this.held.add(lock.id);
-				yield* Scope.addFinalizer(scope, this.release(lock));
-			}
-			for (const lock of locks) {
-				yield* this.heartbeat("lock", lock.id).pipe(Effect.forkIn(scope));
-			}
-		});
+		const hold = this.hold(acquisition).pipe(Effect.provideService(Scope.Scope, scope));
 		const exit = await Effect.runPromiseExit(hold, { signal });
 		if (Exit.isFailure(exit)) {
 			await Effect.runPromise(Scope.close(scope, exit));

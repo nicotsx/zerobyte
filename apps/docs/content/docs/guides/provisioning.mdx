@@ -169,6 +169,10 @@ Each item in `repositories` uses this top-level shape:
 | `delete`          | no       | Defaults to `false`                                                                                                                |
 | `config`          | yes      | Backend-specific object. `config.backend` must match the top-level `backend` value                                                 |
 
+For S3, R2, GCS, Azure, REST and SFTP, set `allowedAgentIds` alongside `backend` to restrict repository access. For example, `"allowedAgentIds": ["local", "agent-id"]` allows the built-in agent and one enrolled machine in the same organization. Use at least one ID. Omitting the list grants access to the server and currently enrolled agents on creation and preserves existing grants on later runs. Revoking a machine blocks its access immediately. If you listed the machine explicitly, remove its ID from the file and restart Zerobyte to apply the change before deleting the machine.
+
+If the server is excluded, initialization waits for an authorized agent to connect over HTTPS without blocking startup. Set `config.isExistingRepository` to `true` when connecting to existing storage.
+
 ### Repository Shared Config Fields
 
 These fields are available inside every repository `config` object:

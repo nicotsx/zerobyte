@@ -1,3 +1,4 @@
+import { toMessage } from "~/server/utils/errors";
 import { repositoryWithAccess, replaceRepositoryAccess } from "~/server/db/repository-access";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -10,11 +11,10 @@ import {
 } from "@zerobyte/core/restic";
 import { logger } from "@zerobyte/core/node";
 import { z } from "zod";
-import { withRepositoryRestic } from "../repositories/repository-restic";
 import { executionPlanner, type SourcePlacement } from "~/server/execution/planner";
 import { Result } from "effect";
 import { isSharedRepositoryBackend } from "@zerobyte/contracts/backup-context";
-import { enrolledRepositoryAgents } from "../repositories/repository-access";
+import { enrolledRepositoryAgents, validateRepositoryAccess } from "../repositories/repository-access";
 import { db } from "~/server/db/db";
 import { repositoriesTable, volumesTable, type Repository, type VolumeInsert } from "~/server/db/schema";
 import { LOCAL_AGENT_ID } from "~/server/modules/agents/constants";
@@ -27,7 +27,6 @@ import {
 	type BackendConfig,
 } from "@zerobyte/contracts/volumes";
 import { cryptoUtils } from "~/server/utils/crypto";
-import { runEffectPromise, toMessage } from "~/server/utils/errors";
 import { generateShortId } from "~/server/utils/id";
 
 const envSecretPrefix = "env://";
@@ -37,6 +36,8 @@ const provisionedRepositorySchema = z.object({
 	id: z.string().min(1),
 	organizationId: z.string().min(1),
 	name: z.string().min(1),
+	allowedAgentIds: z.array(z.string().min(1)).min(1).optional(),
+	agentId: z.never().optional(),
 	compressionMode: z.enum(COMPRESSION_MODES).optional(),
 	autoCheckEnabled: z.boolean().default(true),
 	config: repositoryConfigSchema,
@@ -87,6 +88,13 @@ export const provisionedResourcesSchema = z
 				ctx.addIssue({
 					code: "custom",
 					message: "Repository backend does not match its config",
+					path: ["repositories"],
+				});
+			}
+			if (repository.allowedAgentIds && !isSharedRepositoryBackend(repository.backend)) {
+				ctx.addIssue({
+					code: "custom",
+					message: "Only network repositories support shared access",
 					path: ["repositories"],
 				});
 			}
@@ -166,34 +174,26 @@ const encryptProvisionedVolumeConfig = async (config: BackendConfig): Promise<Ba
 	return await mapVolumeConfigSecrets(config, sealProvisionedSecret);
 };
 
-const needsInitialization = (repository: Repository) =>
-	!repository.config.isExistingRepository && repository.status === "unknown" && repository.lastChecked === null;
-
-const initializeRepository = async (repository: Repository) => {
-	const result = await runEffectPromise(withRepositoryRestic(repository, (ops) => ops.init())).catch((error) => ({
-		success: false,
-		error,
-	}));
-	const error = result.success ? null : toMessage(result.error ?? "Repository initialization failed");
-	await db
-		.update(repositoriesTable)
-		.set({
-			status: error ? "error" : "healthy",
-			lastChecked: Date.now(),
-			lastError: error,
-			updatedAt: Date.now(),
-		})
-		.where(eq(repositoriesTable.id, repository.id));
-	if (error) logger.error(`Provisioned repository ${repository.name} failed to initialize: ${error}`);
-};
-
 const resolveProvisionedAccess = (repository: ProvisionedRepository, existing?: Repository) => {
 	if (!isSharedRepositoryBackend(repository.backend)) return [LOCAL_AGENT_ID];
+	if (repository.allowedAgentIds) {
+		validateRepositoryAccess(
+			repository.organizationId,
+			repository.backend,
+			repository.allowedAgentIds,
+			existing?.allowedAgentIds,
+		);
+		return repository.allowedAgentIds;
+	}
 	if (existing && isSharedRepositoryBackend(existing.type)) return existing.allowedAgentIds;
 	return enrolledRepositoryAgents(repository.organizationId);
 };
 
-const planProvisionedRepositories = async (repositories: ProvisionedRepository[], sources: SourcePlacement[]) => {
+const syncProvisionedRepositories = async (
+	repositories: ProvisionedRepository[],
+	sources: SourcePlacement[],
+	onSynced?: (repository: Repository) => void,
+) => {
 	const existingRepositories = await db.query.repositoriesTable.findMany({
 		...repositoryWithAccess,
 		where: { provisioningId: { isNotNull: true } },
@@ -215,10 +215,7 @@ const planProvisionedRepositories = async (repositories: ProvisionedRepository[]
 		}));
 	const plan = executionPlanner.preflight(sources, placements);
 	if (Result.isFailure(plan)) throw plan.failure;
-	return changes;
-};
 
-const syncProvisionedRepositories = async (changes: Awaited<ReturnType<typeof planProvisionedRepositories>>) => {
 	for (const { repository, provisioningId, existing, allowedAgentIds } of changes) {
 		if (repository.delete) {
 			await db.delete(repositoriesTable).where(eq(repositoriesTable.provisioningId, provisioningId));
@@ -255,12 +252,12 @@ const syncProvisionedRepositories = async (changes: Awaited<ReturnType<typeof pl
 						.returning()
 						.get();
 
-			replaceRepositoryAccess(tx, row, allowedAgentIds);
+			replaceRepositoryAccess(tx, row, allowedAgentIds, {
+				explicitlyProvisioned: repository.allowedAgentIds !== undefined,
+			});
 			return { ...row, allowedAgentIds };
 		});
-
-		if (!needsInitialization(saved)) continue;
-		await initializeRepository(saved);
+		onSynced?.(saved);
 	}
 };
 
@@ -318,7 +315,10 @@ const syncProvisionedVolumes = async (volumes: ProvisionedVolume[]) => {
 	}
 };
 
-export const prepareProvisionedVolumes = async (filePath?: string) => {
+export const syncProvisionedResources = async (
+	filePath?: string,
+	onRepositorySynced?: (repository: Repository) => void,
+) => {
 	if (!filePath) {
 		return;
 	}
@@ -335,8 +335,6 @@ export const prepareProvisionedVolumes = async (filePath?: string) => {
 						sourceKind: "managed",
 					},
 		);
-	const changes = await planProvisionedRepositories(resources.repositories, sources);
-
 	for (const repository of resources.repositories) {
 		if (!repository.delete) repository.config = await encryptProvisionedRepositoryConfig(repository.config);
 	}
@@ -346,17 +344,18 @@ export const prepareProvisionedVolumes = async (filePath?: string) => {
 		}
 	}
 
+	await syncProvisionedRepositories(resources.repositories, sources, onRepositorySynced);
 	await syncProvisionedVolumes(resources.volumes);
-	return async () => {
-		await syncProvisionedRepositories(changes);
 
-		logger.info(
-			`Synchronized ${resources.repositories.length} provisioned repositor${resources.repositories.length === 1 ? "y" : "ies"} and ${resources.volumes.length} provisioned volume${resources.volumes.length === 1 ? "" : "s"}`,
-		);
-	};
+	logger.info(
+		`Synchronized ${resources.repositories.length} provisioned repositor${resources.repositories.length === 1 ? "y" : "ies"} and ${resources.volumes.length} provisioned volume${resources.volumes.length === 1 ? "" : "s"}`,
+	);
 };
 
-export const syncProvisionedResources = async (filePath?: string) => {
-	const provisionRepositories = await prepareProvisionedVolumes(filePath);
-	await provisionRepositories?.();
+export const syncStartupResources = async (filePath?: string) => {
+	const provisioned: Repository[] = [];
+	await syncProvisionedResources(filePath, (repo) => provisioned.push(repo)).catch((error) => {
+		logger.error(`Provisioning sync failed: ${toMessage(error)}`);
+	});
+	return provisioned;
 };

@@ -10,13 +10,16 @@ const mocks = vi.hoisted(() => ({
 	stopController: vi.fn(),
 	stopListener: vi.fn(async () => undefined),
 	prepareStartup: vi.fn(async () => undefined),
-	finishStartup: vi.fn(async () => undefined),
+	initializeRepositories: vi.fn(async () => undefined),
 	activateScheduledJobs: vi.fn(async () => undefined),
 	stopScheduler: vi.fn(() => undefined),
 	drainScheduler: vi.fn(async () => undefined),
 	unmount: vi.fn(async () => undefined),
 }));
 
+vi.mock("../../repositories/initialize-pending", () => ({
+	startRepositoryInitialization: () => Effect.promise(mocks.initializeRepositories),
+}));
 vi.mock("node:child_process", () => ({ spawn: mocks.spawn }));
 vi.mock("../../../core/scheduler", () => ({
 	Scheduler: class {
@@ -40,7 +43,6 @@ vi.mock("../../agents/controller/registry", () => ({
 }));
 vi.mock("../startup", () => ({
 	prepareStartup: mocks.prepareStartup,
-	finishStartup: mocks.finishStartup,
 	activateScheduledJobs: mocks.activateScheduledJobs,
 }));
 vi.mock("../shutdown", () => ({ unmountLocalVolumes: mocks.unmount }));
@@ -90,12 +92,12 @@ test("reload during startup shares one worker and waits for readiness before sch
 	expect(state.getAgentRuntimeState().controller).toBe(original.controller);
 	expect(state.getAgentRuntimeState().hasActiveBackup("local")).toBe(true);
 	expect(mocks.prepareStartup).toHaveBeenCalledBefore(mocks.spawn);
-	expect(mocks.finishStartup).not.toHaveBeenCalled();
+	expect(mocks.initializeRepositories).not.toHaveBeenCalled();
 	expect(mocks.activateScheduledJobs).not.toHaveBeenCalled();
 
 	ready.resolve(true);
 	await Promise.all([first, second]);
-	expect(mocks.finishStartup).toHaveBeenCalledBefore(mocks.activateScheduledJobs);
+	expect(mocks.initializeRepositories).toHaveBeenCalledBefore(mocks.activateScheduledJobs);
 	expect(mocks.spawn).toHaveBeenCalledOnce();
 	expect(mocks.activateScheduledJobs).toHaveBeenCalledOnce();
 	await firstHooks.mock.calls[0]![1]();
@@ -110,7 +112,7 @@ test("failed readiness releases the worker and controller before returning", asy
 	mocks.waitForReady.mockResolvedValueOnce(false);
 	await expect(acquireApplication()).rejects.toThrow("did not become ready");
 	expect(mocks.prepareStartup).toHaveBeenCalledBefore(mocks.spawn);
-	expect(mocks.finishStartup).not.toHaveBeenCalled();
+	expect(mocks.initializeRepositories).not.toHaveBeenCalled();
 	expect(mocks.activateScheduledJobs).not.toHaveBeenCalled();
 	expect(kill).toHaveBeenCalledOnce();
 	expect(mocks.stopListener).toHaveBeenCalledOnce();

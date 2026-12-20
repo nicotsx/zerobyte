@@ -1,3 +1,4 @@
+import { startRepositoryInitialization } from "../repositories/initialize-pending";
 import { Effect, Layer, Scope } from "effect";
 import { createApplicationHost } from "../../runtime/application";
 import { getProcessSingleton } from "../../utils/process-singleton";
@@ -9,7 +10,7 @@ import { agentsService } from "../agents/agents.service";
 import { agentConnectionsLayer } from "../agents/controller/layer";
 import { makeLocalAgentSupervisor } from "../agents/local/supervisor";
 import { runMigrations } from "./migrations";
-import { activateScheduledJobs, finishStartup, prepareStartup } from "./startup";
+import { activateScheduledJobs, prepareStartup } from "./startup";
 
 const startupTask = <A>(run: () => Promise<A>) =>
 	Effect.tryPromise({ try: run, catch: (error) => (error instanceof Error ? error : new Error(String(error))) });
@@ -37,14 +38,11 @@ const createApplication = () => {
 				const scheduler = new Scheduler();
 				yield* Scope.addFinalizer(hostScope, host.cleanup(scheduler));
 
-				const provisionRepositories = yield* startupTask(() =>
-					withAgentRuntime(agents, () => prepareStartup(startedAt)),
-				);
+				const provisioned = yield* startupTask(() => withAgentRuntime(agents, () => prepareStartup(startedAt)));
 
 				const local = yield* makeLocalAgentSupervisor(host.worker);
 				yield* local.start;
-
-				yield* startupTask(() => withAgentRuntime(agents, () => finishStartup(provisionRepositories)));
+				yield* startRepositoryInitialization(agents.controller, provisioned);
 
 				yield* Effect.addFinalizer(() => Effect.sync(() => scheduler.stop()));
 				yield* startupTask(() => withAgentRuntime(agents, () => activateScheduledJobs(scheduler)));

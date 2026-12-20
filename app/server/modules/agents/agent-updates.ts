@@ -102,8 +102,11 @@ const requestUpdate = (grant: AuthorizationGrant, agentId: string, targetTag: st
 
 const ineligibleTarget = () => new ConflictError("This agent is not eligible for a remote update to this release");
 
-const maintainAgent = (identity: AgentIdentity, request: AgentMaintenanceRequest): AgentMaintenanceResponse =>
-	db.transaction(
+const maintainAgent = async (
+	identity: AgentIdentity,
+	request: AgentMaintenanceRequest,
+): Promise<AgentMaintenanceResponse> => {
+	const { response, changed } = db.transaction(
 		(tx) => {
 			if (identity.agentKind !== "remote") throw new UnauthorizedError("Invalid agent credential");
 
@@ -122,14 +125,22 @@ const maintainAgent = (identity: AgentIdentity, request: AgentMaintenanceRequest
 				nextRequestId: () => Bun.randomUUIDv7(),
 				hasActiveBackup: () => getAgentRuntimeState().hasActiveBackup(identity.agentId),
 			});
-			if (update !== agent.updateRequest) {
+			const changed = update !== agent.updateRequest;
+			if (changed) {
 				tx.update(agentsTable).set({ updateRequest: update }).where(scope).run();
 			}
 
-			return { update: presentMaintenanceUpdate(update, request.action) };
+			return {
+				response: { update: presentMaintenanceUpdate(update, request.action) },
+				changed,
+			};
 		},
 		{ behavior: "immediate" },
 	);
+
+	if (changed) await Effect.runPromise(getAgentRuntimeState().controller.signalReadiness);
+	return response;
+};
 
 const reconcileAgentUpdate = (agent: Agent, readyCapabilities?: AgentCapabilities) => {
 	const state = getAgentUpdateState(agent, getAgentUpdateTag());
