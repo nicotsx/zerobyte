@@ -209,7 +209,7 @@ describe("backup command", () => {
 			vi.spyOn(os, "tmpdir").mockReturnValue(temp);
 
 			const options = { organizationId: "org-1" };
-			const includePaths = ["ordinary", "alias/tmp/zerobyte-restic-secrets/job-123456/password"];
+			const includePaths = ["ordinary", "alias/tmp/zerobyte-restic-secrets-Ab1234/password"];
 
 			await expect(runBackup(config, path.join(source, "alias/tmp"), options, mockDeps)).rejects.toThrow(
 				"runtime secrets",
@@ -485,39 +485,42 @@ describe("backup command", () => {
 			}
 		};
 
-		test("removes the directory when writing the selection file fails", async () => {
+		test.each(["include.raw", "exclude.txt"])("cleans up the job directory when writing %s fails", async (name) => {
 			setup();
-			const write = vi.spyOn(fs, "writeFile").mockRejectedValueOnce(new Error("write failed"));
+			const writeFile = fs.writeFile;
+			let failedFile: string | undefined;
+			vi.spyOn(fs, "writeFile").mockImplementation(async (file, ...args) => {
+				if (typeof file === "string" && path.basename(file) === name) {
+					failedFile = file;
+					throw new Error("write failed");
+				}
+				return writeFile(file, ...args);
+			});
 
 			const error = await runBackupError(config, "/mnt/data", options, mockDeps);
 
 			expect(error.message).toBe("write failed");
-			const file = write.mock.calls[0]![0] as string;
-			expect(path.basename(file)).toBe("include.raw");
-			await expect(fs.stat(path.dirname(file))).rejects.toMatchObject({ code: "ENOENT" });
+			await expect(fs.stat(path.dirname(failedFile!))).rejects.toMatchObject({ code: "ENOENT" });
 		});
 
-		test.each(["success", "spawn failure"])(
-			"removes selection and password directories after %s",
-			async (outcome) => {
-				let files: string[] = [];
-				setup({
-					onSpawnCall: async (params) => {
-						files = getFiles(params);
-						await Promise.all(files.map((file) => fs.access(file)));
-						if (outcome === "spawn failure") throw new Error("spawn failed");
-					},
-				});
+		test.each(["success", "spawn failure"])("removes the job directory after %s", async (outcome) => {
+			let files: string[] = [];
+			setup({
+				onSpawnCall: async (params) => {
+					files = getFiles(params);
+					await Promise.all(files.map((file) => fs.access(file)));
+					if (outcome === "spawn failure") throw new Error("spawn failed");
+				},
+			});
 
-				const result = runBackup(config, "/mnt/data", options, mockDeps);
-				if (outcome === "spawn failure") {
-					await expect(result).rejects.toThrow("spawn failed");
-				} else {
-					await expect(result).resolves.toMatchObject({ exitCode: 0 });
-				}
-				await expectRemoved(files);
-			},
-		);
+			const result = runBackup(config, "/mnt/data", options, mockDeps);
+			if (outcome === "spawn failure") {
+				await expect(result).rejects.toThrow("spawn failed");
+			} else {
+				await expect(result).resolves.toMatchObject({ exitCode: 0 });
+			}
+			await expectRemoved(files);
+		});
 
 		test("waits for the interrupted process to close before removing its files", async () => {
 			const controller = new AbortController();

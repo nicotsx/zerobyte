@@ -220,7 +220,7 @@ test("protects private targets without widening an empty pattern selection to th
 	const source = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "selection-private-")));
 	onTestFinished(() => fs.rmSync(source, { recursive: true, force: true }));
 	const temp = path.join(source, "tmp");
-	const secret = path.join(temp, "zerobyte-restic-secrets", "job", "key");
+	const secret = path.join(temp, "zerobyte-restic-secrets-Ab1234", "key");
 	const ordinary = path.join(temp, "ordinary");
 	fs.mkdirSync(path.dirname(secret), { recursive: true });
 	fs.writeFileSync(secret, "fixture");
@@ -240,11 +240,12 @@ test("protects private targets without widening an empty pattern selection to th
 		expect(targets.map((target) => path.resolve(target))).toEqual([temp]);
 	}
 
-	for (const target of [legacy, secret]) {
-		await expect(select({ includePaths: [path.relative(source, target)] })).rejects.toThrow("runtime secrets");
-	}
-	await expect(select({ includePatterns: ["tmp/*"] })).resolves.toMatchObject({ targets: [ordinary] });
-	await expect(select({ includePatterns: ["tmp/*/*/key"] })).rejects.toThrow("No trusted backup target");
+	await expect(select({ includePaths: [path.relative(source, secret)] })).rejects.toThrow("runtime secrets");
+	await expect(select({ includePaths: [path.relative(source, legacy)] })).resolves.toMatchObject({
+		targets: [legacy],
+	});
+	await expect(select({ includePatterns: ["tmp/*"] })).resolves.toMatchObject({ targets: [ordinary, legacy] });
+	await expect(select({ includePatterns: ["tmp/*/key"] })).rejects.toThrow("No trusted backup target");
 
 	fs.symlinkSync(path.dirname(secret), path.join(source, "alias"), "dir");
 	await expect(select({ includePaths: ["alias/key"] })).rejects.toThrow("runtime secrets");

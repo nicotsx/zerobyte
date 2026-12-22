@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -12,7 +13,9 @@ test("backups omit runtime secrets without hiding identically named user data", 
 	onTestFinished(() => fs.rm(workspace, { recursive: true, force: true }));
 
 	const source = path.join(await fs.realpath(workspace), "source");
-	const temp = path.join(source, "temporary files [1]");
+	const parent = path.join(source, "temporary files [1] $HOME");
+	const temp = path.join(parent, "tmp");
+	const upper = path.join(parent, "TMP");
 	await fs.mkdir(temp, { recursive: true });
 	const tmpdir = vi.spyOn(os, "tmpdir").mockReturnValue(temp);
 	onTestFinished(() => {
@@ -28,28 +31,48 @@ test("backups omit runtime secrets without hiding identically named user data", 
 	const other = await buildEnv({ ...repo, cacert: "test certificate" }, "second", deps);
 	onTestFinished(() => cleanupTemporaryKeys(other, deps));
 
-	const legacy = "zerobyte-restic-Ab1234/zerobyte-pass-0123456789abcdef.txt";
-	const otherFiles = [
-		"zerobyte-restic-secrets-backup/report.pdf",
-		"zerobyte-restic-secrets/job-123456/password",
-		legacy,
+	const job = other._RUNTIME_SECRETS_DIR!;
+	const jobName = path.basename(job);
+	const caseInsensitive = existsSync(upper);
+	const userFiles = [
+		path.join(temp, "keep.txt"),
+		path.join(temp, "zerobyte-restic-Ab1234", "report.pdf"),
+		path.join(source, jobName, "report.pdf"),
 	];
-	const tempDir = path.relative(source, temp);
-	const selectedFiles = [path.join(tempDir, "keep.txt"), ...otherFiles];
-	const userFiles = selectedFiles.map((file) => path.join(source, file));
-	for (const file of [...userFiles, path.join(temp, legacy), path.join(other._RUNTIME_SECRETS_DIR!, "new-secret")]) {
+	if (caseInsensitive) {
+		const alternate = path.join(upper, jobName.toUpperCase(), "PASSWORD");
+		expect(await fs.realpath(alternate)).toBe(other.RESTIC_PASSWORD_FILE!);
+		await expect(
+			Effect.runPromise(
+				restic.backup(repo, source, { ...options, includePaths: [path.relative(source, alternate)] }),
+			),
+		).rejects.toThrow("runtime secrets");
+	} else {
+		userFiles.push(path.join(upper, jobName, "report.pdf"));
+		userFiles.push(path.join(temp, jobName.toUpperCase(), "report.pdf"));
+	}
+
+	for (const file of userFiles) {
 		await fs.mkdir(path.dirname(file), { recursive: true });
 		await fs.writeFile(file, "fixture");
 	}
+	await fs.writeFile(path.join(job, "new-secret"), "fixture");
 
-	for (const includePaths of [undefined, selectedFiles, [tempDir + "/", ...otherFiles]]) {
+	const selectedTemp = path.relative(source, caseInsensitive ? upper : temp);
+	const tempFiles = userFiles.filter((file) => file.startsWith(temp + path.sep));
+	const selections = [
+		{ includePaths: undefined, expected: userFiles },
+		{ includePaths: userFiles.map((file) => path.relative(source, file)), expected: userFiles },
+		{ includePaths: [selectedTemp + "/"], expected: tempFiles },
+	];
+
+	for (const { includePaths, expected } of selections) {
 		const backup = await Effect.runPromise(
-			restic.backup(repo, source, { ...options, includePaths, exclude: ["!**"] }),
+			restic.backup(repo, source, { ...options, includePaths, exclude: ["!**", "!**/password"] }),
 		);
+		expect(backup.exitCode).toBe(0);
 		const snapshot = await Effect.runPromise(restic.ls(repo, backup.result!.snapshot_id!, undefined, options));
 		const files = snapshot.nodes.filter((node) => node.type === "file").map((node) => node.path);
-		expect(files).toEqual(expect.arrayContaining(userFiles));
-		expect(files).not.toContain(path.join(temp, legacy));
-		expect(files.filter((file) => file.startsWith(path.join(temp, "zerobyte-restic-secrets")))).toEqual([]);
+		expect(files.sort()).toEqual([...expected].sort());
 	}
 });

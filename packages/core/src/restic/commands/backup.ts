@@ -1,5 +1,4 @@
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { Data, Effect } from "effect";
 import type { CompressionMode, RepositoryConfig } from "../schemas";
@@ -24,18 +23,10 @@ class ResticBackupCommandError extends Data.TaggedError("ResticBackupCommandErro
 const backupError = (cause: unknown) =>
 	isResticError(cause) ? cause : new ResticBackupCommandError({ cause, message: toMessage(cause) });
 
-const writeSelectionFile = (prefix: string, filename: string, contents: string) =>
-	Effect.gen(function* () {
-		const dir = yield* Effect.acquireRelease(
-			Effect.tryPromise({ try: () => fs.mkdtemp(path.join(os.tmpdir(), prefix)), catch: backupError }),
-			(dir) => Effect.promise(() => fs.rm(dir, { recursive: true, force: true }).catch(() => {})),
-		);
-		const file = path.join(dir, filename);
-		yield* Effect.tryPromise({ try: () => fs.writeFile(file, contents), catch: backupError }).pipe(
-			Effect.uninterruptible,
-		);
-		return file;
-	});
+const writeSelectionFile = (file: string, contents: string) =>
+	Effect.tryPromise({ try: () => fs.writeFile(file, contents, { mode: 0o600 }), catch: backupError }).pipe(
+		Effect.uninterruptible,
+	);
 
 const spawnBackup = (params: SafeSpawnParamsLines) =>
 	Effect.callback<SpawnResult, ReturnType<typeof backupError>>((resume, signal) => {
@@ -50,7 +41,7 @@ const spawnBackup = (params: SafeSpawnParamsLines) =>
 
 export const backup = (
 	config: RepositoryConfig,
-	source: string,
+	sourcePath: string,
 	options: {
 		organizationId: string;
 		exclude?: string[];
@@ -87,41 +78,19 @@ export const backup = (
 				}
 			}
 
-			const { targets, mandatoryExcludes } = yield* Effect.tryPromise({
+			const { source, targets, mandatoryExclude } = yield* Effect.tryPromise({
 				try: (signal) =>
 					resolveBackupTargets(
 						options,
-						source,
+						sourcePath,
 						options.containmentRootPath,
 						options.signal ? AbortSignal.any([options.signal, signal]) : signal,
 					),
 				catch: backupError,
 			});
 
-			if (targets.length > 0) {
-				const rawIncludeFile = yield* writeSelectionFile(
-					"zerobyte-restic-include-raw-",
-					"include.raw",
-					`${targets.join("\0")}\0`,
-				);
-				args.push("--files-from-raw", rawIncludeFile);
-			}
-
-			for (const pattern of mandatoryExcludes) {
-				args.push("--iexclude", pattern);
-			}
-
 			for (const pattern of deps.defaultExcludes) {
 				args.push("--exclude", pattern);
-			}
-
-			if (options.exclude?.length) {
-				const excludeFile = yield* writeSelectionFile(
-					"zerobyte-restic-exclude-",
-					"exclude.txt",
-					options.exclude.join("\n"),
-				);
-				args.push("--exclude-file", excludeFile);
 			}
 
 			if (options.excludeIfPresent?.length) {
@@ -145,6 +114,18 @@ export const backup = (
 				Effect.tryPromise({ try: () => buildEnv(config, options.organizationId, deps), catch: backupError }),
 				(env) => Effect.promise(() => cleanupTemporaryKeys(env, deps)),
 			);
+
+			const jobDir = env._RUNTIME_SECRETS_DIR!;
+			if (targets.length > 0) {
+				const includeFile = path.join(jobDir, "include.raw");
+				yield* writeSelectionFile(includeFile, `${targets.join("\0")}\0`);
+				args.push("--files-from-raw", includeFile);
+			}
+
+			const excludeFile = path.join(jobDir, "exclude.txt");
+			yield* writeSelectionFile(excludeFile, [...(options.exclude ?? []), mandatoryExclude].join("\n"));
+			args.push("--exclude-file", excludeFile);
+
 			addCommonArgs(args, env, config);
 
 			if (targets.length === 0) {

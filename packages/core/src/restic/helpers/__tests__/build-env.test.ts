@@ -76,7 +76,7 @@ describe("buildEnv", () => {
 	});
 
 	describe("runtime directory", () => {
-		test("isolates jobs under a private root", async () => {
+		test("gives each job a private directory directly under the system temp directory", async () => {
 			const temp = await isolateTempDir();
 			const config = { backend: "local" as const, path: "/tmp/repo" };
 			const [first, second] = await Promise.all([
@@ -84,31 +84,13 @@ describe("buildEnv", () => {
 				buildEnv(config, "second", makeDeps()),
 			]);
 
-			const root = path.join(await fs.realpath(temp), "zerobyte-restic-secrets");
-			expect(path.dirname(first._RUNTIME_SECRETS_DIR!)).toBe(root);
-			expect(path.dirname(second._RUNTIME_SECRETS_DIR!)).toBe(root);
 			expect(first._RUNTIME_SECRETS_DIR).not.toBe(second._RUNTIME_SECRETS_DIR);
-			if (process.platform !== "win32") expect((await fs.stat(root)).mode & 0o777).toBe(0o700);
+			for (const env of [first, second]) {
+				const dir = env._RUNTIME_SECRETS_DIR!;
+				expect(path.dirname(dir)).toBe(await fs.realpath(temp));
+				if (process.platform !== "win32") expect((await fs.stat(dir)).mode & 0o777).toBe(0o700);
+			}
 		});
-
-		test.skipIf(process.platform === "win32").each(["symlink", "public directory"])(
-			"refuses a pre-existing %s as the private root",
-			async (kind) => {
-				const temp = await isolateTempDir();
-				const root = path.join(temp, "zerobyte-restic-secrets");
-				if (kind === "symlink") {
-					await fs.symlink(temp, root);
-				} else {
-					await fs.mkdir(root);
-					await fs.chmod(root, 0o755);
-				}
-
-				await expect(buildEnvForTest({ backend: "local", path: "/tmp/repo" }, "first")).rejects.toThrow(
-					"private directory",
-				);
-				expect(await fs.readdir(temp)).toEqual(["zerobyte-restic-secrets"]);
-			},
-		);
 	});
 
 	describe("password resolution", () => {
@@ -190,7 +172,7 @@ describe("buildEnv", () => {
 				),
 			).rejects.toThrow("failed to resolve access key");
 
-			expect(await fs.readdir(path.join(root, "zerobyte-restic-secrets"))).toEqual([]);
+			expect(await fs.readdir(root)).toEqual([]);
 		});
 
 		test("throws when getOrganizationResticPassword throws (no password configured)", async () => {
