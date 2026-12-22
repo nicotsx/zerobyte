@@ -5,7 +5,7 @@ import { getMountForPath } from "../fs";
 const executeMountCommand = async (
 	command: string,
 	args: string[],
-	options?: { input?: string; env?: NodeJS.ProcessEnv; verbose?: boolean },
+	options?: { input?: string; verbose?: boolean },
 ): Promise<void> => {
 	const shouldBeVerbose = process.env.LOG_LEVEL === "debug" || process.env.NODE_ENV !== "production";
 	const hasVerboseFlag = args.some((arg) => arg === "-v" || arg.startsWith("-vv"));
@@ -16,7 +16,6 @@ const executeMountCommand = async (
 		command,
 		args: effectiveArgs,
 		input: options?.input,
-		env: options?.env,
 		timeout: 10000,
 	});
 	const stdout = result.stdout.toString().trim();
@@ -34,8 +33,7 @@ const executeMountCommand = async (
 	throw new Error(`Mount command failed with exit code ${result.exitCode}: ${stderr || stdout || "unknown error"}`);
 };
 
-export const executeMount = (args: string[], env?: NodeJS.ProcessEnv): Promise<void> =>
-	executeMountCommand("mount", args, { verbose: true, env });
+export const executeMount = (args: string[]): Promise<void> => executeMountCommand("mount", args, { verbose: true });
 
 export const executeDavfsMount = (args: string[], password: string): Promise<void> =>
 	executeMountCommand("mount.davfs", args, { input: `${password}\n` });

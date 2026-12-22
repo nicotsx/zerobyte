@@ -84,7 +84,7 @@ services:
       context: ./smb
     environment:
       SMB_USER: "zerobyte-smb"
-      SMB_PASSWORD: "zerobyte-smb-password"
+      SMB_PASSWORD: 'zb%=\/! space'
       SMB_SHARE: "zerobyte-integration"
     healthcheck:
       test:
@@ -93,7 +93,7 @@ services:
           "smbclient",
           "//localhost/zerobyte-integration",
           "-U",
-          "zerobyte-smb%zerobyte-smb-password",
+          'zerobyte-smb%zb%=\/! space',
           "-c",
           "get case-a/hello.txt /tmp/zerobyte-smb-healthcheck.txt",
         ]
