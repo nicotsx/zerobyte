@@ -4,7 +4,7 @@ export const SMB_HOST = "smb";
 export const SMB_PORT = 445;
 export const SMB_SHARE = "zerobyte-integration";
 export const SMB_USERNAME = "zerobyte-smb";
-export const SMB_PASSWORD = "zerobyte-smb-password";
+export const SMB_PASSWORD = "zb%=\\/! space";
 
 export const buildSmbVolumeConfig = (): BackendConfig => ({
 	backend: "smb",
