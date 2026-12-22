@@ -1,13 +1,13 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import type { BackendConfig } from "@zerobyte/contracts/volumes";
-import { logger } from "@zerobyte/core/node";
+import { logger, safeExec } from "@zerobyte/core/node";
 import { toMessage } from "@zerobyte/core/utils";
 import { OPERATION_TIMEOUT } from "../constants";
 import { withMountChangeTimeout, withTimeout } from "../timeout";
 import { getMountForPath } from "../fs";
 import type { VolumeBackend } from "../types";
-import { assertMounted, executeMount, executeUnmount } from "./utils";
+import { assertMounted, executeUnmount } from "./utils";
 
 const isUnsupportedAclMountOptionError = (message: string) =>
 	/invalid argument|unknown mount option|unrecognized mount option|bad option/i.test(message);
@@ -69,6 +69,43 @@ const unmount = async (mountPath: string) => {
 	}
 };
 
+const mountShare = async (source: string, mountPath: string, options: string, password: string) => {
+	const deadline = Date.now() + OPERATION_TIMEOUT;
+	const result = await safeExec({
+		command: "mount",
+		args: ["-t", "cifs", "-o", options, source, mountPath],
+		env: { PASSWD: password },
+		timeout: OPERATION_TIMEOUT,
+	});
+	if (result.exitCode === 0) return;
+
+	const error = result.stderr.trim() || result.stdout.trim();
+	const isCapabilityError = error.split("\n").includes("Unable to apply new capability set.");
+
+	if (!isCapabilityError) {
+		throw new Error(`Mount command failed with exit code ${result.exitCode}: ${error || "unknown error"}`);
+	}
+
+	if (password.includes(",")) {
+		throw new Error(
+			"SMB passwords containing commas require mount.cifs. In Docker, add DAC_READ_SEARCH to cap_add.",
+		);
+	}
+
+	const remaining = deadline - Date.now();
+	if (remaining <= 0) throw new Error("SMB mount timed out");
+
+	const retry = await safeExec({
+		command: "mount",
+		args: ["-i", "-t", "cifs", "-o", `${options},password=${password}`, source, mountPath],
+		timeout: remaining,
+	});
+	if (retry.timedOut) throw new Error("SMB mount timed out");
+	if (retry.exitCode !== 0) {
+		throw new Error(`Direct SMB mount failed with exit code ${retry.exitCode}. Check the share and credentials.`);
+	}
+};
+
 const mount = async (config: BackendConfig, mountPath: string) => {
 	logger.debug(`Mounting SMB volume ${mountPath}...`);
 
@@ -111,13 +148,12 @@ const mount = async (config: BackendConfig, mountPath: string) => {
 		if (config.readOnly) options.push("ro");
 
 		const source = `//${config.server}/${config.share}`;
-		const args = ["-t", "cifs", "-o", options.join(","), source, mountPath];
 
 		logger.debug(`Mounting SMB volume ${mountPath}...`);
 		logger.info(`Executing SMB mount for ${source} at ${mountPath}`);
 
 		try {
-			await executeMount(args, { PASSWD: password });
+			await mountShare(source, mountPath, options.join(","), password);
 		} catch (error) {
 			const message = toSmbMountError(error, usingContainerMapping);
 			logger.error(`SMB mount failed: ${message}`);
