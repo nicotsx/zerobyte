@@ -2,6 +2,8 @@ import path from "node:path";
 
 type BackupOptions = {
 	oneFileSystem: boolean;
+	includePaths?: string[] | null;
+	includePatterns?: string[] | null;
 	excludePatterns?: string[] | null;
 	excludeIfPresent?: string[] | null;
 	customResticParams?: string[] | null;
@@ -28,6 +30,8 @@ export const createBackupOptions = (
 	tags: [params.scheduleId],
 	oneFileSystem: params.options.oneFileSystem,
 	signal,
+	includePaths: params.options.includePaths,
+	includePatterns: params.options.includePatterns,
 	exclude: params.options.excludePatterns?.map((pattern) => processBackupPattern(pattern, volumePath)) ?? undefined,
 	excludeIfPresent: params.options.excludeIfPresent ?? undefined,
 	customResticParams: params.options.customResticParams ?? [],

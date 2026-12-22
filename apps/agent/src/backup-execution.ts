@@ -2,7 +2,7 @@ import { Effect } from "effect";
 import type { BackupRunPayload } from "@zerobyte/contracts/agent-protocol";
 import { createBackupOptions } from "@zerobyte/core/backup-hooks";
 import type { ResticBackupProgressDto } from "@zerobyte/core/restic";
-import { createRestic, resolveBackupTargets } from "@zerobyte/core/restic/server";
+import { createRestic } from "@zerobyte/core/restic/server";
 import { isResticError, ResticError } from "@zerobyte/core/restic";
 import { logger } from "@zerobyte/core/node";
 import { toErrorDetails } from "@zerobyte/core/utils";
@@ -57,21 +57,10 @@ export const prepareBackupExecution = (
 				sourcePath: normalizeTrustedRelativePath(payload.source.relativePath),
 				runBackup: () =>
 					Effect.gen(function* () {
-						const includePaths = yield* Effect.tryPromise({
-							try: () =>
-								resolveBackupTargets(
-									payload.options,
-									source.canonicalPath,
-									source.containmentRootPath,
-									signal,
-								),
-							catch: (error) => error,
-						});
-
 						const result = yield* restic.backup(repositoryConfig, source.canonicalPath, {
 							...options,
 							organizationId: payload.organizationId,
-							includePaths,
+							containmentRootPath: source.containmentRootPath,
 							onProgress: (progress) =>
 								onProgress({
 									...progress,

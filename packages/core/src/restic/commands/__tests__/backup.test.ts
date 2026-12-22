@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { Effect } from "effect";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import * as spawnModule from "../../../node/spawn";
 import { ResticError } from "../../error";
@@ -122,7 +123,7 @@ describe("backup command", () => {
 		});
 
 		test("writes literal include paths to a raw file instead of passing the source path directly", async () => {
-			const literalDir = "/mnt/data/movies [1]";
+			const literalDir = "movies [1]";
 			let rawIncludeContent = "";
 			const { getArgs, hasFlag } = setup({
 				onSpawnCall: async (params) => {
@@ -147,12 +148,12 @@ describe("backup command", () => {
 			expect(hasFlag("--files-from-raw")).toBe(true);
 			expect(hasFlag("--files-from")).toBe(false);
 			expect(getArgs()).not.toContain("/mnt/data");
-			expect(rawIncludeContent).toBe(`${literalDir}\0`);
+			expect(rawIncludeContent).toBe(`${path.join("/mnt/data", literalDir)}\0`);
 		});
 
 		test("writes raw include paths containing line breaks as single entries", async () => {
-			const lineBreakDir = "/mnt/data/photos\n2026";
-			const carriageReturnDir = "/mnt/data/photos\r2025";
+			const lineBreakDir = "photos\n2026";
+			const carriageReturnDir = "photos\r2025";
 			let rawIncludeContent = "";
 			setup({
 				onSpawnCall: async (params) => {
@@ -174,7 +175,9 @@ describe("backup command", () => {
 				mockDeps,
 			);
 
-			expect(rawIncludeContent).toBe(`${lineBreakDir}\0${carriageReturnDir}\0`);
+			expect(rawIncludeContent).toBe(
+				`${path.join("/mnt/data", lineBreakDir)}\0${path.join("/mnt/data", carriageReturnDir)}\0`,
+			);
 		});
 
 		test("rejects unsupported characters before writing raw include files", async () => {
@@ -185,12 +188,35 @@ describe("backup command", () => {
 				"/mnt/data",
 				{
 					organizationId: "org-1",
-					includePaths: ["/mnt/data/safe\0/etc/passwd"],
+					includePaths: ["safe\0/etc/passwd"],
 				},
 				mockDeps,
 			);
 
-			expect(String(error.message)).toContain("includePaths contains an unsupported path character");
+			expect(String(error.message)).toContain("Include path contains an unsupported path character");
+			expect(getArgs()).toEqual([]);
+		});
+
+		test("rejects private sources and targets through intermediate symlinks before starting Restic", async ({
+			onTestFinished,
+		}) => {
+			const { getArgs } = setup();
+			const source = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "backup-source-")));
+			onTestFinished(() => fs.rm(source, { recursive: true, force: true }));
+			const temp = path.join(source, "tmp");
+			await fs.mkdir(temp);
+			await fs.symlink(source, path.join(source, "alias"), "dir");
+			vi.spyOn(os, "tmpdir").mockReturnValue(temp);
+
+			const options = { organizationId: "org-1" };
+			const includePaths = ["ordinary", "alias/tmp/zerobyte-restic-secrets/job-123456/password"];
+
+			await expect(runBackup(config, path.join(source, "alias/tmp"), options, mockDeps)).rejects.toThrow(
+				"runtime secrets",
+			);
+			await expect(runBackup(config, source, { ...options, includePaths }, mockDeps)).rejects.toThrow(
+				"runtime secrets",
+			);
 			expect(getArgs()).toEqual([]);
 		});
 
@@ -442,7 +468,7 @@ describe("backup command", () => {
 	describe("temporary backup files", () => {
 		const options = {
 			organizationId: "org-1",
-			includePaths: ["/mnt/data/a"],
+			includePaths: ["a"],
 			exclude: ["*.tmp"],
 		};
 

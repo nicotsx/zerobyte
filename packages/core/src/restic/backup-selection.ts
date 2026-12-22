@@ -2,6 +2,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { resolveRealPath } from "../filesystem/realpath.js";
 import { hasPathListSeparator } from "../utils/index.js";
+import { runtimeSecretPaths } from "./helpers/runtime-secrets";
 
 type PatternToken =
 	| { kind: "star" }
@@ -259,14 +260,14 @@ const expandPattern = async (sourcePath: string, relativePattern: string, signal
 
 const isMissingPathError = (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT";
 
-const resolveExistingAncestor = async (targetPath: string, signal: AbortSignal) => {
-	let candidatePath = targetPath;
+const resolvePathWithMissingParts = async (targetPath: string, signal: AbortSignal) => {
+	let candidatePath = path.resolve(targetPath);
 	while (true) {
 		signal.throwIfAborted();
 		try {
 			const resolvedPath = await resolveRealPath(candidatePath);
 			signal.throwIfAborted();
-			return resolvedPath;
+			return path.join(resolvedPath, path.relative(candidatePath, targetPath));
 		} catch (error) {
 			signal.throwIfAborted();
 			if (!isMissingPathError(error)) {
@@ -282,7 +283,12 @@ const resolveExistingAncestor = async (targetPath: string, signal: AbortSignal) 
 	}
 };
 
-const assertContainedTarget = async (targetPath: string, containmentRootPath: string, signal: AbortSignal) => {
+const resolveContainedTarget = async (
+	targetPath: string,
+	containmentRootPath: string | undefined,
+	secretsRoot: string,
+	signal: AbortSignal,
+) => {
 	let resolvedTargetPath: string;
 	let targetStats: Awaited<ReturnType<typeof fs.lstat>> | undefined;
 	try {
@@ -294,14 +300,24 @@ const assertContainedTarget = async (targetPath: string, containmentRootPath: st
 	}
 	signal.throwIfAborted();
 	if (targetStats?.isSymbolicLink()) {
-		resolvedTargetPath = await resolveExistingAncestor(path.dirname(targetPath), signal);
+		const parent = await resolvePathWithMissingParts(path.dirname(targetPath), signal);
+		resolvedTargetPath = path.join(parent, path.basename(targetPath));
 	} else {
-		resolvedTargetPath = await resolveExistingAncestor(targetPath, signal);
+		resolvedTargetPath = await resolvePathWithMissingParts(targetPath, signal);
 	}
 
-	if (!isInsideRoot(containmentRootPath, resolvedTargetPath)) {
+	if (containmentRootPath !== undefined && !isInsideRoot(containmentRootPath, resolvedTargetPath)) {
 		throw new Error("Trusted backup selection escapes its configured root");
 	}
+
+	if (
+		targetStats?.isDirectory() &&
+		path.relative(resolvedTargetPath, targetPath) !== "" &&
+		isInsideRoot(resolvedTargetPath, secretsRoot)
+	) {
+		throw new Error("Cannot back up an alias of the Restic runtime secrets directory or its ancestors");
+	}
+	return resolvedTargetPath;
 };
 
 const normalizeSelectionPath = (entry: string, sourcePath: string, format: "raw" | "text") => {
@@ -335,43 +351,52 @@ export const resolveBackupTargets = async (
 		includePatterns?: string[] | null;
 	},
 	sourcePath: string,
-	containmentRootPath: string,
+	containmentRootPath: string | undefined,
 	signal: AbortSignal,
-): Promise<string[]> => {
-	const includePaths = (options.includePaths ?? []).map((entry) =>
-		path.join(sourcePath, normalizeSelectionPath(entry, sourcePath, "raw")),
-	);
-	const includePatterns = options.includePatterns ?? [];
-	const expandedPatterns: string[] = [];
+) => {
+	signal.throwIfAborted();
+	const secrets = await runtimeSecretPaths();
+	const resolvedSource = await resolveContainedTarget(sourcePath, containmentRootPath, secrets.root, signal);
+	if (secrets.contains(resolvedSource)) throw new Error("Cannot back up Restic runtime secrets");
 
+	const isPrivate = async (target: string) => {
+		const resolved = await resolveContainedTarget(
+			target,
+			containmentRootPath ?? resolvedSource,
+			secrets.root,
+			signal,
+		);
+		return secrets.contains(resolved);
+	};
+
+	const targets: string[] = [];
+	for (const entry of options.includePaths ?? []) {
+		signal.throwIfAborted();
+		const target = path.join(sourcePath, normalizeSelectionPath(entry, sourcePath, "raw"));
+		if (await isPrivate(target)) throw new Error("Cannot back up Restic runtime secrets");
+		targets.push(target);
+		await yieldAfterBatch(targets.length, signal);
+	}
+
+	const includePatterns = options.includePatterns ?? [];
 	for (const pattern of includePatterns) {
 		signal.throwIfAborted();
 		const negated = pattern.startsWith("!");
 		const relativePattern = normalizeSelectionPath(negated ? pattern.slice(1) : pattern, sourcePath, "text");
-		if (negated) {
-			continue;
-		}
+		if (negated) continue;
 
 		const matches = await expandPattern(sourcePath, relativePattern, signal);
 		for (let index = 0; index < matches.length; index += 1) {
-			const matchedPath = matches[index]!;
-			expandedPatterns.push(matchedPath);
-			const processedPaths = index + 1;
-			await yieldAfterBatch(processedPaths, signal);
+			signal.throwIfAborted();
+			const target = matches[index]!;
+			if (!(await isPrivate(target))) targets.push(target);
+			await yieldAfterBatch(index + 1, signal);
 		}
 	}
+
 	signal.throwIfAborted();
-	const selectedPaths = [...includePaths, ...expandedPatterns];
-	if (includePatterns.length > 0 && selectedPaths.length === 0) {
+	if (includePatterns.length > 0 && targets.length === 0) {
 		throw new Error("No trusted backup target matches the include patterns");
 	}
-	for (let index = 0; index < selectedPaths.length; index += 1) {
-		signal.throwIfAborted();
-		const selectedPath = selectedPaths[index]!;
-		await assertContainedTarget(selectedPath, containmentRootPath, signal);
-		const processedPaths = index + 1;
-		await yieldAfterBatch(processedPaths, signal);
-	}
-
-	return selectedPaths;
+	return { targets, mandatoryExcludes: secrets.excludes };
 };

@@ -5,6 +5,7 @@ import { Data, Effect } from "effect";
 import type { CompressionMode, RepositoryConfig } from "../schemas";
 import { type ResticBackupProgressDto, resticBackupOutputSchema, resticBackupProgressSchema } from "../restic-dto";
 import { addCommonArgs } from "../helpers/add-common-args";
+import { resolveBackupTargets } from "../backup-selection";
 import { buildEnv } from "../helpers/build-env";
 import { buildRepoUrl } from "../helpers/build-repo-url";
 import { cleanupTemporaryKeys } from "../helpers/cleanup-temporary-keys";
@@ -13,7 +14,7 @@ import { createResticError, isResticError } from "../error";
 import type { SafeSpawnParamsLines, SpawnResult } from "../../node/spawn";
 import { logger, safeSpawn } from "../../node";
 import type { ResticDeps } from "../types";
-import { hasPathListSeparator, toMessage } from "../../utils";
+import { toMessage } from "../../utils";
 
 class ResticBackupCommandError extends Data.TaggedError("ResticBackupCommandError")<{
 	cause: unknown;
@@ -54,7 +55,9 @@ export const backup = (
 		organizationId: string;
 		exclude?: string[];
 		excludeIfPresent?: string[];
-		includePaths?: string[];
+		containmentRootPath?: string;
+		includePaths?: string[] | null;
+		includePatterns?: string[] | null;
 		tags?: string[];
 		oneFileSystem?: boolean;
 		compressionMode?: CompressionMode;
@@ -84,30 +87,39 @@ export const backup = (
 				}
 			}
 
-			const { includePaths, exclude } = options;
-			if (includePaths?.length) {
-				if (includePaths.some((entry) => hasPathListSeparator(entry, "raw"))) {
-					return yield* Effect.fail(
-						backupError(new Error("includePaths contains an unsupported path character")),
-					);
-				}
+			const { targets, mandatoryExcludes } = yield* Effect.tryPromise({
+				try: (signal) =>
+					resolveBackupTargets(
+						options,
+						source,
+						options.containmentRootPath,
+						options.signal ? AbortSignal.any([options.signal, signal]) : signal,
+					),
+				catch: backupError,
+			});
+
+			if (targets.length > 0) {
 				const rawIncludeFile = yield* writeSelectionFile(
 					"zerobyte-restic-include-raw-",
 					"include.raw",
-					`${includePaths.join("\0")}\0`,
+					`${targets.join("\0")}\0`,
 				);
 				args.push("--files-from-raw", rawIncludeFile);
+			}
+
+			for (const pattern of mandatoryExcludes) {
+				args.push("--iexclude", pattern);
 			}
 
 			for (const pattern of deps.defaultExcludes) {
 				args.push("--exclude", pattern);
 			}
 
-			if (exclude?.length) {
+			if (options.exclude?.length) {
 				const excludeFile = yield* writeSelectionFile(
 					"zerobyte-restic-exclude-",
 					"exclude.txt",
-					exclude.join("\n"),
+					options.exclude.join("\n"),
 				);
 				args.push("--exclude-file", excludeFile);
 			}
@@ -135,7 +147,7 @@ export const backup = (
 			);
 			addCommonArgs(args, env, config);
 
-			if (!includePaths?.length) {
+			if (targets.length === 0) {
 				args.push("--", source);
 			}
 

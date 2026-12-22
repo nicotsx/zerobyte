@@ -1,25 +1,10 @@
-import crypto from "node:crypto";
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import type { ResticDeps, ResticEnv } from "../types";
 import type { RepositoryConfig } from "../schemas";
 import { logger } from "../../node";
 import { FILE_MODES, writeFileWithMode } from "../../node/fs.js";
-
-const createRuntimeSecretsDir = async () => {
-	const runtimeSecretsDir = await fs.mkdtemp(path.join(os.tmpdir(), "zerobyte-restic-"));
-	await fs.chmod(runtimeSecretsDir, 0o700);
-	return runtimeSecretsDir;
-};
-
-const runtimeSecretPath = (runtimeSecretsDir: string, filename: string) => {
-	return path.join(runtimeSecretsDir, filename);
-};
-
-const removeRuntimeSecretsDir = async (runtimeSecretsDir: string | undefined) => {
-	if (runtimeSecretsDir) await fs.rm(runtimeSecretsDir, { recursive: true, force: true }).catch(() => {});
-};
+import { createRuntimeSecretsDir } from "./runtime-secrets";
 
 const formatSftpPathOption = (option: "IdentityFile" | "UserKnownHostsFile", filePath: string) => {
 	const sshPath = path.sep === "\\" ? filePath.replaceAll("\\", "/") : filePath;
@@ -45,33 +30,22 @@ export const buildEnv = async (
 		env.GOMAXPROCS = goMaxProcs.toString();
 	}
 
-	let runtimeSecretsDir: string | undefined;
-	const getRuntimeSecretPath = async (filename: string) => {
-		if (!runtimeSecretsDir) {
-			runtimeSecretsDir = await createRuntimeSecretsDir();
-			env._RUNTIME_SECRETS_DIR = runtimeSecretsDir;
-		}
-		return runtimeSecretPath(runtimeSecretsDir, filename);
+	const password =
+		config.isExistingRepository && config.customPassword
+			? config.customPassword
+			: await deps.getOrganizationResticPassword(organizationId);
+	const decryptedPassword = await deps.resolveSecret(password);
+	const runtimeSecretsDir = await createRuntimeSecretsDir();
+	env._RUNTIME_SECRETS_DIR = runtimeSecretsDir;
+
+	const writeSecret = async (filename: string, contents: string) => {
+		const file = path.join(runtimeSecretsDir, filename);
+		await writeFileWithMode(file, contents, FILE_MODES.ownerReadWrite);
+		return file;
 	};
 
 	try {
-		if (config.isExistingRepository && config.customPassword) {
-			const decryptedPassword = await deps.resolveSecret(config.customPassword);
-			const passwordFilePath = await getRuntimeSecretPath(
-				`zerobyte-pass-${crypto.randomBytes(8).toString("hex")}.txt`,
-			);
-
-			await writeFileWithMode(passwordFilePath, decryptedPassword, FILE_MODES.ownerReadWrite);
-			env.RESTIC_PASSWORD_FILE = passwordFilePath;
-		} else {
-			const encryptedPassword = await deps.getOrganizationResticPassword(organizationId);
-			const decryptedPassword = await deps.resolveSecret(encryptedPassword);
-			const passwordFilePath = await getRuntimeSecretPath(
-				`zerobyte-pass-${crypto.randomBytes(8).toString("hex")}.txt`,
-			);
-			await writeFileWithMode(passwordFilePath, decryptedPassword, FILE_MODES.ownerReadWrite);
-			env.RESTIC_PASSWORD_FILE = passwordFilePath;
-		}
+		env.RESTIC_PASSWORD_FILE = await writeSecret("password", decryptedPassword);
 
 		switch (config.backend) {
 			case "s3":
@@ -94,12 +68,8 @@ export const buildEnv = async (
 				break;
 			case "gcs": {
 				const decryptedCredentials = await deps.resolveSecret(config.credentialsJson);
-				const credentialsPath = await getRuntimeSecretPath(
-					`zerobyte-gcs-${crypto.randomBytes(8).toString("hex")}.json`,
-				);
-				await writeFileWithMode(credentialsPath, decryptedCredentials, FILE_MODES.ownerReadWrite);
 				env.GOOGLE_PROJECT_ID = config.projectId;
-				env.GOOGLE_APPLICATION_CREDENTIALS = credentialsPath;
+				env.GOOGLE_APPLICATION_CREDENTIALS = await writeSecret("credentials.json", decryptedCredentials);
 				break;
 			}
 			case "azure": {
@@ -139,10 +109,7 @@ export const buildEnv = async (
 					);
 				}
 
-				const keyPath = await getRuntimeSecretPath(`zerobyte-ssh-${crypto.randomBytes(8).toString("hex")}`);
-
-				await writeFileWithMode(keyPath, normalizedKey, FILE_MODES.ownerReadWrite);
-
+				const keyPath = await writeSecret("identity", normalizedKey);
 				env._SFTP_KEY_PATH = keyPath;
 
 				const sshArgs = [
@@ -181,10 +148,7 @@ export const buildEnv = async (
 				if (config.skipHostKeyCheck) {
 					sshArgs.push("-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null");
 				} else if (config.knownHosts) {
-					const knownHostsPath = await getRuntimeSecretPath(
-						`zerobyte-known-hosts-${crypto.randomBytes(8).toString("hex")}`,
-					);
-					await writeFileWithMode(knownHostsPath, config.knownHosts, FILE_MODES.ownerReadWrite);
+					const knownHostsPath = await writeSecret("known_hosts", config.knownHosts);
 					env._SFTP_KNOWN_HOSTS_PATH = knownHostsPath;
 					sshArgs.push(
 						"-o",
@@ -208,9 +172,7 @@ export const buildEnv = async (
 
 		if (config.cacert) {
 			const decryptedCert = await deps.resolveSecret(config.cacert);
-			const certPath = await getRuntimeSecretPath(`zerobyte-cacert-${crypto.randomBytes(8).toString("hex")}.pem`);
-			await writeFileWithMode(certPath, decryptedCert, FILE_MODES.ownerReadWrite);
-			env.RESTIC_CACERT = certPath;
+			env.RESTIC_CACERT = await writeSecret("ca.pem", decryptedCert);
 		}
 
 		if (config.insecureTls) {
@@ -223,7 +185,7 @@ export const buildEnv = async (
 
 		return env;
 	} catch (error) {
-		await removeRuntimeSecretsDir(runtimeSecretsDir);
+		await fs.rm(runtimeSecretsDir, { recursive: true, force: true }).catch(() => {});
 		throw error;
 	}
 };

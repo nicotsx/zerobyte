@@ -174,11 +174,9 @@ test("trusted selection preserves files backed up by Restic's original files-fro
 				JSON.parse(original.stdout.trim().split("\n").at(-1)!),
 			);
 
-			const includePaths = await resolveBackupTargets(scenario, sourcePath, sourcePath, signal);
 			const current = await Effect.runPromise(
 				restic.backup(repositoryConfig, sourcePath, {
 					...options,
-					includePaths,
 					organizationId: INTEGRATION_ORGANIZATION_ID,
 				}),
 			);
