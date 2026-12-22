@@ -1,8 +1,8 @@
 import * as fs from "node:fs";
-import * as os from "node:os";
+import os from "node:os";
 import * as path from "node:path";
 import { execFileSync } from "node:child_process";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import fc from "fast-check";
 import { resolveBackupTargets } from "../backup-selection";
 
@@ -15,7 +15,7 @@ test("anchors selections to the source while keeping exclamation marks and glob 
 	fs.writeFileSync(path.join(sourcePath, "nested", "report.txt"), "report");
 
 	try {
-		const targets = await resolveBackupTargets(
+		const { targets } = await resolveBackupTargets(
 			{ includePaths: ["/photos [1]", "!photos [1]"], includePatterns: ["/nested/*.txt", "!*.log"] },
 			canonicalSourcePath,
 			canonicalSourcePath,
@@ -41,7 +41,7 @@ test.each(["SyncFolder", "/SyncFolder"])(
 		const canonicalSourcePath = fs.realpathSync.native(sourcePath);
 
 		try {
-			const targets = await resolveBackupTargets(
+			const { targets } = await resolveBackupTargets(
 				{ includePaths: [selection] },
 				canonicalSourcePath,
 				canonicalSourcePath,
@@ -64,7 +64,7 @@ test("combines relative and source-rooted include patterns", async () => {
 	fs.writeFileSync(path.join(sourcePath, "anchored", "report.txt"), "anchored");
 
 	try {
-		const targets = await resolveBackupTargets(
+		const { targets } = await resolveBackupTargets(
 			{ includePatterns: ["relative/*.txt", "/anchored/*.txt"] },
 			canonicalSourcePath,
 			canonicalSourcePath,
@@ -85,7 +85,7 @@ test.each([{}, { includePaths: [], includePatterns: [] }, { includePaths: null, 
 	async (options) => {
 		await expect(
 			resolveBackupTargets(options, "/source", "/source", new AbortController().signal),
-		).resolves.toEqual([]);
+		).resolves.toMatchObject({ targets: [] });
 	},
 );
 
@@ -114,7 +114,7 @@ test("anchors generated literal selections and patterns beneath the source", asy
 						canonicalSourcePath,
 						signal,
 					),
-				).resolves.toEqual([targetPath]);
+				).resolves.toMatchObject({ targets: [targetPath] });
 
 				const patternTargetPath = path.resolve(
 					canonicalSourcePath,
@@ -139,7 +139,7 @@ test("anchors generated literal selections and patterns beneath the source", asy
 							canonicalSourcePath,
 							signal,
 						),
-					).resolves.toEqual([patternTargetPath]);
+					).resolves.toMatchObject({ targets: [patternTargetPath] });
 				}
 			}),
 		);
@@ -208,10 +208,50 @@ test("expands patterns beneath a trusted source whose name contains Go glob char
 			signal,
 		);
 
-		expect(selection).toEqual([canonicalSourceMarkerPath]);
+		expect(selection.targets).toEqual([canonicalSourceMarkerPath]);
 	} finally {
 		fs.rmSync(parentPath, { recursive: true, force: true });
 	}
+});
+
+test("protects private targets without widening an empty pattern selection to the whole source", async ({
+	onTestFinished,
+}) => {
+	const source = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "selection-private-")));
+	onTestFinished(() => fs.rmSync(source, { recursive: true, force: true }));
+	const temp = path.join(source, "tmp");
+	const secret = path.join(temp, "zerobyte-restic-secrets-Ab1234", "key");
+	const ordinary = path.join(temp, "ordinary");
+	fs.mkdirSync(path.dirname(secret), { recursive: true });
+	fs.writeFileSync(secret, "fixture");
+	fs.writeFileSync(ordinary, "keep");
+	const legacy = path.join(temp, "zerobyte-restic-Ab1234");
+	fs.mkdirSync(legacy);
+
+	const tmpdir = vi.spyOn(os, "tmpdir").mockReturnValue(temp);
+	onTestFinished(() => {
+		tmpdir.mockRestore();
+	});
+	const select = (options: Parameters<typeof resolveBackupTargets>[0]) =>
+		resolveBackupTargets(options, source, source, new AbortController().signal);
+
+	for (const entry of ["tmp", "tmp/"]) {
+		const { targets } = await select({ includePaths: [entry] });
+		expect(targets.map((target) => path.resolve(target))).toEqual([temp]);
+	}
+
+	await expect(select({ includePaths: [path.relative(source, secret)] })).rejects.toThrow("runtime secrets");
+	await expect(select({ includePaths: [path.relative(source, legacy)] })).resolves.toMatchObject({
+		targets: [legacy],
+	});
+	await expect(select({ includePatterns: ["tmp/*"] })).resolves.toMatchObject({ targets: [ordinary, legacy] });
+	await expect(select({ includePatterns: ["tmp/*/key"] })).rejects.toThrow("No trusted backup target");
+
+	fs.symlinkSync(path.dirname(secret), path.join(source, "alias"), "dir");
+	await expect(select({ includePaths: ["alias/key"] })).rejects.toThrow("runtime secrets");
+
+	fs.symlinkSync(source, path.join(source, "parent"), "dir");
+	await expect(select({ includePaths: ["parent/tmp"] })).rejects.toThrow("runtime secrets");
 });
 
 test("rejects intermediate-symlink targets for literal and Go-pattern paths", async () => {
@@ -270,7 +310,7 @@ test("preserves Go character classes and escapes when selecting trusted targets"
 			signal,
 		);
 
-		expect(selection).toEqual([
+		expect(selection.targets).toEqual([
 			path.join(canonicalSourcePath, "report1.txt"),
 			path.join(canonicalSourcePath, "report2.txt"),
 			path.join(canonicalSourcePath, "report[1].txt"),
@@ -348,7 +388,9 @@ test.each([
 		if (selected.length === 0) {
 			await expect(selection).rejects.toThrow("No trusted backup target matches the include patterns");
 		} else {
-			await expect(selection).resolves.toEqual(selected.map((name) => path.join(canonicalSourcePath, name)));
+			await expect(selection).resolves.toMatchObject({
+				targets: selected.map((name) => path.join(canonicalSourcePath, name)),
+			});
 		}
 	} finally {
 		fs.rmSync(sourcePath, { recursive: true, force: true });
@@ -375,7 +417,7 @@ test.skipIf(process.platform === "win32").each([
 				canonicalSourcePath,
 				new AbortController().signal,
 			),
-		).resolves.toEqual([path.join(canonicalSourcePath, selected)]);
+		).resolves.toMatchObject({ targets: [path.join(canonicalSourcePath, selected)] });
 	} finally {
 		fs.rmSync(sourcePath, { recursive: true, force: true });
 	}
@@ -441,11 +483,13 @@ test("treats double stars as a single directory level and sorts each level deter
 				canonicalSourcePath,
 				new AbortController().signal,
 			),
-		).resolves.toEqual([
-			path.join(canonicalSourcePath, "a", "report.txt"),
-			path.join(canonicalSourcePath, "b", "a.txt"),
-			path.join(canonicalSourcePath, "b", "z.txt"),
-		]);
+		).resolves.toMatchObject({
+			targets: [
+				path.join(canonicalSourcePath, "a", "report.txt"),
+				path.join(canonicalSourcePath, "b", "a.txt"),
+				path.join(canonicalSourcePath, "b", "z.txt"),
+			],
+		});
 	} finally {
 		fs.rmSync(sourcePath, { recursive: true, force: true });
 	}
@@ -488,7 +532,7 @@ test("preserves leading spaces in trusted include patterns", async () => {
 			signal,
 		);
 
-		expect(selection).toEqual([canonicalLeadingSpacePath]);
+		expect(selection.targets).toEqual([canonicalLeadingSpacePath]);
 	} finally {
 		fs.rmSync(sourcePath, { recursive: true, force: true });
 	}
@@ -509,7 +553,9 @@ test("trims mixed Go whitespace in text patterns while preserving it in raw path
 				canonicalSourcePath,
 				new AbortController().signal,
 			),
-		).resolves.toEqual([path.join(canonicalSourcePath, literalName), path.join(canonicalSourcePath, "plain.txt")]);
+		).resolves.toMatchObject({
+			targets: [path.join(canonicalSourcePath, literalName), path.join(canonicalSourcePath, "plain.txt")],
+		});
 	} finally {
 		fs.rmSync(sourcePath, { recursive: true, force: true });
 	}
@@ -532,7 +578,7 @@ test("handles long whitespace runs within the selection deadline", () => {
 
 			for (const whitespace of ["\\t", "\\u3000"]) {
 				const run = whitespace.repeat(200_000);
-				const targets = await resolveBackupTargets(
+				const { targets } = await resolveBackupTargets(
 					{ includePaths: ["keep.txt"], includePatterns: ["!" + run + "x", "keep.txt" + run] },
 					sourcePath,
 					sourcePath,
@@ -585,7 +631,7 @@ test.each(["\n", "\r"])(
 				signal,
 			);
 
-			expect(selection).toEqual([canonicalLiteralPath, canonicalSymlinkPath]);
+			expect(selection.targets).toEqual([canonicalLiteralPath, canonicalSymlinkPath]);
 		} finally {
 			fs.rmSync(rootPath, { recursive: true, force: true });
 		}
@@ -745,7 +791,7 @@ test.skipIf(process.platform === "win32" || !goCommand)(
 									"No trusted backup target matches the include patterns",
 								);
 							} else {
-								await expect(selection).resolves.toEqual(expected);
+								await expect(selection).resolves.toMatchObject({ targets: expected });
 							}
 						} finally {
 							fs.rmSync(sourcePath, { recursive: true, force: true });

@@ -75,6 +75,24 @@ describe("buildEnv", () => {
 		});
 	});
 
+	describe("runtime directory", () => {
+		test("gives each job a private directory directly under the system temp directory", async () => {
+			const temp = await isolateTempDir();
+			const config = { backend: "local" as const, path: "/tmp/repo" };
+			const [first, second] = await Promise.all([
+				buildEnv(config, "first", makeDeps()),
+				buildEnv(config, "second", makeDeps()),
+			]);
+
+			expect(first._RUNTIME_SECRETS_DIR).not.toBe(second._RUNTIME_SECRETS_DIR);
+			for (const env of [first, second]) {
+				const dir = env._RUNTIME_SECRETS_DIR!;
+				expect(path.dirname(dir)).toBe(await fs.realpath(temp));
+				if (process.platform !== "win32") expect((await fs.stat(dir)).mode & 0o777).toBe(0o700);
+			}
+		});
+	});
+
 	describe("password resolution", () => {
 		test("writes a password file when using customPassword on an existing repository", async () => {
 			const env = await buildEnvForTest(
@@ -407,8 +425,8 @@ describe("buildEnv", () => {
 			);
 
 			expect(env._SFTP_SSH_ARGS).toContain("StrictHostKeyChecking=yes");
-			expect(env._SFTP_SSH_ARGS).toContain("/zerobyte-known-hosts-");
-			expect(env._SFTP_KNOWN_HOSTS_PATH).toMatch(/\/zerobyte-restic-[^/]+\/zerobyte-known-hosts-/);
+			expect(env._SFTP_SSH_ARGS).toContain(env._SFTP_KNOWN_HOSTS_PATH);
+			expect(path.dirname(env._SFTP_KNOWN_HOSTS_PATH!)).toBe(env._RUNTIME_SECRETS_DIR);
 		});
 
 		test("adds -p flag for non-default ports", async () => {
@@ -426,7 +444,7 @@ describe("buildEnv", () => {
 		test("sets the key path in both _SFTP_KEY_PATH and the SSH identity option", async () => {
 			const env = await buildEnvForTest(baseSftpConfig, "org-1");
 
-			expect(env._SFTP_KEY_PATH).toMatch(/zerobyte-restic-[^/\\]+[/\\]zerobyte-ssh-/);
+			expect(path.dirname(env._SFTP_KEY_PATH!)).toBe(env._RUNTIME_SECRETS_DIR);
 			expect(env._SFTP_SSH_ARGS).toContain("IdentityFile=");
 		});
 

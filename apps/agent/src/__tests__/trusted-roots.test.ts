@@ -302,7 +302,7 @@ describe("Windows virtual drives", () => {
 				backup.containmentRootPath,
 				new AbortController().signal,
 			),
-		).resolves.toEqual([path.join(backup.canonicalPath, "picture.txt")]);
+		).resolves.toMatchObject({ targets: [path.join(backup.canonicalPath, "picture.txt")] });
 	});
 
 	test("resolves a new repository inside a configured WinFsp root", async () => {

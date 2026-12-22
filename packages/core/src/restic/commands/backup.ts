@@ -1,10 +1,10 @@
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { Data, Effect } from "effect";
 import type { CompressionMode, RepositoryConfig } from "../schemas";
 import { type ResticBackupProgressDto, resticBackupOutputSchema, resticBackupProgressSchema } from "../restic-dto";
 import { addCommonArgs } from "../helpers/add-common-args";
+import { resolveBackupTargets } from "../backup-selection";
 import { buildEnv } from "../helpers/build-env";
 import { buildRepoUrl } from "../helpers/build-repo-url";
 import { cleanupTemporaryKeys } from "../helpers/cleanup-temporary-keys";
@@ -13,7 +13,7 @@ import { createResticError, isResticError } from "../error";
 import type { SafeSpawnParamsLines, SpawnResult } from "../../node/spawn";
 import { logger, safeSpawn } from "../../node";
 import type { ResticDeps } from "../types";
-import { hasPathListSeparator, toMessage } from "../../utils";
+import { toMessage } from "../../utils";
 
 class ResticBackupCommandError extends Data.TaggedError("ResticBackupCommandError")<{
 	cause: unknown;
@@ -23,18 +23,10 @@ class ResticBackupCommandError extends Data.TaggedError("ResticBackupCommandErro
 const backupError = (cause: unknown) =>
 	isResticError(cause) ? cause : new ResticBackupCommandError({ cause, message: toMessage(cause) });
 
-const writeSelectionFile = (prefix: string, filename: string, contents: string) =>
-	Effect.gen(function* () {
-		const dir = yield* Effect.acquireRelease(
-			Effect.tryPromise({ try: () => fs.mkdtemp(path.join(os.tmpdir(), prefix)), catch: backupError }),
-			(dir) => Effect.promise(() => fs.rm(dir, { recursive: true, force: true }).catch(() => {})),
-		);
-		const file = path.join(dir, filename);
-		yield* Effect.tryPromise({ try: () => fs.writeFile(file, contents), catch: backupError }).pipe(
-			Effect.uninterruptible,
-		);
-		return file;
-	});
+const writeSelectionFile = (file: string, contents: string) =>
+	Effect.tryPromise({ try: () => fs.writeFile(file, contents, { mode: 0o600 }), catch: backupError }).pipe(
+		Effect.uninterruptible,
+	);
 
 const spawnBackup = (params: SafeSpawnParamsLines) =>
 	Effect.callback<SpawnResult, ReturnType<typeof backupError>>((resume, signal) => {
@@ -49,12 +41,14 @@ const spawnBackup = (params: SafeSpawnParamsLines) =>
 
 export const backup = (
 	config: RepositoryConfig,
-	source: string,
+	sourcePath: string,
 	options: {
 		organizationId: string;
 		exclude?: string[];
 		excludeIfPresent?: string[];
-		includePaths?: string[];
+		containmentRootPath?: string;
+		includePaths?: string[] | null;
+		includePatterns?: string[] | null;
 		tags?: string[];
 		oneFileSystem?: boolean;
 		compressionMode?: CompressionMode;
@@ -84,32 +78,19 @@ export const backup = (
 				}
 			}
 
-			const { includePaths, exclude } = options;
-			if (includePaths?.length) {
-				if (includePaths.some((entry) => hasPathListSeparator(entry, "raw"))) {
-					return yield* Effect.fail(
-						backupError(new Error("includePaths contains an unsupported path character")),
-					);
-				}
-				const rawIncludeFile = yield* writeSelectionFile(
-					"zerobyte-restic-include-raw-",
-					"include.raw",
-					`${includePaths.join("\0")}\0`,
-				);
-				args.push("--files-from-raw", rawIncludeFile);
-			}
+			const { source, targets, mandatoryExclude } = yield* Effect.tryPromise({
+				try: (signal) =>
+					resolveBackupTargets(
+						options,
+						sourcePath,
+						options.containmentRootPath,
+						options.signal ? AbortSignal.any([options.signal, signal]) : signal,
+					),
+				catch: backupError,
+			});
 
 			for (const pattern of deps.defaultExcludes) {
 				args.push("--exclude", pattern);
-			}
-
-			if (exclude?.length) {
-				const excludeFile = yield* writeSelectionFile(
-					"zerobyte-restic-exclude-",
-					"exclude.txt",
-					exclude.join("\n"),
-				);
-				args.push("--exclude-file", excludeFile);
 			}
 
 			if (options.excludeIfPresent?.length) {
@@ -133,9 +114,21 @@ export const backup = (
 				Effect.tryPromise({ try: () => buildEnv(config, options.organizationId, deps), catch: backupError }),
 				(env) => Effect.promise(() => cleanupTemporaryKeys(env, deps)),
 			);
+
+			const jobDir = env._RUNTIME_SECRETS_DIR!;
+			if (targets.length > 0) {
+				const includeFile = path.join(jobDir, "include.raw");
+				yield* writeSelectionFile(includeFile, `${targets.join("\0")}\0`);
+				args.push("--files-from-raw", includeFile);
+			}
+
+			const excludeFile = path.join(jobDir, "exclude.txt");
+			yield* writeSelectionFile(excludeFile, [...(options.exclude ?? []), mandatoryExclude].join("\n"));
+			args.push("--exclude-file", excludeFile);
+
 			addCommonArgs(args, env, config);
 
-			if (!includePaths?.length) {
+			if (targets.length === 0) {
 				args.push("--", source);
 			}
 

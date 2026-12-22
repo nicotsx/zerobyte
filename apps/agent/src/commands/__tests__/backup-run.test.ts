@@ -9,6 +9,7 @@ import {
 	type BackupCancelPayload,
 	type BackupRunPayload,
 } from "@zerobyte/contracts/agent-protocol";
+import * as node from "@zerobyte/core/node";
 import * as resticServer from "@zerobyte/core/restic/server";
 import { handleBackupCancelCommand } from "../backup-cancel";
 import { handleBackupRunCommand } from "../backup-run";
@@ -119,6 +120,32 @@ test("standalone policy rejects unknown roots but permits configured logical sou
 	}
 });
 
+const captureBackupTargets = () => {
+	const targets: string[] = [];
+	vi.spyOn(node, "safeSpawn").mockImplementation(async ({ args }) => {
+		const rawFile = args[args.indexOf("--files-from-raw") + 1]!;
+		targets.push(...fs.readFileSync(rawFile, "utf8").split("\0").filter(Boolean));
+		const summary = JSON.stringify({
+			message_type: "summary",
+			files_new: targets.length,
+			files_changed: 0,
+			files_unmodified: 0,
+			dirs_new: 0,
+			dirs_changed: 0,
+			dirs_unmodified: 0,
+			data_blobs: 1,
+			tree_blobs: 1,
+			data_added: 1,
+			total_files_processed: targets.length,
+			total_bytes_processed: 1,
+			total_duration: 1,
+			snapshot_id: "abcd1234",
+		});
+		return { exitCode: 0, summary, error: "" };
+	});
+	return targets;
+};
+
 test("trusted backups pass Go pattern matches as raw targets without matching source-name metacharacters", async () => {
 	const parentPath = fs.mkdtempSync(path.join(os.tmpdir(), "zerobyte-backup-selection-"));
 	const sourcePath = path.join(parentPath, "allowed[12]");
@@ -132,20 +159,7 @@ test("trusted backups pass Go pattern matches as raw targets without matching so
 	const canonicalTrustedMarkerPath = path.join(canonicalSourcePath, "marker.txt");
 	const roots = [{ id: "data", label: "Data", path: sourcePath, allowBackup: true }];
 	const registry = createTrustedRootRegistry({ roots });
-	let receivedOptions: { includePaths?: string[]; includePatterns?: string[] } | undefined;
-	vi.spyOn(resticServer, "createRestic").mockReturnValue(
-		fromPartial({
-			backup: (
-				_config: unknown,
-				_sourcePath: string,
-				options: { includePaths?: string[]; includePatterns?: string[] },
-			) =>
-				Effect.sync(() => {
-					receivedOptions = options;
-					return { exitCode: 0, result: null, warningDetails: null };
-				}),
-		}),
-	);
+	const targets = captureBackupTargets();
 	const payload = createRunPayload({
 		source: { rootId: "data", relativePath: "" },
 		options: {
@@ -162,8 +176,7 @@ test("trusted backups pass Go pattern matches as raw targets without matching so
 	try {
 		const messages = await runBackupCommand(payload, registry);
 
-		expect(receivedOptions?.includePaths).toEqual([canonicalTrustedMarkerPath]);
-		expect(receivedOptions?.includePatterns).toBeUndefined();
+		expect(targets).toEqual([canonicalTrustedMarkerPath]);
 		expect(messages.some((message) => message?.success && message.data.type === "backup.completed")).toBe(true);
 	} finally {
 		fs.rmSync(parentPath, { recursive: true, force: true });
@@ -176,24 +189,11 @@ test("includes the first trusted target created by a pre-backup webhook", async 
 	const createdPath = path.join(canonicalRootPath, "pre-hook-export.txt");
 	const roots = [{ id: "data", label: "Data", path: rootPath, allowBackup: true }];
 	const registry = createTrustedRootRegistry({ roots });
-	let receivedOptions: { includePaths?: string[]; includePatterns?: string[] } | undefined;
+	const targets = captureBackupTargets();
 	useWebhookHandlers(
 		webhookRoute("/pre", ({ response }) => {
 			fs.writeFileSync(createdPath, "created by pre hook");
 			sendWebhookResponse(response);
-		}),
-	);
-	vi.spyOn(resticServer, "createRestic").mockReturnValue(
-		fromPartial({
-			backup: (
-				_config: unknown,
-				_sourcePath: string,
-				options: { includePaths?: string[]; includePatterns?: string[] },
-			) =>
-				Effect.sync(() => {
-					receivedOptions = options;
-					return { exitCode: 0, result: null, warningDetails: null };
-				}),
 		}),
 	);
 	const payload = createRunPayload({
@@ -213,8 +213,7 @@ test("includes the first trusted target created by a pre-backup webhook", async 
 	try {
 		const messages = await runBackupCommand(payload, registry);
 
-		expect(receivedOptions?.includePaths).toEqual([createdPath]);
-		expect(receivedOptions?.includePatterns).toBeUndefined();
+		expect(targets).toEqual([createdPath]);
 		expect(messages.some((message) => message?.success && message.data.type === "backup.completed")).toBe(true);
 	} finally {
 		fs.rmSync(rootPath, { recursive: true, force: true });
@@ -225,9 +224,9 @@ test("reports a failed trusted backup when include patterns select no targets", 
 	const rootPath = fs.mkdtempSync(path.join(os.tmpdir(), "zerobyte-backup-no-match-"));
 	const roots = [{ id: "data", label: "Data", path: rootPath, allowBackup: true }];
 	const registry = createTrustedRootRegistry({ roots });
-	const backup = vi.fn(() => Effect.succeed({ exitCode: 0, result: null, warningDetails: null }));
+	const spawn = vi.spyOn(node, "safeSpawn").mockRejectedValue(new Error("Unexpected Restic invocation"));
 	const runningJobs = new Map<string, RunningJob>();
-	vi.spyOn(resticServer, "createRestic").mockReturnValue(fromPartial({ backup }));
+
 	const payload = createRunPayload({
 		source: { rootId: "data", relativePath: "" },
 		options: {
@@ -249,7 +248,7 @@ test("reports a failed trusted backup when include patterns select no targets", 
 		});
 
 		expect(messageTypes).toEqual(["backup.started", "backup.failed"]);
-		expect(backup).not.toHaveBeenCalled();
+		expect(spawn).not.toHaveBeenCalled();
 		expect(runningJobs.has(payload.jobId)).toBe(false);
 	} finally {
 		fs.rmSync(rootPath, { recursive: true, force: true });
@@ -793,8 +792,7 @@ test("waits for running-job registration before returning to the processor loop"
 });
 
 test("reports invalid stored include patterns as terminal failures and removes the running job", async () => {
-	const backup = vi.fn();
-	vi.spyOn(resticServer, "createRestic").mockReturnValue(fromPartial({ backup }));
+	const spawn = vi.spyOn(node, "safeSpawn").mockRejectedValue(new Error("Unexpected Restic invocation"));
 
 	const payload = createRunPayload();
 	payload.options.includePatterns = ["../outside"];
@@ -811,7 +809,7 @@ test("reports invalid stored include patterns as terminal failures and removes t
 
 	expect(failed.data.payload.error).toContain("Backup failed. Check the agent logs for details.");
 	expect(failed.data.payload.errorDetails).toContain("Backup failed. Check the agent logs for details.");
-	expect(backup).not.toHaveBeenCalled();
+	expect(spawn).not.toHaveBeenCalled();
 });
 
 test("reports restic setup errors as terminal failures and removes the running job", async () => {
@@ -833,8 +831,7 @@ test("reports restic setup errors as terminal failures and removes the running j
 });
 
 test("reports cancellation when a setup error occurs after the job was aborted", async () => {
-	const backup = vi.fn();
-	vi.spyOn(resticServer, "createRestic").mockReturnValue(fromPartial({ backup }));
+	const spawn = vi.spyOn(node, "safeSpawn").mockRejectedValue(new Error("Unexpected Restic invocation"));
 
 	const payload = createRunPayload();
 	payload.options.includePatterns = ["../outside"];
@@ -845,5 +842,5 @@ test("reports cancellation when a setup error occurs after the job was aborted",
 		"backup.started",
 		"backup.cancelled",
 	]);
-	expect(backup).not.toHaveBeenCalled();
+	expect(spawn).not.toHaveBeenCalled();
 });
