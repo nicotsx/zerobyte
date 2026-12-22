@@ -3,7 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { Effect } from "effect";
 import { afterEach, expect, test, vi } from "vitest";
-import { fromPartial } from "@total-typescript/shoehorn";
+import * as node from "@zerobyte/core/node";
 import * as resticServer from "@zerobyte/core/restic/server";
 import { prepareBackupExecution } from "../backup-execution";
 import { createTrustedRootRegistry } from "../trusted-roots";
@@ -62,8 +62,7 @@ test.each([false, true])(
 		});
 		payload.options.includePaths = ["/escape/private.txt"];
 
-		const backup = vi.fn(() => Effect.succeed({ exitCode: 0, result: null, warningDetails: null }));
-		vi.spyOn(resticServer, "createRestic").mockReturnValue(fromPartial({ backup }));
+		const spawn = vi.spyOn(node, "safeSpawn").mockRejectedValue(new Error("Unexpected Restic invocation"));
 
 		try {
 			const execution = await Effect.runPromise(
@@ -76,7 +75,7 @@ test.each([false, true])(
 			);
 
 			await expect(Effect.runPromise(execution.runBackup())).rejects.toThrow("Backup failed");
-			expect(backup).not.toHaveBeenCalled();
+			expect(spawn).not.toHaveBeenCalled();
 		} finally {
 			fs.rmSync(parentPath, { recursive: true, force: true });
 		}

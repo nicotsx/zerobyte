@@ -1,4 +1,6 @@
 import { logger } from "@zerobyte/core/node";
+import { toMessage } from "@zerobyte/core/utils";
+import { cleanupLegacyResticFiles } from "./cleanup-legacy-restic-files";
 import { v00001 } from "./migrations/00001-retag-snapshots";
 import { v00002 } from "./migrations/00002-isolate-restic-passwords";
 import { v00003 } from "./migrations/00003-assign-organization";
@@ -47,7 +49,32 @@ type MigrationEntity = {
 	dependsOn?: string[];
 };
 
-const registry: MigrationEntity[] = [v00001, v00002, v00003, v00004, v00005, v00006, v00007, v00008, v00009, v00010];
+const v00011: MigrationEntity = {
+	id: "00011-cleanup-restic-workspaces",
+	type: "maintenance",
+	execute: async () => {
+		try {
+			await cleanupLegacyResticFiles();
+			return { success: true, errors: [] };
+		} catch (error) {
+			return { success: false, errors: [{ name: "Restic workspaces", error: toMessage(error) }] };
+		}
+	},
+};
+
+const registry: MigrationEntity[] = [
+	v00001,
+	v00002,
+	v00003,
+	v00004,
+	v00005,
+	v00006,
+	v00007,
+	v00008,
+	v00009,
+	v00010,
+	v00011,
+];
 
 export const runMigrations = async () => {
 	const [user, oidcProvider] = await Promise.all([
