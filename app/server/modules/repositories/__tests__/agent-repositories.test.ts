@@ -301,6 +301,25 @@ describe("agent-owned repositories", () => {
 		expect(dispatch).not.toHaveBeenCalled();
 	});
 
+	test("rejects new credentials if another editor changed who can receive them", async () => {
+		const machine = await createNetworkAgent("NAS");
+		const repository = await createTestRepository({
+			organizationId: session.organizationId,
+			type: "rest",
+			config: networkConfig,
+			allowedAgentIds: [LOCAL_AGENT_ID, machine.id],
+		});
+
+		await expect(
+			asAdmin(() =>
+				repositoriesService.updateRepository(repository.shortId, {
+					expectedAgentIds: [LOCAL_AGENT_ID],
+					config: { ...networkConfig, username: "backup", password: "replacement" },
+				}),
+			),
+		).rejects.toThrow("Repository access changed");
+	});
+
 	test("rejects unauthorized, empty, foreign, duplicate and revoked grants before dispatch", async () => {
 		const dispatch = vi.spyOn(agentManager, "runResticCommand");
 		const create = (ids: string[]) =>

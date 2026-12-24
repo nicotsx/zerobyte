@@ -1,7 +1,7 @@
-import { repositoryWithAccess, type AccessTransaction } from "~/server/db/repository-access";
+import { repositoryWithAccess } from "~/server/db/repository-access";
 import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from "http-errors-enhanced";
 import { isSharedRepositoryBackend, repositoryAgentIds } from "@zerobyte/contracts/backup-context";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { repositoriesTable, repositoryAgentAccessTable as access, type Repository } from "~/server/db/schema";
 
 import type { RepositoryBackend } from "@zerobyte/core/restic";
@@ -110,27 +110,8 @@ export const assertAccessPermission = () => {
 
 type AccessRepository = Pick<Repository, "id" | "organizationId" | "type" | "provisioningId" | "allowedAgentIds">;
 
-export const planRepositoryAccess = (reader: Pick<typeof db, "query">, repository: AccessRepository, ids: string[]) => {
+export const validateAccessUpdate = (reader: Pick<typeof db, "query">, repository: AccessRepository, ids: string[]) => {
 	if (repository.provisioningId) throw new BadRequestError("Change repository access in provisioning.");
 	const current = repository.allowedAgentIds;
 	validateRepositoryAccess(repository.organizationId, repository.type, ids, current, reader);
-	return {
-		repositoryId: repository.id,
-		grant: ids.filter((id) => !current.includes(id)),
-		revoke: current.filter((id) => !ids.includes(id)),
-	};
-};
-
-export const applyRepositoryAccess = (
-	tx: AccessTransaction,
-	{ repositoryId, grant, revoke }: ReturnType<typeof planRepositoryAccess>,
-) => {
-	if (revoke.length)
-		tx.delete(access)
-			.where(and(eq(access.repositoryId, repositoryId), inArray(access.agentId, revoke)))
-			.run();
-	if (grant.length)
-		tx.insert(access)
-			.values(grant.map((agentId) => ({ repositoryId, agentId })))
-			.run();
 };

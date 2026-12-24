@@ -5,8 +5,7 @@ import {
 	assertRepositoryAccessUnchanged,
 	assertAccessPermission,
 	initialRepositoryAccess,
-	applyRepositoryAccess,
-	planRepositoryAccess,
+	validateAccessUpdate,
 } from "./repository-access";
 import { executionPlanner } from "~/server/execution/planner";
 import { requirePlan } from "~/server/execution/require-plan";
@@ -604,13 +603,13 @@ const updateRepository = async (
 ) => {
 	const existing = await requireRepository(shortId);
 
+	if (updates.expectedAgentIds) assertExpectedAccess(existing.allowedAgentIds, updates.expectedAgentIds);
 	const { allowedAgentIds } = updates;
 	if (!allowedAgentIds) return saveRepository(existing, updates);
 	if (request?.grant.organizationId !== existing.organizationId) throw new ForbiddenError("Forbidden");
 
 	assertAccessPermission();
-	planRepositoryAccess(db, existing, allowedAgentIds);
-	if (updates.expectedAgentIds) assertExpectedAccess(existing.allowedAgentIds, updates.expectedAgentIds);
+	validateAccessUpdate(db, existing, allowedAgentIds);
 
 	return repoMutex.withExclusive(
 		existing,
@@ -691,10 +690,11 @@ const saveRepository = async (
 
 	const updated = db.transaction(
 		(tx) => {
+			if (access || updates.config) assertRepositoryAccessUnchanged(existing, tx);
 			if (access) {
 				assertCanManageAgents(access.grant, tx);
-				assertRepositoryAccessUnchanged(existing, tx);
-				applyRepositoryAccess(tx, planRepositoryAccess(tx, existing, access.allowedAgentIds));
+				validateAccessUpdate(tx, existing, access.allowedAgentIds);
+				replaceRepositoryAccess(tx, existing, access.allowedAgentIds);
 			}
 			const row = tx
 				.update(repositoriesTable)

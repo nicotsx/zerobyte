@@ -1,3 +1,4 @@
+import { isSharedRepositoryBackend } from "@zerobyte/contracts/backup-context";
 import { useMutation, useSuspenseQuery } from "@tanstack/react-query";
 import type { UpdateRepositoryData } from "~/client/api-client/types.gen";
 import { Database } from "lucide-react";
@@ -104,7 +105,8 @@ export function EditRepositoryPage({ repositoryId }: { repositoryId: string }) {
 			compressionMode,
 			autoCheckEnabled,
 			config,
-			...(accessChanged && { allowedAgentIds, expectedAgentIds: initialAccess }),
+			...(isSharedRepositoryBackend(config.backend) && { expectedAgentIds: initialAccess }),
+			...(accessChanged && { allowedAgentIds }),
 		};
 		if (accessChanged || locationChanged) {
 			setPending({ body, locationChanged });

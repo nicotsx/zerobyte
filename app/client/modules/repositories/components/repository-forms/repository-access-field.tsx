@@ -1,6 +1,6 @@
 import type { ListSourceMachinesResponse } from "~/client/api-client/types.gen";
 import { BUILT_IN_LOCAL_AGENT_ID } from "@zerobyte/contracts/backup-context";
-import type { UseFormReturn } from "react-hook-form";
+import { useWatch, type UseFormReturn } from "react-hook-form";
 import { Checkbox } from "~/client/components/ui/checkbox";
 import { FormDescription, FormField, FormItem, FormMessage } from "~/client/components/ui/form";
 import { getMachineStatus, machineStatusLabels } from "~/client/lib/machine-status";
@@ -13,12 +13,14 @@ export const RepositoryAccessField = ({
 	form: UseFormReturn<RepositoryFormValues>;
 	machines: ListSourceMachinesResponse;
 }) => {
+	const selectedIds = useWatch({ control: form.control, name: "allowedAgentIds" });
 	const options = machines.filter(
 		(machine) =>
 			(machine.revokedAt === null && !machine.pendingEnrollment) ||
+			selectedIds?.includes(machine.id) ||
 			form.formState.defaultValues?.allowedAgentIds?.includes(machine.id),
 	);
-	if (!options.length) return null;
+	if (!options.length && selectedIds?.length !== 0) return null;
 
 	return (
 		<FormField

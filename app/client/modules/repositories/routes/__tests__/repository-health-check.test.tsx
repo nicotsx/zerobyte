@@ -177,6 +177,27 @@ test("preselects enrolled machines and preserves explicit access across backend 
 	expect(body).not.toHaveProperty("config.allowedAgentIds");
 });
 
+test.each([{ pendingEnrollment: true }, { revokedAt: 100 }])(
+	"a selected machine stays visible after a status change to %j",
+	async (change) => {
+		testState.remoteAgents = true;
+		const nas = { ...online, id: "nas", name: "NAS" };
+		const config = { backend: "rest", url: "https://backup.example.com" };
+		server.use(
+			http.get("/api/v1/repositories/repo-1", () => HttpResponse.json({ ...repository, type: "rest", config })),
+			http.get("/api/v1/volumes/source-machines", () => HttpResponse.json([nas])),
+		);
+		const { queryClient } = render(<EditRepositoryPage repositoryId="repo-1" />, { withSuspense: true });
+		await userEvent.click(await screen.findByRole("checkbox", { name: /NAS/, checked: false }));
+		await userEvent.click(screen.getByRole("checkbox", { name: "This server", checked: true }));
+		queryClient.setQueryData(listSourceMachinesQueryKey(), [{ ...nas, ...change, name: "Updated NAS" }]);
+		await userEvent.click(await screen.findByRole("checkbox", { name: /Updated NAS/, checked: true }));
+		expect(screen.queryByText("Updated NAS")).toBeNull();
+		await userEvent.click(screen.getByRole("checkbox", { name: "This server", checked: false }));
+		expect(screen.queryByText("Repository access")).toBeNull();
+	},
+);
+
 test("new agents start unchecked on edit and changing access requires confirmation", async () => {
 	testState.remoteAgents = true;
 	const config = {
@@ -205,6 +226,10 @@ test("new agents start unchecked on edit and changing access requires confirmati
 	expect(screen.getByRole("checkbox", { name: "This server", checked: true })).toBeTruthy();
 	await userEvent.click(nas);
 	await userEvent.type(screen.getByLabelText("Bucket"), "-new");
+	await userEvent.click(screen.getAllByRole("button", { name: "Replace" })[0]);
+	await userEvent.type(screen.getByLabelText("Access Key ID"), "new-access");
+	await userEvent.click(screen.getByRole("button", { name: "Replace" }));
+	await userEvent.type(screen.getByLabelText("Secret Access Key"), "new-secret");
 	await userEvent.click(screen.getByRole("button", { name: "Save Changes" }));
 	expect(submittedBody).toBeUndefined();
 	expect(await screen.findByText(/Newly authorized machines.*new location/)).toBeTruthy();
@@ -214,7 +239,7 @@ test("new agents start unchecked on edit and changing access requires confirmati
 		.toMatchObject({
 			allowedAgentIds: ["local", "nas"],
 			expectedAgentIds: ["local"],
-			config: { ...config, bucket: "backups-new" },
+			config: { ...config, bucket: "backups-new", accessKeyId: "new-access", secretAccessKey: "new-secret" },
 		});
 });
 
@@ -242,7 +267,9 @@ test("saves repository edits while preserving stored credentials", async () => {
 	await userEvent.clear(screen.getByLabelText("Name"));
 	await userEvent.type(screen.getByLabelText("Name"), "Renamed repository");
 	await userEvent.click(screen.getByRole("button", { name: "Save Changes" }));
-	await expect.poll(() => submittedBody).toMatchObject({ name: "Renamed repository", config });
+	await expect
+		.poll(() => submittedBody)
+		.toMatchObject({ name: "Renamed repository", config, expectedAgentIds: ["local"] });
 });
 
 test("clears an optional stored credential through repository form validation", async () => {

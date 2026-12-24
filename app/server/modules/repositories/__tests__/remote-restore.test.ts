@@ -1,3 +1,4 @@
+import { agentManager } from "~/server/modules/agents/agents-manager";
 import { getAgentRuntimeState } from "~/server/modules/agents/helpers/runtime-state";
 import { startTestAgents } from "~/test/helpers/agent-lifecycle";
 import { spawn } from "node:child_process";
@@ -194,6 +195,7 @@ test.skipIf(!available && !requireNative).each(["built-in", "remote"])(
 		}
 
 		const { headers, organizationId } = await createTestSession();
+		const peer = execution === "remote" ? await connectAgent(organizationId, true) : undefined;
 		const { agentId, socket, controller } = await connectAgent(organizationId, execution === "remote");
 		const session = createControllerSession(socket, {
 			bubblewrapCommand,
@@ -209,8 +211,8 @@ test.skipIf(!available && !requireNative).each(["built-in", "remote"])(
 
 		const app = createApp();
 		const url = await serveRepository(join(dir, "repository"));
-		const createSharedRepository = async () => {
-			const peer = await connectAgent(organizationId, true);
+		const createSharedRepository = async (peer: Awaited<ReturnType<typeof connectAgent>>) => {
+			const dispatch = vi.spyOn(agentManager, "runResticCommand");
 			const peerSession = createControllerSession(peer.socket, {
 				resticCommand: "restic",
 				trustedRoots: createTrustedRootRegistry(),
@@ -231,6 +233,12 @@ test.skipIf(!available && !requireNative).each(["built-in", "remote"])(
 			});
 			const body = await response.json();
 			expect(response.status, JSON.stringify(body)).toBe(201);
+			expect(dispatch).toHaveBeenCalledWith(
+				peer.agentId,
+				expect.objectContaining({
+					command: expect.objectContaining({ name: "restic.init" }),
+				}),
+			);
 			peer.socket.close();
 			await vi.waitFor(() => expect(controller.isReady(peer.agentId)).toBe(false));
 			expect(controller.isReady(agentId)).toBe(true);
@@ -251,7 +259,7 @@ test.skipIf(!available && !requireNative).each(["built-in", "remote"])(
 				config: { backend: "rest", url, isExistingRepository: true, customPassword: password },
 			});
 		};
-		const repository = execution === "remote" ? await createSharedRepository() : await createBuiltinRepository();
+		const repository = peer ? await createSharedRepository(peer) : await createBuiltinRepository();
 		const volume = await createTestVolume({
 			organizationId,
 			agentId,
