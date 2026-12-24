@@ -1,7 +1,9 @@
+import { repositoryWithAccess } from "~/server/db/repository-access";
+import { assertRepositoryAccessUnchanged } from "../repositories/repository-access";
 import { insertSchedule, matchSchedulePrimary, saveScheduleEdit, saveScheduleEnabled } from "./schedule-writes";
 import { and, eq, inArray, lt } from "drizzle-orm";
 import { NotFoundError, BadRequestError, ConflictError } from "http-errors-enhanced";
-import { getMirrorIncompatibility } from "~/server/utils/backend-compatibility";
+import { getMirrorCredentialConflict, getMirrorIncompatibility } from "~/server/utils/backend-compatibility";
 import { generateShortId } from "~/server/utils/id";
 import { getOrganizationId } from "~/server/core/request-context";
 import { asShortId, type ShortId } from "~/server/utils/branded";
@@ -26,7 +28,7 @@ import type { ParsedTask } from "~/schemas/tasks";
 import { executionPlanner } from "~/server/execution/planner";
 import { requirePlan } from "~/server/execution/require-plan";
 import { presentRepositories } from "../repositories/repository-presentation";
-import { assertAgentOnline } from "../repositories/repository-restic";
+import { assertRepositoryOnline, assertRepositoryTargetsOnline } from "../repositories/repository-restic";
 import { presentBackupSchedule, presentBackupSchedules } from "./backup-presentation";
 
 const BACKUP_TASK_RESOURCE_TYPE = "backup_schedule";
@@ -44,7 +46,7 @@ const listSchedules = async () => {
 	const organizationId = getOrganizationId();
 	const schedules = await db.query.backupSchedulesTable.findMany({
 		where: { organizationId },
-		with: { volume: true, repository: true },
+		with: { volume: true, repository: repositoryWithAccess },
 		orderBy: { sortOrder: "asc", id: "asc" },
 	});
 
@@ -229,7 +231,7 @@ const getScheduleForVolume = async (volumeIdOrShortId: number | string) => {
 		where: {
 			AND: [{ volumeId: volume.id }, { organizationId }],
 		},
-		with: { volume: true, repository: true },
+		with: { volume: true, repository: repositoryWithAccess },
 	});
 
 	if (!schedule || !schedule.volume || !schedule.repository) {
@@ -240,7 +242,9 @@ const getScheduleForVolume = async (volumeIdOrShortId: number | string) => {
 };
 
 const readMirrors = (database: Pick<typeof db, "query">, scheduleId: number) =>
-	database.query.backupScheduleMirrorsTable.findMany({ where: { scheduleId }, with: { repository: true } }).sync();
+	database.query.backupScheduleMirrorsTable
+		.findMany({ where: { scheduleId }, with: { repository: repositoryWithAccess } })
+		.sync();
 
 const getMirrors = async (scheduleIdOrShortId: number | string) => {
 	const schedule = await getScheduleByIdOrShortId(scheduleIdOrShortId);
@@ -298,7 +302,7 @@ const updateMirrors = async (scheduleIdOrShortId: number | string, data: UpdateS
 			}
 
 			await assertMirrorCompatible(schedule.repository, repo);
-			return { scheduleId: schedule.id, repositoryId: repo.id, enabled: mirror.enabled };
+			return { scheduleId: schedule.id, repositoryId: repo.id, enabled: mirror.enabled, repository: repo };
 		}),
 	);
 
@@ -314,9 +318,16 @@ const updateMirrors = async (scheduleIdOrShortId: number | string, data: UpdateS
 				.where(matchSchedulePrimary(schedule))
 				.get();
 			if (!current) throw primaryChanged();
+			assertRepositoryAccessUnchanged(schedule.repository, tx);
 
 			tx.delete(backupScheduleMirrorsTable).where(eq(backupScheduleMirrorsTable.scheduleId, schedule.id)).run();
-			if (normalizedMirrors.length) tx.insert(backupScheduleMirrorsTable).values(normalizedMirrors).run();
+			if (normalizedMirrors.length) {
+				const values = normalizedMirrors.map(({ repository, ...mirror }) => {
+					assertRepositoryAccessUnchanged(repository, tx);
+					return mirror;
+				});
+				tx.insert(backupScheduleMirrorsTable).values(values).run();
+			}
 			return readMirrors(tx, schedule.id);
 		},
 		{ behavior: "immediate" },
@@ -330,6 +341,7 @@ const getMirrorCompatibility = async (scheduleIdOrShortId: number | string) => {
 	const schedule = await getScheduleByIdOrShortId(scheduleIdOrShortId);
 
 	const allRepositories = await db.query.repositoriesTable.findMany({
+		...repositoryWithAccess,
 		where: { organizationId },
 	});
 	const repos = allRepositories.filter((repo) => repo.id !== schedule.repositoryId);
@@ -383,7 +395,7 @@ const reorderSchedules = async (scheduleShortIds: ShortId[]) => {
 
 const cleanupOrphanedSchedules = async () => {
 	const schedules = await db.query.backupSchedulesTable.findMany({
-		with: { volume: true, repository: true },
+		with: { volume: true, repository: repositoryWithAccess },
 		columns: { id: true },
 	});
 
@@ -533,30 +545,37 @@ const recoverInterruptedBackups = (
 	}
 };
 
-const getMirrorSyncContext = async (scheduleIdOrShortId: number | string, mirrorShortId: ShortId) => {
+const getMirrorContext = async (scheduleIdOrShortId: number | string, mirrorShortId: ShortId) => {
 	const organizationId = getOrganizationId();
 	const schedule = await getScheduleByIdOrShortId(scheduleIdOrShortId);
 
-	const mirrorRepo = await db.query.repositoriesTable.findFirst({
+	const mirrorRepository = await db.query.repositoriesTable.findFirst({
+		...repositoryWithAccess,
 		where: {
-			AND: [{ shortId: { eq: mirrorShortId } }, { organizationId }],
+			shortId: mirrorShortId,
+			organizationId,
 		},
 	});
 
-	if (!mirrorRepo) {
+	if (!mirrorRepository) {
 		throw new NotFoundError("Mirror repository not found");
 	}
 
-	const mirror = await mirrorQueries.findByScheduleAndRepository(schedule.id, mirrorRepo.id);
+	const mirror = await mirrorQueries.findByScheduleAndRepository(schedule.id, mirrorRepository.id);
 
 	if (!mirror) {
 		throw new NotFoundError("Mirror not found for this schedule");
 	}
 
-	const reason = await getMirrorIncompatibility(schedule.repository, mirrorRepo);
-	if (reason) throw new BadRequestError(reason);
-	assertAgentOnline(schedule.repository.agentId);
-	return { organizationId, schedule, mirrorRepository: mirrorRepo };
+	const plan = {
+		organizationId,
+		scheduleId: schedule.id,
+		scheduleShortId: schedule.shortId,
+		targetDisplayName: schedule.name,
+		sourceRepository: schedule.repository,
+		mirrorRepository,
+	};
+	return { schedule, plan };
 };
 
 const startMirrorSync = async (
@@ -564,41 +583,28 @@ const startMirrorSync = async (
 	mirrorShortId: ShortId,
 	snapshotIds?: string[],
 ) => {
-	const { organizationId, schedule, mirrorRepository } = await getMirrorSyncContext(
-		scheduleIdOrShortId,
-		mirrorShortId,
-	);
+	const { schedule, plan } = await getMirrorContext(scheduleIdOrShortId, mirrorShortId);
+	const { sourceRepository, mirrorRepository } = plan;
+	const targets = requirePlan(executionPlanner.mirror(sourceRepository, mirrorRepository));
+	const reason = await getMirrorCredentialConflict(sourceRepository, mirrorRepository);
+	if (reason) throw new BadRequestError(reason);
+	assertRepositoryTargetsOnline(targets, sourceRepository.type);
 
-	const plan = {
-		organizationId,
-		scheduleId: schedule.id,
-		scheduleShortId: schedule.shortId,
-		targetDisplayName: schedule.name,
-		sourceRepository: schedule.repository,
-		mirrorRepository,
-		retentionPolicy: schedule.retentionPolicy,
-		customResticParams: schedule.customResticParams ?? [],
-		trigger: "manual" as const,
-		snapshotIds,
-	};
-
-	return commands.createMirrorSync(plan).start();
+	return commands
+		.createMirrorSync({
+			...plan,
+			retentionPolicy: schedule.retentionPolicy,
+			customResticParams: schedule.customResticParams ?? [],
+			trigger: "manual",
+			snapshotIds,
+		})
+		.start();
 };
 
 const startMirrorStatus = async (scheduleIdOrShortId: number | string, mirrorShortId: ShortId) => {
-	const { organizationId, schedule, mirrorRepository } = await getMirrorSyncContext(
-		scheduleIdOrShortId,
-		mirrorShortId,
-	);
-	const plan = {
-		organizationId,
-		scheduleId: schedule.id,
-		scheduleShortId: schedule.shortId,
-		targetDisplayName: schedule.name,
-		sourceRepository: schedule.repository,
-		mirrorRepository,
-	};
-
+	const { plan } = await getMirrorContext(scheduleIdOrShortId, mirrorShortId);
+	assertRepositoryOnline(plan.sourceRepository);
+	assertRepositoryOnline(plan.mirrorRepository);
 	return commands.createMirrorStatus(plan).start();
 };
 
@@ -620,7 +626,7 @@ const runForget = async (scheduleId: number, repositoryId?: string) => {
 		throw new NotFoundError("Repository not found");
 	}
 
-	assertAgentOnline(repository.agentId);
+	assertRepositoryOnline(repository);
 
 	const plan = {
 		organizationId,

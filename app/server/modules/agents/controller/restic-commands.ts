@@ -14,6 +14,8 @@ export type ResticCommandRequest = Omit<ResticCommandPayload, "commandId" | "rep
 	signal?: AbortSignal;
 };
 
+export class ResticNotDispatched extends Data.TaggedError("ResticNotDispatched")<{ message: string }> {}
+
 export class AgentSessionClosed extends Data.TaggedError("AgentSessionClosed")<{ message: string }> {}
 
 type PendingCommand = {
@@ -119,7 +121,7 @@ export const createResticCommands = (send: Send, decodeFailure = decodeRemoteFai
 				Effect.filterOrFail(
 					Boolean,
 					() =>
-						new AgentSessionClosed({
+						new ResticNotDispatched({
 							message: `Agent session closed before restic command ${name} could be sent`,
 						}),
 				),

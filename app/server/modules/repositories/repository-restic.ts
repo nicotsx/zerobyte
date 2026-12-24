@@ -1,11 +1,11 @@
-import { Effect } from "effect";
+import { agentManager } from "../agents/agents-manager";
+import { Effect, Result } from "effect";
 import { ServiceUnavailableError } from "http-errors-enhanced";
-import { executionPlanner, PlanningError } from "~/server/execution/planner";
+import { executionPlanner, PlanningError, type AgentTarget, type ScopedRepository } from "~/server/execution/planner";
 import { requirePlan } from "~/server/execution/require-plan";
 import type { Repository } from "~/server/db/schema";
-import { agentManager } from "../agents/agents-manager";
 import { AGENT_OFFLINE_MESSAGE } from "../agents/constants";
-import { agentExecution } from "./execution/agent";
+import { agentExecution, unavailableRepositoryAgent } from "./execution/agent";
 import type {
 	ConsoleRequest,
 	DownloadOptions,
@@ -13,11 +13,19 @@ import type {
 	ServerRepositoryExecution,
 } from "./execution/operations";
 
-export const isRepositoryMachineOnline = (agentId: string) => agentManager.isAgentReady(agentId);
-
-export const assertAgentOnline = (agentId: string) => {
-	if (!isRepositoryMachineOnline(agentId)) throw new ServiceUnavailableError(AGENT_OFFLINE_MESSAGE);
+export const isRepositoryMachineOnline = (repository: Repository) => {
+	const plan = executionPlanner.repository(repository);
+	return Result.isSuccess(plan) && !!agentManager.findRepositoryAgent(plan.success, repository.type);
 };
+
+export const assertRepositoryTargetsOnline = (targets: readonly AgentTarget[], backend: Repository["type"]) => {
+	if (agentManager.findRepositoryAgent(targets, backend)) return;
+	if (backend === "local") throw new ServiceUnavailableError(AGENT_OFFLINE_MESSAGE);
+	throw unavailableRepositoryAgent();
+};
+
+export const assertRepositoryOnline = (repository: ScopedRepository) =>
+	assertRepositoryTargetsOnline(requirePlan(executionPlanner.repository(repository)), repository.type);
 
 export const createRepositoryRouter = (
 	planner: Pick<typeof executionPlanner, "repository" | "serverOperation" | "mirror">,
@@ -32,8 +40,8 @@ export const createRepositoryRouter = (
 		run: (ops: RepositoryExecution) => Effect.Effect<A, E>,
 	) =>
 		Effect.gen(function* () {
-			const target = yield* Effect.fromResult(planner.repository(repository));
-			return yield* run(agentExecution(repository, target, planner));
+			const targets = yield* Effect.fromResult(planner.repository(repository));
+			return yield* run(agentExecution(repository, targets, planner));
 		});
 
 	const snapshotDownload = (repository: Repository) => {

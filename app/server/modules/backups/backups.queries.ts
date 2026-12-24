@@ -1,3 +1,4 @@
+import { repositoryWithAccess } from "~/server/db/repository-access";
 import { NotFoundError } from "http-errors-enhanced";
 import { and, eq } from "drizzle-orm";
 import { asShortId } from "~/server/utils/branded";
@@ -22,7 +23,7 @@ export const scheduleQueries = {
 	findById: async (scheduleId: number, organizationId: string) => {
 		const schedule = await db.query.backupSchedulesTable.findFirst({
 			where: { AND: [{ id: scheduleId }, { organizationId }] },
-			with: { volume: true, repository: true, mirrors: { columns: { id: true } } },
+			with: { volume: true, repository: repositoryWithAccess, mirrors: { columns: { id: true } } },
 		});
 		if (!schedule) return undefined;
 
@@ -97,14 +98,14 @@ export const mirrorQueries = {
 	findForCompletedBackup: async (scheduleId: number, organizationId: string) => {
 		return db.query.backupScheduleMirrorsTable.findMany({
 			where: { scheduleId, enabled: true, backupSchedule: { organizationId } },
-			with: { repository: true, backupSchedule: true },
+			with: { repository: repositoryWithAccess, backupSchedule: true },
 		});
 	},
 
 	findByScheduleAndRepository: async (scheduleId: number, repositoryId: string) => {
 		return db.query.backupScheduleMirrorsTable.findFirst({
 			where: { scheduleId, repositoryId },
-			with: { repository: true },
+			with: { repository: repositoryWithAccess },
 		});
 	},
 };
@@ -112,11 +113,13 @@ export const mirrorQueries = {
 export const repositoryQueries = {
 	findByIdOrShortId: (id: string, organizationId: string, tx: Pick<typeof db, "query"> = db) =>
 		tx.query.repositoriesTable.findFirst({
+			...repositoryWithAccess,
 			where: { AND: [{ organizationId }, { OR: [{ id }, { shortId: { eq: asShortId(id) } }] }] },
 		}),
 
 	findById: async (repositoryId: string, organizationId: string) => {
 		return db.query.repositoriesTable.findFirst({
+			...repositoryWithAccess,
 			where: { AND: [{ id: repositoryId }, { organizationId }] },
 		});
 	},

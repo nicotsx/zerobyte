@@ -1,6 +1,9 @@
-import { getMirrorIncompatibility } from "~/server/utils/backend-compatibility";
-import type { executionPlanner } from "~/server/execution/planner";
-import type { AgentTarget } from "~/server/execution/planner";
+import { getCopyCompatibleCustomResticParams } from "@zerobyte/core/restic/server";
+import { isSharedRepositoryBackend } from "@zerobyte/contracts/backup-context";
+import { getMirrorCredentialConflict } from "~/server/utils/backend-compatibility";
+import type { AgentTarget, executionPlanner } from "~/server/execution/planner";
+
+import { ResticNotDispatched, type ResticCommandRequest } from "../../agents/controller/restic-commands";
 import { z } from "zod";
 import {
 	lsResultSchema,
@@ -12,6 +15,7 @@ import { Effect } from "effect";
 import type { ResticCommand } from "@zerobyte/contracts/agent-protocol";
 import { LOCAL_AGENT_ID } from "../../agents/constants";
 import { agentManager } from "../../agents/agents-manager";
+import { assertAgentAccess } from "../repository-access";
 import { prepareRepositoryExecution } from "../helpers/repository-execution";
 import type { RepositoryExecution } from "./operations";
 import type { Repository } from "~/server/db/schema";
@@ -34,29 +38,41 @@ const prepare = (repository: Repository) =>
 		catch: () => new Error("Could not prepare repository credentials"),
 	});
 
+export const unavailableRepositoryAgent = () =>
+	new ResticNotDispatched({
+		message: "No authorized machine is available. Connect an authorized machine and try again.",
+	});
+
+const send = <T>(target: AgentTarget, request: Omit<ResticCommandRequest, "organizationId">, schema: z.ZodType<T>) =>
+	Effect.gen(function* () {
+		const response = yield* agentManager.runResticCommand(target.agentId, {
+			organizationId: target.organizationId,
+			...request,
+		});
+		const result = schema.safeParse(response);
+		if (!result.success)
+			return yield* Effect.fail(new Error("Invalid machine response for " + request.command.name));
+		return result.data;
+	});
+
+const checkAccess = (repository: Repository, target: AgentTarget) =>
+	Effect.try({
+		try: () => assertAgentAccess(repository, target.agentId),
+		catch: (error) => (error instanceof Error ? error : new Error("Could not verify repository access")),
+	});
+
 export const agentExecution = (
 	repository: Repository,
-	{ agentId, organizationId }: AgentTarget,
+	targets: AgentTarget[],
 	planner: Pick<typeof executionPlanner, "mirror">,
 ): RepositoryExecution => {
-	const dispatch = <T>(
-		command: ResticCommand,
-		schema: z.ZodType<T>,
-		signal?: AbortSignal,
-		onMessage?: (message: string) => void,
-	) =>
+	const dispatch = <T>(command: ResticCommand, schema: z.ZodType<T>, signal?: AbortSignal) =>
 		Effect.gen(function* () {
 			const execution = yield* prepare(repository);
-			const response = yield* agentManager.runResticCommand(agentId, {
-				organizationId,
-				...execution,
-				onMessage,
-				command,
-				signal,
-			});
-			const result = schema.safeParse(response);
-			if (!result.success) return yield* Effect.fail(new Error("Invalid machine response for " + command.name));
-			return result.data;
+			const target = agentManager.findRepositoryAgent(targets, repository.type);
+			if (!target) return yield* Effect.fail(unavailableRepositoryAgent());
+			yield* checkAccess(repository, target);
+			return yield* send(target, { ...execution, command, signal }, schema);
 		});
 
 	return {
@@ -74,33 +90,49 @@ export const agentExecution = (
 		stats: () => dispatch({ name: "restic.stats" }, resticStatsSchema),
 		copy: (destination, { tag, signal, snapshotIds, customResticParams, onMessage }) =>
 			Effect.gen(function* () {
-				const reason = yield* Effect.tryPromise(() =>
-					getMirrorIncompatibility(repository, destination, planner),
-				);
+				const shared = yield* Effect.fromResult(planner.mirror(repository, destination));
+				const reason = yield* Effect.tryPromise(() => getMirrorCredentialConflict(repository, destination));
 				if (reason) return yield* Effect.fail(new Error(reason));
 
+				const execution = yield* prepare(repository);
 				const { repositoryConfig, runtime } = yield* prepare(destination);
-				const destinationConfig = {
-					...repositoryConfig,
-					isExistingRepository: true,
-					customPassword: runtime.password,
-				};
-
-				const local = agentId === LOCAL_AGENT_ID;
+				const target = agentManager.findRepositoryAgent(shared, repository.type);
+				if (!target) return yield* Effect.fail(unavailableRepositoryAgent());
+				const local = target.agentId === LOCAL_AGENT_ID;
 				if (!local && !tag)
 					return yield* Effect.fail(new Error("Agent mirrors require a backup schedule tag."));
 
-				return yield* dispatch(
+				if (!local && isSharedRepositoryBackend(repository.type) && customResticParams?.length) {
+					const flags = yield* Effect.try(() => getCopyCompatibleCustomResticParams(customResticParams));
+					if (flags.length)
+						return yield* Effect.fail(
+							new Error(
+								"Custom Restic copy options require the built-in machine. Grant it access to both repositories and ensure it is online.",
+							),
+						);
+				}
+
+				yield* checkAccess(repository, target);
+				yield* checkAccess(destination, target);
+				return yield* send(
+					target,
 					{
-						name: "restic.copy",
-						destinationConfig,
-						tag,
-						snapshotIds: snapshotIds?.length ? snapshotIds : undefined,
-						customResticParams: local ? customResticParams : undefined,
+						...execution,
+						signal,
+						onMessage,
+						command: {
+							name: "restic.copy",
+							destinationConfig: {
+								...repositoryConfig,
+								isExistingRepository: true,
+								customPassword: runtime.password,
+							},
+							tag,
+							snapshotIds: snapshotIds?.length ? snapshotIds : undefined,
+							customResticParams: local ? customResticParams : undefined,
+						},
 					},
 					copyResult,
-					signal,
-					onMessage,
 				);
 			}),
 	};

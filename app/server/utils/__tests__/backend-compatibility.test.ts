@@ -10,6 +10,7 @@ const server = (config: RepositoryConfig) => ({
 	organizationId: "org",
 	config,
 	agentId: "local",
+	allowedAgentIds: ["local"],
 });
 type SftpConfig = Extract<RepositoryConfig, { backend: "sftp" }>;
 
@@ -54,6 +55,14 @@ test.each<[string, Partial<SftpConfig>]>([
 		const reason = await getMirrorIncompatibility(server(sourceConfig), server(mirrorConfig));
 		expect(reason).toMatch(/private keys and SSH settings/);
 	}
+});
+
+test("a shared remote agent must be able to open both mirror repositories with the same credentials", async () => {
+	const source = { ...server(sftp), allowedAgentIds: ["one", "both"] };
+	const mirror = { ...server({ ...sftp, path: "/mirror" }), allowedAgentIds: ["both", "two"] };
+	expect(await getMirrorIncompatibility(source, mirror)).toBeNull();
+	const other = { ...mirror, config: { ...sftp, privateKey: "different" } };
+	expect(await getMirrorIncompatibility(source, other)).toMatch(/private keys/);
 });
 
 test("preserves unrelated backend compatibility and credential rejection", async () => {

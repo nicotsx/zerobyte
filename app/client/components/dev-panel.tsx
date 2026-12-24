@@ -8,7 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 import { Label } from "./ui/label";
 import { Textarea } from "./ui/textarea";
 import { listRepositoriesOptions } from "~/client/api-client/@tanstack/react-query.gen";
-import { isAgentRepository } from "@zerobyte/contracts/backup-context";
+import { hasServerAccess } from "@zerobyte/contracts/backup-context";
 import { devPanelExec } from "~/client/api-client/sdk.gen";
 import { parseError } from "../lib/errors";
 
@@ -159,13 +159,13 @@ export function DevPanel({ open, onOpenChange }: DevPanelProps) {
 										<SelectItem
 											key={repo.id}
 											value={repo.shortId}
-											disabled={isAgentRepository(repo)}
+											disabled={!hasServerAccess(repo)}
 										>
 											{repo.name} ({repo.type})
-											{isAgentRepository(repo) && (
+											{!hasServerAccess(repo) && (
 												<span className="text-muted-foreground">
 													{" "}
-													· not available for repositories stored on another machine
+													· this server does not have access
 												</span>
 											)}
 										</SelectItem>

@@ -11,6 +11,7 @@ import { v00007 } from "./migrations/00007-require-recovery-key-redownload";
 import { v00008 } from "./migrations/00008-backfill-mirror-sync-tasks";
 import { v00009 } from "./migrations/00009-separate-organization-secrets";
 import { v00010 } from "./migrations/00010-encrypt-oidc-configurations";
+import { v00012 } from "./migrations/00012-backfill-repository-access";
 import { appMetadataTable } from "../../db/schema";
 import { db } from "../../db/db";
 
@@ -74,15 +75,17 @@ const registry: MigrationEntity[] = [
 	v00009,
 	v00010,
 	v00011,
+	v00012,
 ];
 
 export const runMigrations = async () => {
-	const [user, oidcProvider] = await Promise.all([
+	const [user, oidcProvider, repository] = await Promise.all([
 		db.query.usersTable.findFirst({ columns: { id: true } }),
 		db.query.ssoProvider.findFirst({ where: { oidcConfig: { isNotNull: true } }, columns: { id: true } }),
+		db.query.repositoriesTable.findFirst({ columns: { id: true } }),
 	]);
 
-	if (!user && !oidcProvider) {
+	if (!user && !oidcProvider && !repository) {
 		logger.debug("Fresh installation detected, skipping migration checkpoint validation.");
 
 		for (const migration of registry) {

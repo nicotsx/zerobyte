@@ -141,14 +141,20 @@ describe("trusted filesystem source browsing", () => {
 			const rootId = builtinLocal ? LOCAL_FILESYSTEM_ROOT_ID : "filesystem";
 			const roots = [{ id: "filesystem", label: "Filesystem", path: "/", allowBackup: true }];
 			const registry = (builtinLocal ? createBuiltinRootRegistry : createTrustedRootRegistry)({ roots });
-			await db.insert(agentsTable).values({
-				id: agentId,
-				organizationId: builtinLocal ? null : organizationId,
-				name: "Filesystem agent",
-				kind: builtinLocal ? "local" : "remote",
-				status: "online",
-				capabilities: { trustedRoots: getTrustedRootDescriptors(registry) },
-			});
+			await db
+				.insert(agentsTable)
+				.values({
+					id: agentId,
+					organizationId: builtinLocal ? null : organizationId,
+					name: "Filesystem agent",
+					kind: builtinLocal ? "local" : "remote",
+					status: "online",
+					capabilities: { trustedRoots: getTrustedRootDescriptors(registry) },
+				})
+				.onConflictDoUpdate({
+					target: agentsTable.id,
+					set: { status: "online", capabilities: { trustedRoots: getTrustedRootDescriptors(registry) } },
+				});
 			agentManagerMock.runFilesystemCommand.mockImplementation(
 				(_agentId: string, _organizationId: string, command: FilesystemCommand) =>
 					Effect.tryPromise(async () => {

@@ -1,4 +1,3 @@
-import { isAgentRepository } from "@zerobyte/contracts/backup-context";
 import { Result } from "effect";
 import { executionPlanner } from "~/server/execution/planner";
 import type { RepositoryConfig } from "@zerobyte/core/restic";
@@ -118,18 +117,31 @@ const hasCompatibleCredentials = async (
 	}
 };
 
-type MirrorRepository = { id: string; organizationId: string; agentId: string; config: RepositoryConfig };
+type MirrorRepository = {
+	id: string;
+	organizationId: string;
+	agentId: string;
+	allowedAgentIds: readonly string[];
+	config: RepositoryConfig;
+};
 
 // The machine running Restic must be able to open both repositories with the same process environment.
 export const getMirrorIncompatibility = async (
 	source: MirrorRepository,
 	mirror: MirrorRepository,
-	planner: Pick<typeof executionPlanner, "mirror"> = executionPlanner,
 ): Promise<string | null> => {
-	const plan = planner.mirror({ ...source, type: source.config.backend }, { ...mirror, type: mirror.config.backend });
+	const plan = executionPlanner.mirror(
+		{ ...source, type: source.config.backend },
+		{ ...mirror, type: mirror.config.backend },
+	);
 	if (Result.isFailure(plan)) return plan.failure.message;
-	if (isAgentRepository(source)) return null;
+	return getMirrorCredentialConflict(source, mirror);
+};
 
+export const getMirrorCredentialConflict = async (
+	source: MirrorRepository,
+	mirror: MirrorRepository,
+): Promise<string | null> => {
 	const group = getBackendConflictGroup(source.config.backend);
 	if (!group || group !== getBackendConflictGroup(mirror.config.backend)) return null;
 

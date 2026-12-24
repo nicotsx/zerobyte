@@ -1,0 +1,1 @@
+ALTER TABLE `repository_agent_access` ADD `explicitly_provisioned` integer DEFAULT false NOT NULL;

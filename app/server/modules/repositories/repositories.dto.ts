@@ -19,6 +19,7 @@ export const repositorySchema = z.object({
 	name: z.string(),
 	type: z.enum(REPOSITORY_BACKENDS),
 	agentId: z.string(),
+	allowedAgentIds: z.array(z.string()),
 	agentName: z.string().nullable(),
 	config: repositoryConfigSchema,
 	compressionMode: z.enum(COMPRESSION_MODES).nullable(),

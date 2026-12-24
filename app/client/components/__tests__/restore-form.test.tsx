@@ -140,7 +140,7 @@ const renderRestoreForm = (queryClient = createTestQueryClient()) => {
 
 	return render(
 		<RestoreForm
-			repository={fromAny({ shortId: repositoryId, name: "Repo 1" })}
+			repository={fromAny({ shortId: repositoryId, name: "Repo 1", type: "local", agentId: "local" })}
 			snapshot={snapshotFixture(snapshotId, { queryBasePath: "/mnt/project", displayBasePath: "/mnt" })}
 			returnPath={`/repositories/${repositoryId}/${snapshotId}`}
 		/>,
@@ -181,7 +181,7 @@ describe("RestoreForm", () => {
 		server.use(snapshotFilesHandler);
 		render(
 			<RestoreForm
-				repository={fromAny({ shortId: repositoryId, name: "Repo 1" })}
+				repository={fromAny({ shortId: repositoryId, name: "Repo 1", type: "local", agentId: "local" })}
 				snapshot={snapshotFixture(snapshotId, {
 					serverOriginalLocationUnavailableReason: "Choose a server folder.",
 					sourceMachine: {
@@ -217,7 +217,7 @@ describe("RestoreForm", () => {
 			"Update the agent and run zerobyte-agent check on the source machine to verify restore isolation.";
 		render(
 			<RestoreForm
-				repository={fromAny({ shortId: repositoryId, name: "Repo 1" })}
+				repository={fromAny({ shortId: repositoryId, name: "Repo 1", type: "local", agentId: "local" })}
 				snapshot={snapshotFixture(snapshotId, {
 					serverOriginalLocationUnavailableReason: "Choose a server folder.",
 					sourceMachine: { status: "unavailable", name: null, reason, needsSetup: false },
@@ -235,7 +235,7 @@ describe("RestoreForm", () => {
 		server.use(snapshotFilesHandler);
 		render(
 			<RestoreForm
-				repository={fromAny({ shortId: repositoryId, name: "Repo 1" })}
+				repository={fromAny({ shortId: repositoryId, name: "Repo 1", type: "local", agentId: "local" })}
 				snapshot={snapshotFixture(snapshotId, {
 					sourceMachine: { status: "unavailable", name: "NAS", reason: "NAS is offline.", needsSetup: false },
 				})}
@@ -253,57 +253,62 @@ describe("RestoreForm", () => {
 		expect(screen.queryByText("sudo zerobyte-agent folders allow-restore")).toBeNull();
 	});
 
-	test.each(["original", "custom", "hosted"])("submits the %s source-machine destination", async (location) => {
-		let restoreBody: unknown;
-		server.use(
-			snapshotFilesHandler,
-			http.post("/api/v1/repositories/:shortId/restore", async ({ request }) => {
-				restoreBody = await request.json();
-				return HttpResponse.json({ restoreId: "task-restore", status: "started" }, { status: 202 });
-			}),
-		);
+	test.each(["original", "custom", "hosted", "network"])(
+		"submits the %s source-machine destination",
+		async (location) => {
+			let restoreBody: unknown;
+			server.use(
+				snapshotFilesHandler,
+				http.post("/api/v1/repositories/:shortId/restore", async ({ request }) => {
+					restoreBody = await request.json();
+					return HttpResponse.json({ restoreId: "task-restore", status: "started" }, { status: 202 });
+				}),
+			);
 
-		render(
-			<RestoreForm
-				repository={fromAny({
-					shortId: repositoryId,
-					name: "Repo 1",
-					agentId: location === "hosted" ? "nas" : "local",
-				})}
-				snapshot={snapshotFixture(snapshotId, {
-					serverOriginalLocationUnavailableReason: "Choose a server folder.",
-					sourceMachine: {
-						status: "available",
-						id: "nas",
-						name: "NAS",
-						roots: [{ id: "recovery", label: "Recovery" }],
-						originalLocationUnavailableReason: null,
-					},
-				})}
-				returnPath="/repositories/repo-1"
-			/>,
-		);
+			render(
+				<RestoreForm
+					repository={fromAny({
+						shortId: repositoryId,
+						name: "Repo 1",
+						type: location === "hosted" ? "local" : "s3",
+						agentId: location === "hosted" ? "nas" : "local",
+						allowedAgentIds: location === "network" ? ["nas"] : ["local", "nas"],
+					})}
+					snapshot={snapshotFixture(snapshotId, {
+						serverOriginalLocationUnavailableReason: "Choose a server folder.",
+						sourceMachine: {
+							status: "available",
+							id: "nas",
+							name: "NAS",
+							roots: [{ id: "recovery", label: "Recovery" }],
+							originalLocationUnavailableReason: null,
+						},
+					})}
+					returnPath="/repositories/repo-1"
+				/>,
+			);
 
-		expect(await screen.findByRole("radio", { name: "Original location", checked: true })).toBeTruthy();
-		if (location === "hosted") {
-			expect(screen.queryByRole("radio", { name: "A folder on this server" })).toBeNull();
-			expect(screen.getByRole("button", { name: "Download All" }).hasAttribute("disabled")).toBe(true);
-		}
-		if (location === "custom") {
-			await userEvent.click(screen.getByRole("radio", { name: "Another folder on NAS" }));
-			await userEvent.type(screen.getByRole("textbox", { name: "Subfolder (optional)" }), "photos");
-		}
-		await userEvent.click(screen.getByRole("button", { name: "Restore All" }));
+			expect(await screen.findByRole("radio", { name: "Original location", checked: true })).toBeTruthy();
+			if (location === "hosted" || location === "network") {
+				expect(screen.queryByRole("radio", { name: "A folder on this server" })).toBeNull();
+				expect(screen.getByRole("button", { name: "Download All" }).hasAttribute("disabled")).toBe(true);
+			}
+			if (location === "custom") {
+				await userEvent.click(screen.getByRole("radio", { name: "Another folder on NAS" }));
+				await userEvent.type(screen.getByRole("textbox", { name: "Subfolder (optional)" }), "photos");
+			}
+			await userEvent.click(screen.getByRole("button", { name: "Restore All" }));
 
-		await waitFor(() =>
-			expect(restoreBody).toEqual({
-				snapshotId,
-				targetAgentId: "nas",
-				...(location === "custom" && { targetFolder: { rootId: "recovery", relativePath: "photos" } }),
-				overwrite: "always",
-			}),
-		);
-	});
+			await waitFor(() =>
+				expect(restoreBody).toEqual({
+					snapshotId,
+					targetAgentId: "nas",
+					...(location === "custom" && { targetFolder: { rootId: "recovery", relativePath: "photos" } }),
+					overwrite: "always",
+				}),
+			);
+		},
+	);
 
 	test("requires a chosen server folder when the snapshot source is not on this server", async () => {
 		let restoreBody: unknown;
@@ -322,7 +327,7 @@ describe("RestoreForm", () => {
 		);
 		render(
 			<RestoreForm
-				repository={fromAny({ shortId: repositoryId, name: "Repo 1" })}
+				repository={fromAny({ shortId: repositoryId, name: "Repo 1", type: "local", agentId: "local" })}
 				snapshot={snapshotFixture(snapshotId, {
 					queryBasePath: "/mnt/project",
 					displayBasePath: "/",
@@ -549,7 +554,12 @@ describe("RestoreForm", () => {
 
 	test("resets restore lifecycle state when the repository snapshot scope changes", async () => {
 		server.use(snapshotFilesHandler);
-		const repository: Repository = fromAny({ shortId: repositoryId, name: "Repo 1" });
+		const repository: Repository = fromAny({
+			shortId: repositoryId,
+			name: "Repo 1",
+			type: "local",
+			agentId: "local",
+		});
 		const { rerender } = render(
 			<RestoreSnapshotPage
 				repository={repository}
@@ -608,7 +618,7 @@ describe("RestoreForm", () => {
 
 		render(
 			<RestoreForm
-				repository={fromAny({ shortId: "repo-1", name: "Repo 1" })}
+				repository={fromAny({ shortId: "repo-1", name: "Repo 1", type: "local", agentId: "local" })}
 				snapshot={snapshotFixture("snap-1", { queryBasePath: "/mnt/project/subdir", displayBasePath: "/mnt" })}
 				returnPath="/repositories/repo-1/snap-1"
 			/>,
@@ -660,7 +670,7 @@ describe("RestoreForm", () => {
 
 		render(
 			<RestoreForm
-				repository={fromAny({ shortId: "repo-1", name: "Repo 1" })}
+				repository={fromAny({ shortId: "repo-1", name: "Repo 1", type: "local", agentId: "local" })}
 				snapshot={snapshotFixture("snap-1", {
 					queryBasePath: "/mnt/project",
 					displayBasePath: "/other/root",
@@ -729,7 +739,7 @@ describe("RestoreForm", () => {
 
 		render(
 			<RestoreForm
-				repository={fromAny({ shortId: "repo-1", name: "Repo 1" })}
+				repository={fromAny({ shortId: "repo-1", name: "Repo 1", type: "local", agentId: "local" })}
 				snapshot={snapshotFixture("snap-1", {
 					queryBasePath: "/mnt/project",
 					displayBasePath: "/mnt",

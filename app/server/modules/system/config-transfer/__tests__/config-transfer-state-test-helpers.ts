@@ -1,3 +1,4 @@
+import { repositoryWithAccess } from "~/server/db/repository-access";
 import { expect } from "vitest";
 import { db } from "~/server/db/db";
 import type { BackupSchedule } from "~/server/db/schema";
@@ -11,6 +12,7 @@ const durableAndRuntimeFields = {
 			"name",
 			"type",
 			"agentId",
+			"allowedAgentIds",
 			"config",
 			"compressionMode",
 			"autoCheckEnabled",
@@ -134,7 +136,7 @@ const getMachineName = async (agentId: string) =>
 
 export const loadConfigState = async (organizationId: string) => {
 	const [repositories, volumes, backupSchedules, notificationDestinations] = await Promise.all([
-		db.query.repositoriesTable.findMany({ where: { organizationId } }),
+		db.query.repositoriesTable.findMany({ ...repositoryWithAccess, where: { organizationId } }),
 		db.query.volumesTable.findMany({ where: { organizationId } }),
 		db.query.backupSchedulesTable.findMany({ where: { organizationId } }),
 		db.query.notificationDestinationsTable.findMany({ where: { organizationId } }),
@@ -175,6 +177,7 @@ export const loadConfigState = async (organizationId: string) => {
 				repositories.map(async (repository) => ({
 					name: repository.name,
 					machine: await getMachineName(repository.agentId),
+					allowedMachines: await Promise.all(repository.allowedAgentIds.map(getMachineName)),
 					type: repository.type,
 					config: await decryptRepositoryConfig(repository.config),
 					compressionMode: repository.compressionMode,

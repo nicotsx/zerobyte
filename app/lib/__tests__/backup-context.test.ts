@@ -8,7 +8,10 @@ describe("backup repository compatibility", () => {
 	test("allows every repository for sources on this server", () => {
 		for (const repositoryType of repositoryTypes) {
 			expect(
-				getBackupRepositoryCompatibility({ agentId: "local" }, { type: repositoryType, agentId: "local" }),
+				getBackupRepositoryCompatibility(
+					{ agentId: "local" },
+					{ type: repositoryType, agentId: "local", allowedAgentIds: ["local", "remote-agent"] },
+				),
 			).toEqual({
 				compatible: true,
 				reason: null,
@@ -19,7 +22,7 @@ describe("backup repository compatibility", () => {
 	test.each(repositoryTypes)("classifies remote source compatibility for %s", (repositoryType) => {
 		const compatibility = getBackupRepositoryCompatibility(
 			{ agentId: "remote-agent" },
-			{ type: repositoryType, agentId: "local" },
+			{ type: repositoryType, agentId: "local", allowedAgentIds: ["local", "remote-agent"] },
 		);
 		const expectedCompatible = repositoryType !== "local" && repositoryType !== "rclone";
 

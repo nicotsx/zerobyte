@@ -1,3 +1,4 @@
+import { replaceRepositoryAccess } from "~/server/db/repository-access";
 import { and, eq, gt, inArray, ne } from "drizzle-orm";
 import { ConflictError } from "http-errors-enhanced";
 import { repoMutex } from "~/server/core/repository-mutex";
@@ -171,11 +172,18 @@ const importRepositories = (
 				...bandwidth,
 				organizationId,
 				agentId:
-					repository.machineRef === null
-						? LOCAL_AGENT_ID
-						: getRequiredId(machineIds, repository.machineRef, "machine"),
+					repository.config.backend === "local" && repository.allowedMachineRefs[0] != null
+						? getRequiredId(machineIds, repository.allowedMachineRefs[0], "machine")
+						: LOCAL_AGENT_ID,
 			})
 			.run();
+		replaceRepositoryAccess(
+			tx,
+			{ id, type: repository.config.backend },
+			repository.allowedMachineRefs.map((ref) =>
+				ref === null ? LOCAL_AGENT_ID : getRequiredId(machineIds, ref, "machine"),
+			),
+		);
 		ids.set(repository.ref, id);
 	}
 

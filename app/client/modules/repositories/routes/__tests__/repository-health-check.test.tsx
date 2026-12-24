@@ -46,6 +46,7 @@ const repository = {
 	id: "repository-1",
 	shortId: "repo-1",
 	agentId: "local",
+	allowedAgentIds: ["local"],
 	agentName: null,
 	provisioningId: null,
 	name: "Repository 1",

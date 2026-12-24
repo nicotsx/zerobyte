@@ -320,7 +320,7 @@ describe("backups security", () => {
 		});
 
 		test("starts a retention task and rejects a duplicate active request", async () => {
-			vi.spyOn(agentManager, "isAgentReady").mockReturnValue(true);
+			vi.spyOn(agentManager, "findRepositoryAgent").mockImplementation((targets) => targets[0]);
 			const volume = await createTestVolume({ organizationId: session.organizationId });
 			const repository = await createTestRepository({ organizationId: session.organizationId });
 			const schedule = await createTestBackupSchedule({

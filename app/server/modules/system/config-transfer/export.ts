@@ -1,3 +1,5 @@
+import { repositoryWithAccess } from "~/server/db/repository-access";
+import { repositoryAgentIds } from "@zerobyte/contracts/backup-context";
 import { LOCAL_AGENT_ID } from "~/server/modules/agents/constants";
 import type { ConfigTransferModel } from "./model";
 import { db } from "~/server/db/db";
@@ -47,7 +49,9 @@ export const createPassphraseProtectedOrganizationConfigExport = async (
 		backupScheduleNotifications,
 	} = db.transaction((tx) => {
 		const organizationSecrets = tx.query.organizationSecretsTable.findFirst({ where: { organizationId } }).sync();
-		const repositories = tx.query.repositoriesTable.findMany({ where: { organizationId } }).sync();
+		const repositories = tx.query.repositoriesTable
+			.findMany({ ...repositoryWithAccess, where: { organizationId } })
+			.sync();
 		const machines = tx.query.agentsTable.findMany({ where: { organizationId, kind: "remote" } }).sync();
 		const volumes = tx.query.volumesTable.findMany({ where: { organizationId } }).sync();
 		const backupSchedules = tx.query.backupSchedulesTable.findMany({ where: { organizationId } }).sync();
@@ -93,7 +97,7 @@ export const createPassphraseProtectedOrganizationConfigExport = async (
 
 	let missingMachineCount = 0;
 
-	for (const agentId of [...volumes, ...repositories].map((resource) => resource.agentId)) {
+	for (const agentId of [...volumes.map((volume) => volume.agentId), ...repositories.flatMap(repositoryAgentIds)]) {
 		if (agentId === LOCAL_AGENT_ID || machineRefs.has(agentId)) continue;
 
 		const ref = createTransferRef("machine", exportedMachines.length);
@@ -117,10 +121,9 @@ export const createPassphraseProtectedOrganizationConfigExport = async (
 
 				return {
 					ref: getRequiredRef(repositoryRefs, repository.id, "repository"),
-					machineRef:
-						repository.agentId === LOCAL_AGENT_ID
-							? null
-							: getRequiredRef(machineRefs, repository.agentId, "machine"),
+					allowedMachineRefs: repositoryAgentIds(repository)
+						.map((id) => (id === LOCAL_AGENT_ID ? null : getRequiredRef(machineRefs, id, "machine")))
+						.sort((a, b) => (a ?? "").localeCompare(b ?? "")),
 					name,
 					config,
 					compressionMode: repository.compressionMode ?? "auto",

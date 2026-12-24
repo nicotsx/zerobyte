@@ -1,3 +1,4 @@
+import { repositoryWithAccess } from "~/server/db/repository-access";
 import { beforeAll, beforeEach, afterEach, expect, test, vi } from "vitest";
 import type { RepositoryConfig } from "@zerobyte/core/restic";
 import { withContext } from "~/server/core/request-context";
@@ -83,7 +84,9 @@ test.each(tlsConfigs.flatMap((config) => tlsChanges.map((change) => ({ config, c
 			),
 		).rejects.toThrow("re-entered");
 
-		expect(await db.query.repositoriesTable.findFirst({ where: { id: repository.id } })).toEqual(repository);
+		expect(
+			await db.query.repositoriesTable.findFirst({ ...repositoryWithAccess, where: { id: repository.id } }),
+		).toEqual(repository);
 	},
 );
 
@@ -119,7 +122,9 @@ test.each(sftpChanges)("rejects SFTP verification changes without modifying the 
 		),
 	).rejects.toThrow("re-entered");
 
-	expect(await db.query.repositoriesTable.findFirst({ where: { id: repository.id } })).toEqual(repository);
+	expect(
+		await db.query.repositoriesTable.findFirst({ ...repositoryWithAccess, where: { id: repository.id } }),
+	).toEqual(repository);
 });
 
 test.each(tlsConfigs)("requires replacement $backend credentials when re-enabling TLS verification", async (config) => {

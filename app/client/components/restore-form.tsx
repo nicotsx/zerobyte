@@ -1,3 +1,4 @@
+import { hasServerAccess } from "@zerobyte/contracts/backup-context";
 import { useCallback, useState, type ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { AlertTriangle, ChevronRight, Download, RotateCcw, Square } from "lucide-react";
@@ -88,9 +89,9 @@ export function RestoreForm({ repository, snapshot, returnPath }: RestoreFormPro
 
 	const { sourceMachine, queryBasePath, displayBasePath } = snapshot.restore;
 	const source = sourceMachine.status === "available" ? sourceMachine : null;
-	const hosted = repository.agentId && repository.agentId !== "local";
+	const serverAccess = hasServerAccess(repository);
 	const destinationOptions = getRestoreDestinationOptions(snapshot.restore).filter(
-		(option) => !hosted || option.id !== "serverFolder",
+		(option) => serverAccess || option.id !== "serverFolder",
 	);
 	const availableDestinations = destinationOptions.filter((option) => option.unavailableReason === null);
 
@@ -201,7 +202,7 @@ export function RestoreForm({ repository, snapshot, returnPath }: RestoreFormPro
 		setSelectedPathKind(null);
 	};
 
-	const canDownload = !hosted && selectedPathCount <= 1;
+	const canDownload = serverAccess && selectedPathCount <= 1;
 	const isRestoreRunning = isRestoring || isRestoreTaskRunning;
 	const restoreSucceeded = finishedRestoreTask?.status === "succeeded";
 	const restoreCancelled = finishedRestoreTask?.status === "cancelled";
@@ -450,8 +451,8 @@ export function RestoreForm({ repository, snapshot, returnPath }: RestoreFormPro
 							</TooltipTrigger>
 							<TooltipContent className={cn({ hidden: canDownload })}>
 								<p>
-									{hosted
-										? "Downloads are unavailable for repositories stored on another machine."
+									{!serverAccess
+										? "Downloads require server access to this repository."
 										: "Download is available only for one selected item, or with no selection to download everything."}
 								</p>
 							</TooltipContent>

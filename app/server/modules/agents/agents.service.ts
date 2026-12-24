@@ -1,10 +1,11 @@
+import { assertMachineRemovableFromRepositories } from "../repositories/machine-repository-access";
 import { and, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SQLiteUpdateSetSource } from "drizzle-orm/sqlite-core";
 import { ConflictError, NotFoundError, UnauthorizedError } from "http-errors-enhanced";
 import { toAgentConnectionUrl } from "@zerobyte/contracts/agent-connection";
 import { db } from "../../db/db";
-import { agentsTable, repositoriesTable, volumesTable, type Agent, type AgentCapabilities } from "../../db/schema";
+import { agentsTable, volumesTable, type Agent, type AgentCapabilities } from "../../db/schema";
 import { config } from "../../core/config";
 import { LOCAL_AGENT_CAPABILITIES, LOCAL_AGENT_ID, LOCAL_AGENT_KIND, LOCAL_AGENT_NAME } from "./constants";
 import { createAgentToken, hashAgentToken, parseAgentToken, type AgentIdentity } from "./helpers/tokens";
@@ -190,13 +191,7 @@ const deleteRemoteAgent = (organizationId: string, agentId: string) =>
 
 		if (source) throw new ConflictError("Delete this machine's sources before deleting the machine.");
 
-		const repository = tx
-			.select({ id: repositoriesTable.id })
-			.from(repositoriesTable)
-			.where(and(eq(repositoriesTable.agentId, agentId), eq(repositoriesTable.organizationId, organizationId)))
-			.get();
-
-		if (repository) throw new ConflictError("Delete this machine's repositories before deleting the machine.");
+		assertMachineRemovableFromRepositories(tx, organizationId, agentId);
 
 		const deleted = tx
 			.delete(agentsTable)

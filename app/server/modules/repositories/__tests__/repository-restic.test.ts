@@ -10,8 +10,8 @@ import { withRepositoryRestic } from "../repository-restic";
 const invalidPlacement = () =>
 	createTestRepository({
 		agentId: "nas",
-		type: "rest",
-		config: { backend: "rest", url: "https://repository.example.test" },
+		type: "rclone",
+		config: { backend: "rclone", remote: "drive", path: "/repo" },
 	});
 
 test("invalid placement fails through Effect before invoking a repository operation", async () => {

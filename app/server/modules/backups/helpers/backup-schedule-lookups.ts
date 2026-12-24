@@ -1,3 +1,4 @@
+import { repositoryWithAccess } from "~/server/db/repository-access";
 import { NotFoundError } from "http-errors-enhanced";
 import { db } from "../../../db/db";
 import { getOrganizationId } from "~/server/core/request-context";
@@ -12,7 +13,7 @@ export async function getScheduleByIdOrShortId(idOrShortId: number | string) {
 				{ organizationId },
 			],
 		},
-		with: { volume: true, repository: true },
+		with: { volume: true, repository: repositoryWithAccess },
 	});
 
 	if (!schedule || !schedule.volume || !schedule.repository) {

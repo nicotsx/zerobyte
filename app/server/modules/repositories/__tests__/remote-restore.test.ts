@@ -212,6 +212,7 @@ test.skipIf(!available && !requireNative)(
 		const repository = await createTestRepository({
 			organizationId,
 			type: "rest",
+			allowedAgentIds: ["local", agentId],
 			config: { backend: "rest", url, isExistingRepository: true, customPassword: password },
 		});
 		const volume = await createTestVolume({

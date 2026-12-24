@@ -91,3 +91,16 @@ test.each(["reply", "timeout", "disconnect", "failed send"])(
 		expect(commands.size).toBe(0);
 	},
 );
+
+test("refused queue admission distinguishes an unsent command from a lost reply", async () => {
+	const commands = createResticCommands(() => Effect.succeed(false));
+	const repository = await createTestRepository();
+	const result = commands.run({
+		organizationId: repository.organizationId,
+		repositoryConfig: repository.config,
+		runtime: { password: "password" },
+		command: { name: "restic.init" },
+	});
+	await expect(Effect.runPromise(result)).rejects.toMatchObject({ _tag: "ResticNotDispatched" });
+	expect(commands.size).toBe(0);
+});

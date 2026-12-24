@@ -31,6 +31,10 @@ export const handleServiceError = (error: unknown) => {
 		return { message: sanitizeSensitiveData(error.message), status: error.statusCode };
 	}
 
+	if (Predicate.isTagged(error, "ResticNotDispatched")) {
+		return { message: toMessage(error), status: 503 as const };
+	}
+
 	if (Predicate.isTagged(error, "PlanningError")) {
 		return { message: toMessage(error), status: 400 as const };
 	}
