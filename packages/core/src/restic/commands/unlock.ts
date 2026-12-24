@@ -1,3 +1,4 @@
+import { resticProcess } from "../helpers/restic-process";
 import { Data, Effect } from "effect";
 import { logger, safeExec } from "../../node";
 import { createResticError, isResticError } from "../error";
@@ -32,7 +33,7 @@ export const unlock = (
 
 			const spawn = deps.spawnRestore?.bind(null, "unlock") ?? safeExec;
 			const res = await spawn({
-				command: deps.resticCommand ?? "restic",
+				...resticProcess(deps),
 				args,
 				env,
 				signal: options.signal,

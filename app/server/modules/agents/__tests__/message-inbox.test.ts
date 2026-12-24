@@ -63,6 +63,26 @@ test("progress for different jobs and schedules stays separate", () => {
 	expect(Effect.runSync(inbox.take)).toEqual(decodeAgentFrame(otherSchedule));
 });
 
+test("mirror progress bursts stay separate per command and preserve result boundaries", () => {
+	const inbox = createAgentMessageInbox();
+	const report = (commandId: string, message: string) =>
+		createAgentMessage("restic.commandResult", { commandId, status: "progress", message });
+	const chunk = createAgentMessage("restic.commandResult", { commandId: "a", status: "chunk", data: "{" });
+	const terminal = createAgentMessage("restic.commandResult", { commandId: "a", status: "success", data: "}" });
+	const enqueue = (text: string) => expect(inbox.offer(...inbound(text))).toBe(true);
+	for (let i = 0; i < 100; i++) {
+		enqueue(report("a", String(i)));
+		enqueue(report("b", String(i)));
+	}
+	enqueue(chunk);
+	enqueue(report("b", "done"));
+	enqueue(terminal);
+	expect(inbox.snapshot()).toMatchObject({ inboundQueuedMessages: 5, coalescedProgressMessages: 198 });
+	for (const text of [report("a", "99"), report("b", "99"), chunk, report("b", "done"), terminal]) {
+		expect(Effect.runSync(inbox.take)).toEqual(decodeAgentFrame(text));
+	}
+});
+
 test("restore progress is coalesced without losing its completion", () => {
 	const inbox = createAgentMessageInbox();
 	const identity = {

@@ -1,3 +1,4 @@
+import { builtinRepositories, remoteRepositories } from "../repository-access";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -6,7 +7,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import * as node from "@zerobyte/core/node";
 import * as resticServer from "@zerobyte/core/restic/server";
 import { prepareBackupExecution } from "../backup-execution";
-import { createTrustedRootRegistry } from "../trusted-roots";
+import { createBuiltinRootRegistry, createTrustedRootRegistry } from "../trusted-roots";
 import { resticDeps } from "../restic/deps";
 import { createRunPayload } from "../commands/__tests__/backup-run.harness";
 
@@ -17,15 +18,14 @@ test("compares repository and source paths literally, including percent escapes"
 	onTestFinished(() => fs.rmSync(base, { recursive: true, force: true }));
 	fs.mkdirSync(path.join(base, "%61"));
 	fs.mkdirSync(path.join(base, "a", "child"), { recursive: true });
-	const trustedRoots = createTrustedRootRegistry({
+	const trustedRoots = createBuiltinRootRegistry({
 		roots: [{ id: "data", label: "Data", path: base, allowBackup: true }],
-		builtinLocal: true,
 	});
 	const create = vi.spyOn(resticServer, "createRestic");
 	const prepare = (source: string, repo: string) =>
 		Effect.runPromise(
 			prepareBackupExecution(
-				{ trustedRoots, resticDeps, builtinLocal: true },
+				{ trustedRoots, resticDeps, repositories: builtinRepositories },
 				createRunPayload({
 					source: { rootId: "data", relativePath: source },
 					repositoryConfig: { backend: "local", path: path.join(base, repo) },
@@ -53,9 +53,8 @@ test.each([false, true])(
 		fs.writeFileSync(path.join(outsidePath, "private.txt"), "outside");
 		fs.symlinkSync(outsidePath, path.join(rootPath, "escape"), "dir");
 
-		const trustedRoots = createTrustedRootRegistry({
+		const trustedRoots = (builtinLocal ? createBuiltinRootRegistry : createTrustedRootRegistry)({
 			roots: [{ id: "data", label: "Data", path: rootPath, allowBackup: true }],
-			builtinLocal,
 		});
 		const payload = createRunPayload({
 			source: { rootId: "data", relativePath: "" },
@@ -67,7 +66,7 @@ test.each([false, true])(
 		try {
 			const execution = await Effect.runPromise(
 				prepareBackupExecution(
-					{ trustedRoots, resticDeps, builtinLocal },
+					{ trustedRoots, resticDeps, repositories: builtinLocal ? builtinRepositories : remoteRepositories },
 					payload,
 					new AbortController().signal,
 					() => {},

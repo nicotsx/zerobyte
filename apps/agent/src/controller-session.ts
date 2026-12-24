@@ -1,6 +1,5 @@
-import { tmpdir } from "node:os";
-import { dirname } from "node:path";
-import { Deferred, Effect, Exit, Queue, Scope } from "effect";
+import { remoteAgent, type AgentEnvironment } from "./environment";
+import { Effect, Exit, Queue, Scope } from "effect";
 import {
 	AGENT_PROTOCOL_VERSION,
 	createAgentMessage,
@@ -19,8 +18,7 @@ import { toMessage } from "@zerobyte/core/utils";
 import { handleControllerCommand } from "./commands";
 import type { ControllerCommandContext, RunningJob } from "./context";
 import { getTrustedRootDescriptors, type TrustedRootRegistry } from "./trusted-roots";
-import { getRestoreSandbox } from "./restic/restore-sandbox";
-import { getResticPaths, resticDeps } from "./restic/deps";
+import { resticDeps } from "./restic/deps";
 import { JobAlreadyRunning, UpdateCommitting, type UpdateJobs } from "./update-jobs";
 
 export const CONTROLLER_SILENCE_TIMEOUT_MS = 90_000;
@@ -35,7 +33,7 @@ export const createControllerSession = (
 	ws: Bun.WebSocket,
 	options: {
 		trustedRoots: TrustedRootRegistry;
-		builtinLocal?: boolean;
+		configure?: AgentEnvironment["configure"];
 		excludedPaths?: string[];
 		resticVersion?: string;
 		resticCommand?: string;
@@ -51,39 +49,23 @@ export const createControllerSession = (
 	let isClosed = false;
 	let silence: { deadline: number; graceGranted: boolean } | undefined;
 
-	const outboundQueue = Effect.runSync(
-		Queue.bounded<{ message: AgentMessage; wire: string; sent?: Deferred.Deferred<void> }>(64),
-	);
-	const closed = Effect.runSync(Deferred.make<void>());
 	const inboundQueue = Effect.runSync(Queue.bounded<ControllerWireMessage>(64));
 
 	const runningJobs = new Map<string, RunningJob>();
 
-	const { trustedRoots, builtinLocal = false, excludedPaths = [] } = options;
-	const trustedRootDescriptors = getTrustedRootDescriptors(trustedRoots);
-	const probe =
-		!builtinLocal && trustedRootDescriptors.some((root) => root.canRestore)
-			? getRestoreSandbox(options.bubblewrapCommand)
-			: undefined;
-	const restoreSandbox = probe?.kind === "unavailable" ? undefined : probe;
-
+	const { trustedRoots, configure = remoteAgent.configure } = options;
+	const { paths, capabilities: features, commands } = configure(options);
 	const capabilities: AgentCapabilities = {
-		restoreSandboxIssue: probe?.kind === "unavailable" ? probe.issue : undefined,
+		...features,
 		agentVersion: process.env.ZEROBYTE_AGENT_VERSION ?? "dev",
 		resticVersion: options.resticVersion,
-		restore: builtinLocal || restoreSandbox !== undefined,
-		restoreSandbox: restoreSandbox?.kind,
-		checkRestore: restoreSandbox ? true : undefined,
-		...(!builtinLocal &&
-			trustedRootDescriptors.some((root) => root.canStoreRepository) && { repositoryMirror: true as const }),
-		trustedRoots: trustedRootDescriptors,
+		trustedRoots: getTrustedRootDescriptors(trustedRoots),
 		updateTrial: options.updateTrial,
-		selfUpdate: options.updateJobs && !builtinLocal ? "systemd" : undefined,
 	};
 
 	const diagnostics = createConnectionDiagnostics(Bun.randomUUIDv7(), () => ({
 		inboundQueuedMessages: Queue.sizeUnsafe(inboundQueue),
-		outboundQueuedMessages: Queue.sizeUnsafe(outboundQueue),
+		outboundQueuedMessages: 0,
 		transportBufferedBytes: ws.bufferedAmount ?? null,
 		activeJobs: runningJobs.size,
 	}));
@@ -153,95 +135,46 @@ export const createControllerSession = (
 			yield* options.updateJobs ? options.updateJobs.fork(execution) : Effect.forkChild(execution);
 		}).pipe(Effect.uninterruptible);
 
-	const offerOutbound = (message: AgentMessage) => {
-		return Effect.gen(function* () {
-			const wire = yield* Effect.try(() => createAgentMessage(message.type, message.payload));
-			const terminalJobMessage = /^(backup|restore)\.(completed|failed|cancelled)$/.test(message.type);
-			if (
-				!options.updateJobs ||
-				!(terminalJobMessage || (message.type === "restic.commandResult" && message.payload.status !== "chunk"))
-			)
-				return yield* Queue.offer(outboundQueue, { message, wire });
-
-			const sent = yield* Deferred.make<void>();
-			yield* Queue.offer(outboundQueue, { message, wire, sent });
-			yield* Effect.raceFirst(Deferred.await(sent), Deferred.await(closed));
-			return !isClosed;
-		});
-	};
-
-	const offerInbound = (message: ControllerWireMessage) => {
-		return Queue.offer(inboundQueue, message);
-	};
-
-	const paths = getResticPaths(excludedPaths);
-	const commandContext: ControllerCommandContext = {
-		builtinLocal,
-		restore: restoreSandbox && {
-			sandbox: restoreSandbox,
-			protectedPaths: [
-				tmpdir(),
-				dirname(paths.resticPassFile),
-				...paths.defaultExcludes,
-				...[...trustedRoots.values()]
-					.filter((root) => root.descriptor.canStoreRepository)
-					.map((root) => root.canonicalPath),
-			],
-		},
-		startJob,
-		trustedRoots,
-		resticDeps: (password) => resticDeps(password, options.resticCommand, paths),
-		getRunningJob: (jobId) => Effect.sync(() => runningJobs.get(jobId)),
-		offerOutbound,
-	};
-
 	const closeSession = () => {
 		if (isClosed) {
 			return;
 		}
 
 		isClosed = true;
-		Effect.runSync(Deferred.succeed(closed, undefined));
+
 		logger.info("Agent session closed", JSON.stringify(diagnostics.snapshot()));
 
 		void Effect.runPromise(
 			Effect.sync(() => {
 				for (const job of runningJobs.values()) job.abortController.abort();
-			}).pipe(
-				Effect.andThen(Effect.all([Queue.shutdown(outboundQueue), Queue.shutdown(inboundQueue)])),
-				Effect.ensuring(Scope.close(scope, Exit.void)),
-			),
+			}).pipe(Effect.andThen(Queue.shutdown(inboundQueue)), Effect.ensuring(Scope.close(scope, Exit.void))),
 		).catch((error) => logger.error(`Agent session cleanup failed: ${toMessage(error)}`));
 	};
 
-	const handleSendFailure = (reason: string) => {
-		logger.error(`Closing agent session after an outbound websocket send failed: ${reason}`);
+	const send = (message: AgentMessage) =>
+		Effect.gen(function* () {
+			if (isClosed) return;
+			const wire = yield* Effect.try(() => createAgentMessage(message.type, message.payload));
 
-		terminateTransport();
-		closeSession();
+			try {
+				ws.send(wire);
+			} catch (error) {
+				logger.error(`Closing agent session after an outbound websocket send failed: ${toMessage(error)}`);
+				terminateTransport();
+				closeSession();
+				return;
+			}
+			if (message.type === "heartbeat.pong") diagnostics.onHeartbeatSent("pong", message.payload.sentAt);
+		});
+
+	const commandContext: ControllerCommandContext = {
+		...commands,
+		startJob,
+		trustedRoots,
+		resticDeps: (password) => resticDeps(password, options.resticCommand, paths),
+		getRunningJob: (jobId) => Effect.sync(() => runningJobs.get(jobId)),
+		send,
 	};
-
-	startWorker(
-		Effect.forever(
-			Effect.gen(function* () {
-				const { message, wire, sent } = yield* Queue.take(outboundQueue);
-
-				yield* Effect.sync(() => {
-					try {
-						ws.send(wire);
-					} catch (error) {
-						handleSendFailure(toMessage(error));
-						return;
-					}
-
-					if (message.type === "heartbeat.pong") {
-						diagnostics.onHeartbeatSent("pong", message.payload.sentAt);
-					}
-				});
-				if (sent) yield* Deferred.succeed(sent, undefined);
-			}),
-		),
-	);
 
 	startWorker(
 		Effect.forever(
@@ -267,7 +200,6 @@ export const createControllerSession = (
 				);
 
 				// Filesystem reads can wait on a mount; keep session control messages responsive.
-				// Child fibers are interrupted when this session's processor is interrupted.
 				if (parsed.data.type === "filesystem.command") {
 					yield* Effect.forkChild(handledCommand);
 				} else {
@@ -288,7 +220,7 @@ export const createControllerSession = (
 			renewSilenceDeadline();
 
 			void Effect.runPromise(
-				offerOutbound({
+				send({
 					type: "agent.ready",
 					payload: {
 						agentId: "",
@@ -299,7 +231,7 @@ export const createControllerSession = (
 					},
 				}),
 			).catch((error) => {
-				logger.error(`Failed to queue ready message: ${toMessage(error)}`);
+				logger.error(`Failed to send ready message: ${toMessage(error)}`);
 			});
 		},
 		onMessage: (data) => {
@@ -311,7 +243,7 @@ export const createControllerSession = (
 			renewSilenceDeadline();
 			diagnostics.onReceived();
 
-			void Effect.runPromise(offerInbound(data as ControllerWireMessage)).catch((error) => {
+			void Effect.runPromise(Queue.offer(inboundQueue, data as ControllerWireMessage)).catch((error) => {
 				logger.error(`Failed to queue inbound message: ${toMessage(error)}`);
 			});
 		},

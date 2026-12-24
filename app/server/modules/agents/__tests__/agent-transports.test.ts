@@ -1,8 +1,11 @@
 import { getAgentRuntimeState } from "~/server/modules/agents/helpers/runtime-state";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { once } from "node:events";
 import { AGENT_PROTOCOL_VERSION, createAgentMessage, parseControllerMessage } from "@zerobyte/contracts/agent-protocol";
 import { Effect } from "effect";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import { config } from "~/server/core/config";
 import { createTestSession } from "~/test/helpers/auth";
 import { getAgentController } from "../agents-manager";
@@ -53,6 +56,78 @@ test("a failed Vite listener releases the controller and permits a retry", async
 	app = await startTestAgents();
 	expect(getAgentController()?.isRunning()).toBe(true);
 });
+
+test.skipIf(process.platform === "win32").each(["disconnect", "application shutdown"])(
+	"cancelling a stuck writer leaves a concurrent command running until %s",
+	async (stop) => {
+		const directory = await mkdtemp(join(tmpdir(), "zerobyte-cancel-"));
+		onTestFinished(() => rm(directory, { recursive: true, force: true }));
+		const executable = join(directory, "restic");
+		await writeFile(
+			executable,
+			`#!/usr/bin/env bun
+const { writeFileSync } = require("node:fs");
+if (process.argv[2] === "version") {
+	console.log("restic 0.18.0");
+	process.exit(0);
+}
+const tag = process.argv[process.argv.indexOf("--tag") + 1];
+process.on("SIGTERM", () => {
+	if (tag === "slow") setTimeout(() => process.exit(0), 350);
+});
+writeFileSync(process.env.WRITER_DIR + "/" + tag, String(process.pid));
+setTimeout(() => process.exit(1), 20000);
+`,
+			{ mode: 0o755 },
+		);
+		vi.stubEnv("RESTIC_COMMAND", executable);
+		vi.stubEnv("WRITER_DIR", directory);
+		onTestFinished(() => {
+			vi.unstubAllEnvs();
+		});
+
+		await agentsService.ensureLocalAgent();
+		app = await startTestAgents();
+		await app.startLocalAgent();
+		const { controller } = getAgentRuntimeState();
+		const run = (tag: string, signal?: AbortSignal) =>
+			Effect.runPromise(
+				controller.runResticCommand(LOCAL_AGENT_ID, {
+					organizationId: "test",
+					repositoryConfig: { backend: "local", path: join(directory, tag) },
+					runtime: { password: "test" },
+					command: { name: "restic.forget", tag, retentionPolicy: { keepDaily: 1 } },
+					signal,
+				}),
+			);
+		const pid = (tag: string) =>
+			vi.waitUntil(
+				async () => Number(await readFile(join(directory, tag), "utf8").catch(() => "")) || undefined,
+				{
+					timeout: 5000,
+				},
+			);
+
+		const abort = new AbortController();
+		const stuck = expect(run("stuck", abort.signal)).rejects.toThrow("cancelled");
+		const slow = expect(run("slow")).rejects.toThrow("cancelled");
+		const [stuckPid, slowPid] = await Promise.all([pid("stuck"), pid("slow")]);
+
+		abort.abort();
+		await stuck;
+		expect(() => process.kill(stuckPid, 0)).toThrow();
+		expect(process.kill(slowPid, 0)).toBe(true);
+		expect(controller.isReady(LOCAL_AGENT_ID)).toBe(true);
+
+		const stopped =
+			stop === "disconnect" ? Effect.runPromise(controller.disconnect(LOCAL_AGENT_ID)) : app.release();
+		await slow;
+		expect(() => process.kill(slowPid, 0)).toThrow();
+		await stopped;
+		if (stop === "application shutdown") app = undefined;
+	},
+	30_000,
+);
 
 test.skipIf(!Bun.which("restic"))(
 	"starting a running local worker waits for its socket to reconnect",

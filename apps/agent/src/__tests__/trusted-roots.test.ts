@@ -9,6 +9,7 @@ import { resolveBackupTargets } from "@zerobyte/core/restic/server";
 import { LOCAL_FILESYSTEM_ROOT_ID } from "@zerobyte/contracts/volumes";
 import { MAX_AGENT_TRUSTED_ROOTS } from "@zerobyte/contracts/agent-protocol";
 import {
+	createBuiltinRootRegistry,
 	createTrustedRootRegistry,
 	getTrustedRootDescriptors,
 	normalizeTrustedRelativePath,
@@ -115,7 +116,7 @@ describe("trusted root configuration", () => {
 		["built-in without configuration", undefined, true, [LOCAL_FILESYSTEM_ROOT_ID]],
 		["built-in with an empty configuration", [], true, [LOCAL_FILESYSTEM_ROOT_ID]],
 	])("models %s", (_name, roots, builtinLocal, expectedIds) => {
-		const registry = createTrustedRootRegistry({ roots, builtinLocal });
+		const registry = (builtinLocal ? createBuiltinRootRegistry : createTrustedRootRegistry)({ roots });
 		const rootIds = getTrustedRootDescriptors(registry).map((root) => root.id);
 
 		expect(rootIds).toEqual(expectedIds);
@@ -124,18 +125,17 @@ describe("trusted root configuration", () => {
 	test("configured roots cannot replace the built-in filesystem root", () => {
 		const roots = [{ id: LOCAL_FILESYSTEM_ROOT_ID, label: "Replacement", path: "/", allowBackup: true }];
 
-		expect(() => createTrustedRootRegistry({ roots, builtinLocal: true })).toThrow("duplicate id");
+		expect(() => createBuiltinRootRegistry({ roots })).toThrow("duplicate id");
 	});
 
 	test("counts the built-in root toward the advertised root limit", () => {
 		const rootPath = createTemporaryDirectory();
 		const roots = createRoots(MAX_AGENT_TRUSTED_ROOTS - 1, rootPath);
 
-		expect(createTrustedRootRegistry({ roots, builtinLocal: true }).size).toBe(MAX_AGENT_TRUSTED_ROOTS);
+		expect(createBuiltinRootRegistry({ roots }).size).toBe(MAX_AGENT_TRUSTED_ROOTS);
 		expect(() =>
-			createTrustedRootRegistry({
+			createBuiltinRootRegistry({
 				roots: createRoots(MAX_AGENT_TRUSTED_ROOTS, rootPath),
-				builtinLocal: true,
 			}),
 		).toThrow("including its built-in root");
 	});
@@ -152,7 +152,7 @@ describe("trusted root configuration", () => {
 		vi.spyOn(fs.realpathSync, "native").mockImplementation((rootPath) => String(rootPath));
 		vi.spyOn(fs, "statSync").mockReturnValue(fromPartial<fs.Stats>({ isDirectory: () => true }));
 
-		const registry = createTrustedRootRegistry({ builtinLocal: true });
+		const registry = createBuiltinRootRegistry();
 
 		expect(getTrustedRootDescriptors(registry)).toEqual([
 			{ id: "local-filesystem-c", label: "Local filesystem (C:)", canBackup: true },
@@ -179,14 +179,13 @@ describe("trusted root configuration", () => {
 				return fromPartial<fs.Stats>({ isDirectory: () => true });
 			});
 
-			const registry = createTrustedRootRegistry({ builtinLocal: true });
+			const registry = createBuiltinRootRegistry();
 
 			expect(getTrustedRootDescriptors(registry)).toEqual([
 				{ id: "local-filesystem-c", label: "Local filesystem (C:)", canBackup: true },
 			]);
 			expect(() =>
-				createTrustedRootRegistry({
-					builtinLocal: true,
+				createBuiltinRootRegistry({
 					roots: [{ id: "required", label: "Required data", path: "D:\\", allowBackup: true }],
 				}),
 			).toThrow("Drive unavailable");
@@ -194,7 +193,7 @@ describe("trusted root configuration", () => {
 	);
 
 	test("grants an implicit whole-filesystem root to the built-in local agent", () => {
-		const registry = createTrustedRootRegistry({ builtinLocal: true });
+		const registry = createBuiltinRootRegistry();
 		const descriptors = getTrustedRootDescriptors(registry);
 		expect(descriptors).toEqual([
 			{
@@ -208,7 +207,7 @@ describe("trusted root configuration", () => {
 	test("extra built-in roots preserve the local filesystem root for managed volumes", () => {
 		const rootPath = createTemporaryDirectory();
 		const roots = [{ id: "data", label: "Data", path: rootPath, allowBackup: true }];
-		const registry = createTrustedRootRegistry({ roots, builtinLocal: true });
+		const registry = createBuiltinRootRegistry({ roots });
 		const descriptors = getTrustedRootDescriptors(registry);
 		expect(descriptors.map((root) => root.id)).toEqual([LOCAL_FILESYSTEM_ROOT_ID, "data"]);
 	});
@@ -216,7 +215,7 @@ describe("trusted root configuration", () => {
 	test.each([false, true])("disabled roots cannot resolve sources, builtinLocal=%s", async (builtinLocal) => {
 		const rootPath = createTemporaryDirectory();
 		const roots = [{ id: "data", label: "Data", path: rootPath, allowBackup: false }];
-		const registry = createTrustedRootRegistry({ roots, builtinLocal });
+		const registry = (builtinLocal ? createBuiltinRootRegistry : createTrustedRootRegistry)({ roots });
 
 		expect(getTrustedRootDescriptors(registry)).toContainEqual({ id: "data", label: "Data", canBackup: false });
 		await expect(resolveFilesystemSource(registry, { rootId: "data", relativePath: "" })).rejects.toThrow(
@@ -289,7 +288,7 @@ describe("Windows virtual drives", () => {
 			paths[0] === "O:\\" ? rootPath : resolve(...paths),
 		);
 
-		const registry = createTrustedRootRegistry({ builtinLocal: true });
+		const registry = createBuiltinRootRegistry();
 		const source = { rootId: "local-filesystem-o", relativePath: "photos" };
 		const browse = await resolveFilesystemSource(registry, source, "browse");
 		expect(browse.canonicalPath).toBe(path.join(canonicalRoot, "photos"));

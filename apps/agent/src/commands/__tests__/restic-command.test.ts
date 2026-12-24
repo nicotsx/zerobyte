@@ -1,3 +1,4 @@
+import { builtinRepositories, remoteRepositories } from "../../repository-access";
 import * as fs from "node:fs";
 import path from "node:path";
 import { Effect } from "effect";
@@ -6,7 +7,7 @@ import waitForExpect from "wait-for-expect";
 import { fromPartial } from "@total-typescript/shoehorn";
 import {
 	createAgentMessage,
-	parseControllerMessage,
+	decodeResticFailure,
 	parseAgentMessage,
 	RESTIC_COMMAND_RESULT_CHUNK_SIZE,
 	type ResticCommandPayload,
@@ -61,21 +62,19 @@ const createContext = ({ ackChunks = true } = {}) => {
 		}),
 		resticDeps,
 		getRunningJob: (jobId) => Effect.succeed(runningJobs.get(jobId)),
-		builtinLocal: false,
+		repositories: remoteRepositories,
 		startJob: (id, job, run) =>
 			Effect.gen(function* () {
 				runningJobs.set(id, job);
 				yield* Effect.forkChild(run.pipe(Effect.ensuring(Effect.sync(() => runningJobs.delete(id)))));
 			}),
-		offerOutbound: (message) =>
+		send: (message) =>
 			Effect.gen(function* () {
 				outboundMessages.push(createAgentMessage(message.type, message.payload));
 
 				if (ackChunks && message.type === "restic.commandResult" && message.payload.status === "chunk") {
 					yield* handleResticResultAckCommand(context, { commandId: message.payload.commandId });
 				}
-
-				return true;
 			}),
 	};
 
@@ -153,6 +152,30 @@ test("keeps surrogate pairs intact across chunk boundaries", async () => {
 		expect(new TextDecoder().decode(new TextEncoder().encode(data))).toBe(data);
 	}
 	expect(reassemble(payloads)).toEqual(result);
+});
+
+test("built-in delete failures preserve bounded, redacted diagnostics across the wire", async () => {
+	const detail = "Fatal: unexpected HTTP response (403): https://alice:secret@example.com password=abc";
+	vi.spyOn(resticServer, "createRestic").mockReturnValue(
+		fromPartial({ deleteSnapshots: () => Effect.fail(new ResticError(1, detail + " ".repeat(5000))) }),
+	);
+	const { context, runningJobs, resultPayloads } = createContext();
+	context.repositories = builtinRepositories;
+	const payload = createRunPayload({
+		repositoryConfig: { backend: "local", path: "/repository" },
+		command: { name: "restic.deleteSnapshots", snapshotIds: ["snap123"] },
+	});
+	await runCommand(payload, context, runningJobs);
+	const [response] = resultPayloads();
+	if (response?.status !== "error") throw new Error("Expected delete failure");
+	expect(response.details).toHaveLength(4096);
+	expect(response.details).not.toContain("secret");
+	expect(response.details).not.toContain("abc");
+	expect(decodeResticFailure(response)).toMatchObject({
+		name: "ResticError",
+		code: 1,
+		details: expect.stringContaining("Fatal: unexpected HTTP response (403)"),
+	});
 });
 
 test("maps restic failures to an error carrying the exit code without raw details", async () => {
@@ -284,6 +307,12 @@ test("stops waiting for a chunk ack when the command is cancelled", async () => 
 	);
 });
 
+const remoteMirror = {
+	name: "restic.copy",
+	tag: "daily",
+	destinationConfig: { backend: "rest", url: "https://mirror.test" },
+} as const;
+
 test.each([
 	[
 		"a symlink to another path inside approved storage",
@@ -294,6 +323,17 @@ test.each([
 		{ repositoryConfig: { backend: "local", trustedRootId: "repositories", path: "../outside" } },
 	],
 	["an unapproved root", { repositoryConfig: { backend: "local", trustedRootId: "missing", path: "repo" } }],
+	[
+		"a local mirror destination",
+		{ command: { ...remoteMirror, destinationConfig: { backend: "local", path: "/backup" } } },
+	],
+	[
+		"an rclone mirror destination",
+		{ command: { ...remoteMirror, destinationConfig: { backend: "rclone", remote: "server", path: "repo" } } },
+	],
+	["an untagged mirror", { command: { ...remoteMirror, tag: undefined } }],
+	["custom mirror flags", { command: { ...remoteMirror, customResticParams: ["--no-lock"] } }],
+	["an empty snapshot selection", { command: { ...remoteMirror, snapshotIds: [] } }],
 	["a network repository", { repositoryConfig: { backend: "rest", url: "https://repo.test" } }],
 	[
 		"a repository outside every trusted root",
@@ -316,27 +356,66 @@ test.each([
 	]);
 });
 
-test.each([
-	{ backend: "local", path: "/disk" },
-	{ backend: "rclone", remote: "server", path: "repo" },
-])("rejects mirror destination $backend at the protocol boundary", (destinationConfig) => {
-	const payload = { ...createRunPayload(), command: { name: "restic.copy", destinationConfig, tag: "daily" } };
-	expect(parseControllerMessage(JSON.stringify({ type: "restic.command", payload }))?.success).toBe(false);
-});
-
-test("copies only from the resolved storage location with the requested snapshots", async () => {
-	const destinationConfig = { backend: "rest", url: "https://mirror.test" } as const;
-	const copy = vi.fn(() => Effect.succeed({ success: true }));
+test("the built-in agent preserves network mirror options and progress", async () => {
+	const destinationConfig = { backend: "local", path: "/backup" } as const;
+	const copy = vi.fn((...args: Parameters<ReturnType<typeof resticServer.createRestic>["copy"]>) =>
+		Effect.sync(() => {
+			args[2].onMessage?.("copying");
+			return { success: true };
+		}),
+	);
 	vi.spyOn(resticServer, "createRestic").mockReturnValue(fromPartial({ copy }));
 	const payload = createRunPayload({
-		command: { name: "restic.copy", destinationConfig, tag: "daily", snapshotIds: ["snapshot"] },
+		repositoryConfig: { backend: "rest", url: "https://source.test" },
+		reportProgress: true,
+		command: {
+			name: "restic.copy",
+			destinationConfig,
+			customResticParams: ["--pack-size 64"],
+			snapshotIds: ["snapshot"],
+		},
 	});
 	const { context, runningJobs, resultPayloads } = createContext();
+	context.repositories = builtinRepositories;
+
 	await runCommand(payload, context, runningJobs);
 	expect(reassemble(resultPayloads())).toEqual({ success: true });
+	expect(resultPayloads()[0]).toEqual({ commandId: payload.commandId, status: "progress", message: "copying" });
 	expect(copy).toHaveBeenCalledWith(
-		{ backend: "local", path: path.join(trustedRootPath, "repository") },
+		payload.repositoryConfig,
 		destinationConfig,
-		{ organizationId: "org-1", tag: "daily", snapshotIds: ["snapshot"], signal: expect.any(AbortSignal) },
+		expect.objectContaining({
+			organizationId: "org-1",
+			snapshotIds: ["snapshot"],
+			customResticParams: ["--pack-size 64"],
+			signal: expect.any(AbortSignal),
+		}),
 	);
 });
+
+test.each([true, undefined] as const)(
+	"remote copy respects the resolved path, snapshots and progress opt-in (%s)",
+	async (reportProgress) => {
+		const copy = vi.fn(() => Effect.succeed({ success: true }));
+		vi.spyOn(resticServer, "createRestic").mockReturnValue(fromPartial({ copy }));
+		const payload = createRunPayload({
+			command: { ...remoteMirror, snapshotIds: ["snapshot"] },
+			reportProgress,
+		});
+		const { context, runningJobs, resultPayloads } = createContext();
+		await runCommand(payload, context, runningJobs);
+		expect(reassemble(resultPayloads())).toEqual({ success: true });
+		expect(copy).toHaveBeenCalledWith(
+			{ backend: "local", path: path.join(trustedRootPath, "repository") },
+			remoteMirror.destinationConfig,
+			{
+				organizationId: "org-1",
+				tag: "daily",
+				snapshotIds: ["snapshot"],
+				signal: expect.any(AbortSignal),
+				onMessage: reportProgress ? expect.any(Function) : undefined,
+				customResticParams: undefined,
+			},
+		);
+	},
+);

@@ -1,3 +1,4 @@
+import { progressReporter } from "./progress";
 import { Effect } from "effect";
 import type { BackupRunPayload } from "@zerobyte/contracts/agent-protocol";
 import { runBackupLifecycle } from "@zerobyte/core/backup-hooks";
@@ -14,7 +15,7 @@ export const handleBackupRunCommand = (context: ControllerCommandContext, payloa
 			yield* logger.effect.info(`Starting backup ${payload.jobId} for schedule ${payload.scheduleId}`);
 
 			const sendCancelled = (message?: string) => {
-				return context.offerOutbound({
+				return context.send({
 					type: "backup.cancelled",
 					payload: {
 						jobId: payload.jobId,
@@ -24,7 +25,7 @@ export const handleBackupRunCommand = (context: ControllerCommandContext, payloa
 				});
 			};
 
-			yield* context.offerOutbound({
+			yield* context.send({
 				type: "backup.started",
 				payload: {
 					jobId: payload.jobId,
@@ -32,20 +33,16 @@ export const handleBackupRunCommand = (context: ControllerCommandContext, payloa
 				},
 			});
 
-			const services = yield* Effect.context<never>();
+			const report = yield* progressReporter(context);
 
 			const execution = yield* prepareBackupExecution(context, payload, abortController.signal, (progress) => {
-				void Effect.runPromiseWith(services)(
-					context.offerOutbound({
-						type: "backup.progress",
-						payload: {
-							jobId: payload.jobId,
-							scheduleId: payload.scheduleId,
-							progress,
-						},
-					}),
-				).catch((error) => {
-					logger.error(`Failed to send backup progress update: ${toMessage(error)}`);
+				report({
+					type: "backup.progress",
+					payload: {
+						jobId: payload.jobId,
+						scheduleId: payload.scheduleId,
+						progress,
+					},
 				});
 			});
 
@@ -62,7 +59,7 @@ export const handleBackupRunCommand = (context: ControllerCommandContext, payloa
 
 			switch (backupResult.status) {
 				case "completed":
-					yield* context.offerOutbound({
+					yield* context.send({
 						type: "backup.completed",
 						payload: {
 							jobId: payload.jobId,
@@ -74,7 +71,7 @@ export const handleBackupRunCommand = (context: ControllerCommandContext, payloa
 					});
 					return;
 				case "failed":
-					yield* context.offerOutbound({
+					yield* context.send({
 						type: "backup.failed",
 						payload: {
 							jobId: payload.jobId,
@@ -91,7 +88,7 @@ export const handleBackupRunCommand = (context: ControllerCommandContext, payloa
 		}).pipe(
 			Effect.catch((error) => {
 				if (abortController.signal.aborted) {
-					return context.offerOutbound({
+					return context.send({
 						type: "backup.cancelled",
 						payload: {
 							jobId: payload.jobId,
@@ -103,7 +100,7 @@ export const handleBackupRunCommand = (context: ControllerCommandContext, payloa
 
 				const errorDetails = toErrorDetails(error);
 
-				return context.offerOutbound({
+				return context.send({
 					type: "backup.failed",
 					payload: {
 						jobId: payload.jobId,
@@ -126,7 +123,7 @@ export const handleBackupRunCommand = (context: ControllerCommandContext, payloa
 		);
 	}).pipe(
 		Effect.catchTag(["UpdateCommitting", "BackupScheduleBusy", "JobAlreadyRunning"], (error) =>
-			context.offerOutbound({
+			context.send({
 				type: "backup.failed",
 				payload: {
 					jobId: payload.jobId,

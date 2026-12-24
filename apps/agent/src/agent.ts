@@ -4,7 +4,8 @@ import { toMessage } from "@zerobyte/core/utils";
 import { Data, Duration, Effect, Schedule } from "effect";
 import { ConfigurationUnreadable, type LoadedConfiguration } from "./config";
 import { createControllerSession } from "./controller-session";
-import { createTrustedRootRegistry, type TrustedRootRegistry } from "./trusted-roots";
+import type { AgentEnvironment } from "./environment";
+import type { TrustedRootRegistry } from "./trusted-roots";
 import { createUpdateJobs, type UpdateJobs } from "./update-jobs";
 import { confirmUpdateTrial, runSelfUpdate } from "./self-update";
 import { getLocalUpdateTrial, readLocalUpdateState } from "./local-update-state";
@@ -22,7 +23,7 @@ export type AgentOptions = {
 	configuration: LoadedConfiguration;
 	restic: ResticRuntime;
 	bubblewrap?: ToolRuntime;
-	builtinLocal: boolean;
+	environment: AgentEnvironment;
 	managedService?: ManagedSystemd & { startupStartedAt: bigint };
 };
 
@@ -46,7 +47,7 @@ const afterSessionEnded = announced(Schedule.spaced(INITIAL_RECONNECT_DELAY).pip
  * failures lets backoff restart from its initial delay once a connection has been accepted.
  */
 const connectOnce = (
-	{ configuration, restic, bubblewrap, builtinLocal, managedService }: AgentOptions,
+	{ configuration, restic, bubblewrap, environment, managedService }: AgentOptions,
 	trustedRoots: TrustedRootRegistry,
 	updateJobs?: UpdateJobs,
 	updateTrial?: AgentCapabilities["updateTrial"],
@@ -62,7 +63,7 @@ const connectOnce = (
 			resticCommand: restic.command,
 			bubblewrapCommand: bubblewrap?.command,
 			trustedRoots,
-			builtinLocal,
+			configure: environment.configure,
 			updateJobs,
 			updateTrial,
 			excludedPaths: [
@@ -116,15 +117,8 @@ const connectOnce = (
 
 export const runAgent = (options: AgentOptions) =>
 	Effect.gen(function* () {
-		if (!options.builtinLocal && new URL(options.configuration.controllerUrl).protocol === "ws:") {
-			yield* logger.effect.warn(
-				"Insecure HTTP connection to controller: credentials and controller traffic are sent without TLS. Use HTTPS/WSS to secure this connection.",
-			);
-		}
-
 		const trustedRoots = yield* Effect.try({
-			try: () =>
-				createTrustedRootRegistry({ roots: options.configuration.roots, builtinLocal: options.builtinLocal }),
+			try: () => options.environment.createRoots({ roots: options.configuration.roots }),
 			catch: (error) => new ConfigurationUnreadable({ message: toMessage(error) }),
 		});
 

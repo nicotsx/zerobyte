@@ -1,3 +1,4 @@
+import { resticProcess } from "../helpers/restic-process";
 import { addCommonArgs } from "../helpers/add-common-args";
 import { buildEnv } from "../helpers/build-env";
 import { buildRepoUrl } from "../helpers/build-repo-url";
@@ -40,7 +41,7 @@ export const init = (config: RepositoryConfig, options: InitOptions, deps: Resti
 			addCommonArgs(args, env, config);
 
 			const res = await safeExec({
-				command: deps.resticCommand ?? "restic",
+				...resticProcess(deps),
 				args,
 				env,
 				signal: options.signal,

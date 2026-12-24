@@ -128,39 +128,37 @@ const canonicalizeRoot = (root: ConfiguredRoot): TrustedRoot => {
 	return { descriptor, canonicalPath };
 };
 
-export const createTrustedRootRegistry = (options?: {
-	roots?: ConfiguredRoot[];
-	builtinLocal?: boolean;
-}): TrustedRootRegistry => {
-	const configuredRoots = [...(options?.roots ?? [])];
-	const builtinRootIds = new Set<string>();
+export const createBuiltinRootRegistry = (options?: { roots?: ConfiguredRoot[] }) => {
+	const rootPaths: string[] = [];
 
-	if (options?.builtinLocal) {
-		const rootPaths: string[] = [];
+	if (process.platform === "win32") {
+		for (const driveLetter of "ABCDEFGHIJKLMNOPQRSTUVWXYZ") {
+			const rootPath = `${driveLetter}:\\`;
 
-		if (process.platform === "win32") {
-			for (const driveLetter of "ABCDEFGHIJKLMNOPQRSTUVWXYZ") {
-				const rootPath = `${driveLetter}:\\`;
-
-				if (fs.existsSync(rootPath)) {
-					rootPaths.push(rootPath);
-				}
+			if (fs.existsSync(rootPath)) {
+				rootPaths.push(rootPath);
 			}
-		} else {
-			rootPaths.push(path.parse(process.cwd()).root);
 		}
-
-		const builtinRoots = rootPaths.map((rootPath) => ({
-			id: getLocalFilesystemRootId(rootPath),
-			label: process.platform === "win32" ? `Local filesystem (${rootPath.slice(0, 2)})` : "Local filesystem",
-			path: rootPath,
-			allowBackup: true,
-		}));
-
-		for (const root of builtinRoots) builtinRootIds.add(root.id);
-		configuredRoots.unshift(...builtinRoots);
+	} else {
+		rootPaths.push(path.parse(process.cwd()).root);
 	}
 
+	const builtinRoots = rootPaths.map((rootPath) => ({
+		id: getLocalFilesystemRootId(rootPath),
+		label: process.platform === "win32" ? `Local filesystem (${rootPath.slice(0, 2)})` : "Local filesystem",
+		path: rootPath,
+		allowBackup: true,
+	}));
+
+	return registerRoots(options?.roots ?? [], builtinRoots);
+};
+
+export const createTrustedRootRegistry = (options?: { roots?: ConfiguredRoot[] }) =>
+	registerRoots(options?.roots ?? [], []);
+
+const registerRoots = (roots: ConfiguredRoot[], builtinRoots: ConfiguredRoot[]): TrustedRootRegistry => {
+	const configuredRoots = [...builtinRoots, ...roots];
+	const builtinRootIds = new Set(builtinRoots.map((root) => root.id));
 	if (configuredRoots.length > MAX_AGENT_TRUSTED_ROOTS) {
 		throw new Error(`The agent may expose at most ${MAX_AGENT_TRUSTED_ROOTS} roots, including its built-in root`);
 	}
@@ -366,11 +364,9 @@ export const resolveRestoreDestination = async (
 export const resolveRepositoryConfig = async (
 	registry: TrustedRootRegistry,
 	config: RepositoryConfig,
-	builtinLocal = false,
 ): Promise<RepositoryConfig> => {
 	if (config.backend !== "local") return config;
 	const { trustedRootId, ...local } = config;
-	if (builtinLocal && trustedRootId === undefined) return local;
 	const root = trustedRootId && registry.get(trustedRootId);
 	if (!root || !root.descriptor.canStoreRepository)
 		throw new Error("Choose a location that allows repository storage");

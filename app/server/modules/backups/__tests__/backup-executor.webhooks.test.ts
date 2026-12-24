@@ -1,3 +1,4 @@
+import { builtinRepositories } from "../../../../../apps/agent/src/repository-access";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { Effect } from "effect";
@@ -19,7 +20,7 @@ import { createTestBackupSchedule } from "~/test/helpers/backup";
 import { generateBackupOutput } from "~/test/helpers/restic";
 import { TEST_ORG_ID } from "~/test/helpers/organization";
 import { handleBackupRunCommand } from "../../../../../apps/agent/src/commands/backup-run";
-import { createTrustedRootRegistry } from "../../../../../apps/agent/src/trusted-roots";
+import { createBuiltinRootRegistry } from "../../../../../apps/agent/src/trusted-roots";
 import type { ControllerCommandContext, RunningJob } from "../../../../../apps/agent/src/context";
 import { resticDeps } from "../../../../../apps/agent/src/restic/deps";
 import { executionPlanner } from "~/server/execution/planner";
@@ -77,8 +78,8 @@ test.each([
 
 			const context: ControllerCommandContext = {
 				resticDeps,
-				builtinLocal: true,
-				trustedRoots: createTrustedRootRegistry({ builtinLocal: true }),
+				repositories: builtinRepositories,
+				trustedRoots: createBuiltinRootRegistry(),
 				getRunningJob: (jobId) => Effect.succeed(jobs.get(jobId)),
 				startJob: (jobId, job, run) =>
 					setRunningJob(jobId, job).pipe(
@@ -88,7 +89,7 @@ test.each([
 						Effect.asVoid,
 						Effect.uninterruptible,
 					),
-				offerOutbound: (outbound) =>
+				send: (outbound) =>
 					Effect.sync(() => {
 						const message = parseAgentMessage(createAgentMessage(outbound.type, outbound.payload));
 						if (!message?.success) throw new Error("Invalid agent event");
@@ -102,7 +103,6 @@ test.each([
 						} else if (message.data.type === "backup.failed") {
 							result = { status: "failed", error: message.data.payload.error };
 						}
-						return true;
 					}),
 			};
 

@@ -8,6 +8,10 @@ type QueueEntry = { frame: AgentFrame; bytes: number; progressKey: string | null
 
 const progressKey = (message: AgentMessage) => {
 	switch (message.type) {
+		case "restic.commandResult":
+			return message.payload.status === "progress"
+				? JSON.stringify([message.type, message.payload.commandId])
+				: null;
 		case "backup.progress":
 			return JSON.stringify([message.type, message.payload.jobId, message.payload.scheduleId]);
 		case "restore.progress": {

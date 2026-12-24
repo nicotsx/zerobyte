@@ -1,3 +1,4 @@
+import { builtinRepositories } from "../../repository-access";
 import { Effect } from "effect";
 import { expect } from "vitest";
 import waitForExpect from "wait-for-expect";
@@ -5,7 +6,7 @@ import { fromPartial } from "@total-typescript/shoehorn";
 import { createAgentMessage, parseAgentMessage, type BackupRunPayload } from "@zerobyte/contracts/agent-protocol";
 import { handleBackupRunCommand } from "../backup-run";
 import type { ControllerCommandContext, RunningJob } from "../../context";
-import { createTrustedRootRegistry } from "../../trusted-roots";
+import { createBuiltinRootRegistry } from "../../trusted-roots";
 import { resticDeps } from "../../restic/deps";
 
 export const createRunPayload = (overrides: Partial<BackupRunPayload> = {}) =>
@@ -38,7 +39,7 @@ export const createRunPayload = (overrides: Partial<BackupRunPayload> = {}) =>
 
 export const runBackupCommand = async (
 	payload: BackupRunPayload,
-	trustedRoots = createTrustedRootRegistry({ builtinLocal: true }),
+	trustedRoots = createBuiltinRootRegistry(),
 	runningJobs = new Map<string, RunningJob>(),
 	cancelOnStart = false,
 ) => {
@@ -57,7 +58,7 @@ export const runBackupCommand = async (
 		});
 
 	const context: ControllerCommandContext = {
-		builtinLocal: true,
+		repositories: builtinRepositories,
 		trustedRoots,
 		resticDeps,
 		getRunningJob: (jobId) => Effect.succeed(runningJobs.get(jobId)),
@@ -69,15 +70,13 @@ export const runBackupCommand = async (
 				Effect.asVoid,
 				Effect.uninterruptible,
 			),
-		offerOutbound: (message) =>
+		send: (message) =>
 			Effect.sync(() => {
 				outboundMessages.push(createAgentMessage(message.type, message.payload));
 
 				if (cancelOnStart && message.type === "backup.started") {
 					runningJobs.get(payload.jobId)?.abortController.abort();
 				}
-
-				return true;
 			}),
 	};
 

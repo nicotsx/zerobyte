@@ -40,6 +40,8 @@ export const makeLocalAgentSupervisor = (worker: LocalAgentState) =>
 			Effect.scoped(
 				Effect.gen(function* () {
 					const child = yield* spawnLocalAgentProcess(worker, url);
+					yield* Effect.addFinalizer(() => controller.disconnect(LOCAL_AGENT_ID));
+
 					yield* Effect.raceFirst(
 						waitForConnection(controller),
 						child.exited.pipe(
@@ -87,7 +89,6 @@ export const makeLocalAgentSupervisor = (worker: LocalAgentState) =>
 		const supervise = (ready: Latch.Latch) =>
 			Effect.gen(function* () {
 				const listener = yield* scopedAgentListener(() => listenForLocalAgent(controller));
-				yield* Effect.addFinalizer(() => controller.disconnect(LOCAL_AGENT_ID));
 
 				yield* runWorker(listener.url, ready);
 

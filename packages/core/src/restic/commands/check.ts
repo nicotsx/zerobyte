@@ -1,3 +1,4 @@
+import { resticProcess } from "../helpers/restic-process";
 import { Data, Effect } from "effect";
 import { logger, safeExec } from "../../node";
 import { addCommonArgs } from "../helpers/add-common-args";
@@ -37,7 +38,7 @@ export const check = (
 			addCommonArgs(args, env, config);
 
 			const res = await safeExec({
-				command: deps.resticCommand ?? "restic",
+				...resticProcess(deps),
 				args,
 				env,
 				signal: options.signal,

@@ -98,8 +98,8 @@ export function assertPrivateUpdateDirectory(installDir: string, directory: stri
 	if ((lstatSync(directory).mode & 0o077) !== 0) throw new Error("Agent update directory must be private");
 }
 
-export function detectManagedSystemd(config: string, builtinLocal: boolean) {
-	if (process.platform !== "linux" || builtinLocal || process.getuid?.() !== 0) return undefined;
+export function detectManagedSystemd(config: string) {
+	if (process.platform !== "linux" || process.getuid?.() !== 0) return undefined;
 	if (process.env[SYSTEMD_UPDATE_ENV] !== "1" || !process.env.INVOCATION_ID || !process.env.NOTIFY_SOCKET)
 		return undefined;
 

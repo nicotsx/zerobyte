@@ -19,7 +19,11 @@ import { withContext } from "~/server/core/request-context";
 import { createTestSession } from "~/test/helpers/auth";
 import { handleFilesystemCommand } from "../../../../../apps/agent/src/commands/filesystem";
 import type { ControllerCommandContext } from "../../../../../apps/agent/src/context";
-import { createTrustedRootRegistry, getTrustedRootDescriptors } from "../../../../../apps/agent/src/trusted-roots";
+import {
+	createBuiltinRootRegistry,
+	createTrustedRootRegistry,
+	getTrustedRootDescriptors,
+} from "../../../../../apps/agent/src/trusted-roots";
 import { createTrustedFilesystemSource } from "./trusted-filesystem-source.fixture";
 
 const agentManagerMock = vi.hoisted(() => ({
@@ -136,7 +140,7 @@ describe("trusted filesystem source browsing", () => {
 			const agentId = builtinLocal ? LOCAL_AGENT_ID : `agent-${randomUUID()}`;
 			const rootId = builtinLocal ? LOCAL_FILESYSTEM_ROOT_ID : "filesystem";
 			const roots = [{ id: "filesystem", label: "Filesystem", path: "/", allowBackup: true }];
-			const registry = createTrustedRootRegistry({ roots, builtinLocal });
+			const registry = (builtinLocal ? createBuiltinRootRegistry : createTrustedRootRegistry)({ roots });
 			await db.insert(agentsTable).values({
 				id: agentId,
 				organizationId: builtinLocal ? null : organizationId,
@@ -150,15 +154,14 @@ describe("trusted filesystem source browsing", () => {
 					Effect.tryPromise(async () => {
 						const outboundMessages: AgentWireMessage[] = [];
 
-						const offerOutbound: ControllerCommandContext["offerOutbound"] = (message) =>
+						const send: ControllerCommandContext["send"] = (message) =>
 							Effect.sync(() => {
 								outboundMessages.push(createAgentMessage(message.type, message.payload));
-								return true;
 							});
 
 						const context = fromPartial<ControllerCommandContext>({
 							trustedRoots: registry,
-							offerOutbound,
+							send,
 						});
 						const commandId = randomUUID();
 						const payload = { commandId, command };

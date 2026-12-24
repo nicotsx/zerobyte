@@ -1,3 +1,4 @@
+import { resticProcess } from "../helpers/restic-process";
 import { Data, Effect } from "effect";
 import { logger, safeExec } from "../../node";
 import { createResticError, isResticError } from "../error";
@@ -61,7 +62,7 @@ export const tagSnapshots = (
 			addCommonArgs(args, env, config);
 			args.push("--", ...snapshotIds);
 
-			const res = await safeExec({ command: deps.resticCommand ?? "restic", args, env, signal: options.signal });
+			const res = await safeExec({ ...resticProcess(deps), args, env, signal: options.signal });
 			await cleanupTemporaryKeys(env, deps);
 
 			if (res.exitCode !== 0) {

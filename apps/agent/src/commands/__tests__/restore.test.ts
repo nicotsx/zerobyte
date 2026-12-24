@@ -1,3 +1,5 @@
+import { nativeRestoreTarget, sandboxRestoreTarget } from "../../restic/restore-target";
+import { builtinRepositories, remoteRepositories } from "../../repository-access";
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Effect } from "effect";
@@ -41,8 +43,11 @@ const createContext = (
 	const runningJobs = new Map<string, RunningJob>();
 
 	const context: ControllerCommandContext = {
-		builtinLocal,
-		restore: restoreSandbox && { sandbox: restoreSandbox, protectedPaths },
+		repositories: builtinLocal ? builtinRepositories : remoteRepositories,
+		resolveRestoreTarget: builtinLocal
+			? nativeRestoreTarget
+			: restoreSandbox && sandboxRestoreTarget(trustedRoots, restoreSandbox, protectedPaths),
+		protectedPaths: restoreSandbox && protectedPaths,
 		startJob: (jobId, job, run) =>
 			Effect.gen(function* () {
 				runningJobs.set(jobId, job);
@@ -59,10 +64,9 @@ const createContext = (
 		trustedRoots,
 		resticDeps,
 		getRunningJob: (jobId) => Effect.succeed(runningJobs.get(jobId)),
-		offerOutbound: (message) =>
+		send: (message) =>
 			Effect.sync(() => {
 				outboundMessages.push(createAgentMessage(message.type, message.payload));
-				return true;
 			}),
 	};
 

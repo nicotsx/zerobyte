@@ -13,10 +13,10 @@ class FilesystemCommandError extends Data.TaggedError("FilesystemCommandError")<
 const executeFilesystemCommand = (context: ControllerCommandContext, command: FilesystemCommand) =>
 	Effect.gen(function* () {
 		if (command.name === "filesystem.checkRestore") {
-			const { restore, trustedRoots } = context;
-			if (!restore) return { name: command.name, result: false };
+			const { protectedPaths, trustedRoots } = context;
+			if (!protectedPaths) return { name: command.name, result: false };
 			const result = yield* Effect.tryPromise(() =>
-				resolveRestoreDestination(trustedRoots, restore.protectedPaths, command.paths),
+				resolveRestoreDestination(trustedRoots, protectedPaths, command.paths),
 			).pipe(Effect.isSuccess);
 			return { name: command.name, result };
 		}
@@ -69,7 +69,7 @@ export const handleFilesystemCommand = (context: ControllerCommandContext, paylo
 	return Effect.gen(function* () {
 		const command = yield* executeFilesystemCommand(context, payload.command);
 
-		yield* context.offerOutbound({
+		yield* context.send({
 			type: "filesystem.commandResult",
 			payload: {
 				commandId: payload.commandId,
@@ -81,7 +81,7 @@ export const handleFilesystemCommand = (context: ControllerCommandContext, paylo
 		return command;
 	}).pipe(
 		Effect.catch((error) =>
-			context.offerOutbound({
+			context.send({
 				type: "filesystem.commandResult",
 				payload: {
 					commandId: payload.commandId,

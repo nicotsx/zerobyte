@@ -1,3 +1,4 @@
+import { builtinRepositories } from "../../repository-access";
 import nodeHttp, { type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { Effect } from "effect";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -14,7 +15,7 @@ import * as resticServer from "@zerobyte/core/restic/server";
 import { handleBackupCancelCommand } from "../backup-cancel";
 import { handleBackupRunCommand } from "../backup-run";
 import type { ControllerCommandContext, RunningJob } from "../../context";
-import { createTrustedRootRegistry } from "../../trusted-roots";
+import { createBuiltinRootRegistry, createTrustedRootRegistry } from "../../trusted-roots";
 import { resticDeps } from "../../restic/deps";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -696,8 +697,8 @@ test("waits for running-job registration before returning to the processor loop"
 		});
 
 	const context: ControllerCommandContext = {
-		builtinLocal: true,
-		trustedRoots: createTrustedRootRegistry({ builtinLocal: true }),
+		repositories: builtinRepositories,
+		trustedRoots: createBuiltinRootRegistry(),
 		resticDeps,
 		getRunningJob: (jobId) => Effect.succeed(runningJobs.get(jobId)),
 		startJob: (jobId, job, run) =>
@@ -708,10 +709,9 @@ test("waits for running-job registration before returning to the processor loop"
 				Effect.asVoid,
 				Effect.uninterruptible,
 			),
-		offerOutbound: (message) =>
+		send: (message) =>
 			Effect.sync(() => {
 				outboundMessages.push(createAgentMessage(message.type, message.payload));
-				return true;
 			}),
 	};
 

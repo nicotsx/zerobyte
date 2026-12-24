@@ -1,3 +1,4 @@
+import { resticProcess } from "../helpers/restic-process";
 import type { ResticDeps } from "../types";
 import { resticForgetResponseSchema, type RetentionPolicy } from "../restic-dto";
 import { safeJsonParse } from "../../utils/json";
@@ -62,7 +63,7 @@ export const forget = (
 			addCommonArgs(args, env, config);
 			const res = yield* Effect.tryPromise(() =>
 				safeExec({
-					command: deps.resticCommand ?? "restic",
+					...resticProcess(deps),
 					args,
 					env,
 					signal: extra.signal,
