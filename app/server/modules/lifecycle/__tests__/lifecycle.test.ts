@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
 	startLocalAgent: vi.fn(async () => undefined),
 	stopAgentController: vi.fn(async () => undefined),
 	startup: vi.fn(async () => undefined),
+	finishStartup: vi.fn(async () => undefined),
 	activateScheduledJobs: vi.fn(async () => undefined),
 	stopScheduler: vi.fn(() => undefined),
 	drainScheduler: vi.fn(async () => undefined),
@@ -52,6 +53,7 @@ vi.mock("../../agents/agents.service", () => ({
 vi.mock("../migrations", () => ({ runMigrations: mocks.runMigrations }));
 vi.mock("../startup", () => ({
 	prepareStartup: mocks.startup,
+	finishStartup: mocks.finishStartup,
 	activateScheduledJobs: mocks.activateScheduledJobs,
 }));
 
@@ -69,6 +71,8 @@ test("the Nitro plugin bootstraps once and shuts down on close", async () => {
 
 	expect(mocks.startAgentController).toHaveBeenCalledOnce();
 	expect(mocks.startLocalAgent).toHaveBeenCalledOnce();
+	expect(mocks.startup).toHaveBeenCalledBefore(mocks.startLocalAgent);
+	expect(mocks.startLocalAgent).toHaveBeenCalledBefore(mocks.finishStartup);
 
 	const close = hook.mock.calls.find(([name]) => name === "close")?.[1] as () => Promise<void>;
 
@@ -82,7 +86,7 @@ test("the Nitro plugin bootstraps once and shuts down on close", async () => {
 	);
 });
 
-test.each(["startup", "startLocalAgent", "activateScheduledJobs"] as const)(
+test.each(["startup", "startLocalAgent", "finishStartup", "activateScheduledJobs"] as const)(
 	"requests wait for %s before reaching the application",
 	async (phase) => {
 		const startup = Promise.withResolvers<undefined>();
@@ -193,6 +197,6 @@ test("failed startup preparation drains connections before cleaning up mounts", 
 	mocks.startup.mockRejectedValueOnce(new Error("preparation failed"));
 
 	await expect(acquireApplication()).rejects.toThrow("preparation failed");
-	expect(mocks.startLocalAgent).toHaveBeenCalledBefore(mocks.startup);
+	expect(mocks.startLocalAgent).not.toHaveBeenCalled();
 	expect(mocks.stopAgentController).toHaveBeenCalledBefore(mocks.unmountVolume);
 });
