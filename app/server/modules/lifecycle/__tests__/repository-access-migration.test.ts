@@ -1,3 +1,6 @@
+import { createTestBackupScheduleMirror } from "~/test/helpers/backup-mirror";
+import { createTestBackupSchedule } from "~/test/helpers/backup";
+import { createTestVolume } from "~/test/helpers/volume";
 import { repositoryWithAccess, replaceRepositoryAccess } from "~/server/db/repository-access";
 import { eq } from "drizzle-orm";
 import { expect, test } from "vitest";
@@ -8,7 +11,7 @@ import { createTestRepository } from "~/test/helpers/repository";
 import { runMigrations } from "../migrations";
 import { v00012 } from "../migrations/00012-backfill-repository-access";
 
-test("backfills only legacy repositories with enrolled machines in the same organization", async () => {
+test("backfills legacy repositories with enrolled machines and required schedule access in the same organization", async () => {
 	await runMigrations();
 	const key = `migration:${v00012.id}`;
 	await db.delete(appMetadataTable).where(eq(appMetadataTable.key, key));
@@ -30,6 +33,38 @@ test("backfills only legacy repositories with enrolled machines in the same orga
 		allowedAgentIds: [],
 		updatedAt: 1234,
 	});
+	const scheduled = await createTestRepository({ type: "s3", organizationId, allowedAgentIds: [] });
+	const mirror = await createTestRepository({ type: "s3", organizationId, allowedAgentIds: [] });
+	for (const agentId of ["pending", "revoked", "foreign"]) {
+		const volume = await createTestVolume({
+			organizationId,
+			agentId,
+			sourceKind: "filesystem",
+			trustedRootId: "files",
+			relativePath: "",
+			type: null,
+			config: null,
+		});
+		const networkJob = await createTestBackupSchedule({
+			organizationId,
+			volumeId: volume.id,
+			repositoryId: scheduled.id,
+		});
+		await createTestBackupScheduleMirror(networkJob.id, mirror.id);
+		if (agentId === "pending") {
+			const primary = await createTestRepository({
+				organizationId,
+				agentId,
+				config: { backend: "local", trustedRootId: "disk", path: "archive" },
+			});
+			const diskJob = await createTestBackupSchedule({
+				organizationId,
+				volumeId: volume.id,
+				repositoryId: primary.id,
+			});
+			await createTestBackupScheduleMirror(diskJob.id, mirror.id);
+		}
+	}
 	const foreign = await createTestRepository({ type: "rest", organizationId: other.id, allowedAgentIds: [] });
 	const disk = await createTestRepository({ agentId: "nas", allowedAgentIds: [] });
 	const drive = await createTestRepository({ type: "rclone", allowedAgentIds: [] });
@@ -39,6 +74,14 @@ test("backfills only legacy repositories with enrolled machines in the same orga
 	await runMigrations();
 
 	expect(await db.query.appMetadataTable.findFirst({ where: { key } })).toBeDefined();
+	expect((await read(scheduled.id))?.allowedAgentIds.toSorted()).toEqual([
+		"laptop",
+		"local",
+		"nas",
+		"pending",
+		"revoked",
+	]);
+	expect((await read(mirror.id))?.allowedAgentIds.toSorted()).toEqual(["laptop", "local", "nas", "pending"]);
 	const updated = await read(cloud.id);
 	expect(updated?.allowedAgentIds.sort()).toEqual(["laptop", "local", "nas"]);
 	expect(updated).toMatchObject({ agentId: "local", updatedAt: 1234 });

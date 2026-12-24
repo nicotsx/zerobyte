@@ -1,3 +1,4 @@
+import { createTestBackupScheduleMirror } from "~/test/helpers/backup-mirror";
 import waitForExpect from "wait-for-expect";
 import { taskStore } from "../../tasks/tasks.store";
 import { commands } from "../commands";
@@ -190,6 +191,71 @@ test("manual sync requires an online machine with access to both repositories", 
 			"No authorized machine",
 		);
 	});
+});
+
+test("mirror status can read each repository independently when copying is impossible", async ({ onTestFinished }) => {
+	await registerNas();
+	const source = await createTestRepository();
+	const mirror = await createTestRepository({
+		type: "rest",
+		allowedAgentIds: ["nas"],
+		config: { backend: "rest", url: "https://mirror.test" },
+	});
+	const schedule = await createTestBackupSchedule({ repositoryId: source.id });
+	await createTestBackupScheduleMirror(schedule.id, mirror.id);
+	const ready = vi.spyOn(agentManager, "findRepositoryAgent").mockImplementation((targets) => targets[0]);
+	const password = vi
+		.spyOn(repositorySecrets, "getOrganizationResticPassword")
+		.mockResolvedValue(await cryptoUtils.sealSecret("default"));
+	const dispatch = vi.spyOn(agentManager, "runResticCommand").mockReturnValue(Effect.succeed([]));
+	onTestFinished(() => {
+		ready.mockRestore();
+		password.mockRestore();
+		dispatch.mockRestore();
+	});
+
+	await withContext({ organizationId: TEST_ORG_ID }, async () => {
+		await expect(backupsService.startMirrorSync(schedule.shortId, mirror.shortId)).rejects.toThrow(
+			"No machine has access to both",
+		);
+		const { taskId } = await backupsService.startMirrorStatus(schedule.shortId, mirror.shortId);
+		await waitForExpect(() =>
+			expect(taskStore.findById({ organizationId: TEST_ORG_ID, taskId })?.status).toBe("succeeded"),
+		);
+		expect(dispatch.mock.calls.map(([id]) => id).sort()).toEqual(["local", "nas"]);
+	});
+});
+
+test("network mirror failover refuses copy flags but accepts backup-only flags", async ({ onTestFinished }) => {
+	await registerNas();
+	const network = (name: string) =>
+		createTestRepository({
+			type: "rest",
+			allowedAgentIds: ["local", "nas"],
+			config: { backend: "rest", url: `https://${name}.test` },
+		});
+	const source = await network("source");
+	const destination = await network("mirror");
+	const ready = vi
+		.spyOn(agentManager, "findRepositoryAgent")
+		.mockImplementation((targets) => targets.find((target) => target.agentId === "nas"));
+	const password = vi
+		.spyOn(repositorySecrets, "getOrganizationResticPassword")
+		.mockResolvedValue(await cryptoUtils.sealSecret("default"));
+	const dispatch = vi.spyOn(agentManager, "runResticCommand").mockReturnValue(Effect.succeed({ success: true }));
+	onTestFinished(() => {
+		ready.mockRestore();
+		password.mockRestore();
+		dispatch.mockRestore();
+	});
+
+	const copy = (customResticParams: string[]) =>
+		Effect.runPromise(
+			withRepositoryRestic(source, (ops) => ops.copy(destination, { tag: "daily", customResticParams })),
+		);
+	await expect(copy(["--ignore-inode", "--pack-size 64"])).rejects.toThrow("Custom Restic copy options");
+	expect(dispatch).not.toHaveBeenCalled();
+	await expect(copy(["--ignore-inode"])).resolves.toEqual({ success: true });
 });
 
 test("only offers network mirrors for an agent disk and requires explicit reassignment when switching machines", async () => {
