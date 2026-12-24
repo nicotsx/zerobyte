@@ -1,3 +1,4 @@
+import { mockBuiltinRepositoryAgent } from "~/test/helpers/repository-agent";
 import waitForExpect from "wait-for-expect";
 import { expect, vi } from "vitest";
 import { generateBackupOutput } from "~/test/helpers/restic";
@@ -15,6 +16,7 @@ import { db } from "~/server/db/db";
 import { Effect } from "effect";
 
 export const setupBackupExecution = () => {
+	mockBuiltinRepositoryAgent();
 	const resticBackupMock = vi.fn((_: SafeSpawnParams) =>
 		Promise.resolve({ exitCode: 0, summary: generateBackupOutput(), error: "" }),
 	);

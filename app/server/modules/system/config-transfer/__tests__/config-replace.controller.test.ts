@@ -1,3 +1,4 @@
+import { useBuiltinRepositoryAgent } from "~/test/helpers/repository-agent";
 import * as fs from "node:fs/promises";
 import fsRuntime from "node:fs/promises";
 import * as os from "node:os";
@@ -43,6 +44,8 @@ import {
 } from "./config-transfer-test-helpers";
 import { seedConfig } from "./config-transfer-fixture-test-helpers";
 import { loadConfigState } from "./config-transfer-state-test-helpers";
+
+useBuiltinRepositoryAgent();
 
 vi.mock("node:fs/promises", async (original) => ({ ...(await original<typeof fs>()) }));
 vi.mock("node:os", async (original) => ({ ...(await original<typeof os>()) }));

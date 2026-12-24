@@ -1,11 +1,10 @@
 import { Effect } from "effect";
 import { ServiceUnavailableError } from "http-errors-enhanced";
 import { executionPlanner, PlanningError } from "~/server/execution/planner";
-import { getMirrorIncompatibility } from "~/server/utils/backend-compatibility";
 import { requirePlan } from "~/server/execution/require-plan";
 import type { Repository } from "~/server/db/schema";
 import { agentManager } from "../agents/agents-manager";
-import { AGENT_OFFLINE_MESSAGE, LOCAL_AGENT_ID } from "../agents/constants";
+import { AGENT_OFFLINE_MESSAGE } from "../agents/constants";
 import { agentExecution } from "./execution/agent";
 import type {
 	ConsoleRequest,
@@ -14,8 +13,7 @@ import type {
 	ServerRepositoryExecution,
 } from "./execution/operations";
 
-export const isRepositoryMachineOnline = (agentId: string) =>
-	agentId === LOCAL_AGENT_ID || agentManager.isAgentReady(agentId);
+export const isRepositoryMachineOnline = (agentId: string) => agentManager.isAgentReady(agentId);
 
 export const assertAgentOnline = (agentId: string) => {
 	if (!isRepositoryMachineOnline(agentId)) throw new ServiceUnavailableError(AGENT_OFFLINE_MESSAGE);
@@ -35,21 +33,7 @@ export const createRepositoryRouter = (
 	) =>
 		Effect.gen(function* () {
 			const target = yield* Effect.fromResult(planner.repository(repository));
-			const ops =
-				target.kind === "agent"
-					? agentExecution(repository, target)
-					: (yield* server).serverExecution(repository);
-			return yield* run({
-				...ops,
-				copy: (destination, options) =>
-					Effect.gen(function* () {
-						const reason = yield* Effect.tryPromise(() =>
-							getMirrorIncompatibility(repository, destination, planner),
-						);
-						if (reason) return yield* Effect.fail(new Error(reason));
-						return yield* ops.copy(destination, options);
-					}),
-			});
+			return yield* run(agentExecution(repository, target, planner));
 		});
 
 	const snapshotDownload = (repository: Repository) => {

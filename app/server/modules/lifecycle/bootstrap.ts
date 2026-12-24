@@ -9,9 +9,9 @@ import { agentsService } from "../agents/agents.service";
 import { agentConnectionsLayer } from "../agents/controller/layer";
 import { makeLocalAgentSupervisor } from "../agents/local/supervisor";
 import { runMigrations } from "./migrations";
-import { activateScheduledJobs, prepareStartup } from "./startup";
+import { activateScheduledJobs, finishStartup, prepareStartup } from "./startup";
 
-const startupTask = (run: () => Promise<unknown>) =>
+const startupTask = <A>(run: () => Promise<A>) =>
 	Effect.tryPromise({ try: run, catch: (error) => (error instanceof Error ? error : new Error(String(error))) });
 
 const initialize = Effect.gen(function* () {
@@ -36,10 +36,15 @@ const createApplication = () => {
 				const agents = yield* AgentState;
 				const scheduler = new Scheduler();
 				yield* Scope.addFinalizer(hostScope, host.cleanup(scheduler));
-				yield* startupTask(() => withAgentRuntime(agents, () => prepareStartup(startedAt)));
+
+				const provisionRepositories = yield* startupTask(() =>
+					withAgentRuntime(agents, () => prepareStartup(startedAt)),
+				);
 
 				const local = yield* makeLocalAgentSupervisor(host.worker);
 				yield* local.start;
+
+				yield* startupTask(() => withAgentRuntime(agents, () => finishStartup(provisionRepositories)));
 
 				yield* Effect.addFinalizer(() => Effect.sync(() => scheduler.stop()));
 				yield* startupTask(() => withAgentRuntime(agents, () => activateScheduledJobs(scheduler)));

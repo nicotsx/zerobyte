@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, describe, expect, test, vi } from "vitest";
+import { agentManager } from "~/server/modules/agents/agents-manager";
 import { createApp } from "~/server/app";
 import { createTestSession, getAuthHeaders } from "~/test/helpers/auth";
 import { createTestVolume } from "~/test/helpers/volume";
@@ -319,6 +320,7 @@ describe("backups security", () => {
 		});
 
 		test("starts a retention task and rejects a duplicate active request", async () => {
+			vi.spyOn(agentManager, "isAgentReady").mockReturnValue(true);
 			const volume = await createTestVolume({ organizationId: session.organizationId });
 			const repository = await createTestRepository({ organizationId: session.organizationId });
 			const schedule = await createTestBackupSchedule({

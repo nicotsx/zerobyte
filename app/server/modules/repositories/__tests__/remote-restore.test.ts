@@ -1,5 +1,5 @@
 import { getAgentRuntimeState } from "~/server/modules/agents/helpers/runtime-state";
-import { useTestController } from "~/test/helpers/agent-lifecycle";
+import { startTestAgents } from "~/test/helpers/agent-lifecycle";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
@@ -13,7 +13,6 @@ import * as sandbox from "../../../../../apps/agent/src/restic/restore-sandbox";
 import { createTrustedRootRegistry } from "../../../../../apps/agent/src/trusted-roots";
 import { createApp } from "~/server/app";
 import { config } from "~/server/core/config";
-import { resticDeps } from "~/server/core/restic";
 import { agentsService } from "~/server/modules/agents/agents.service";
 import { listenForRemoteAgents } from "~/server/modules/agents/remote/dev-listener";
 import { taskStore } from "~/server/modules/tasks/tasks.store";
@@ -22,7 +21,11 @@ import { createTestBackupSchedule } from "~/test/helpers/backup";
 import { createTestRepository } from "~/test/helpers/repository";
 import { createTestVolume } from "~/test/helpers/volume";
 
-beforeEach(useTestController);
+let agents: Awaited<ReturnType<typeof startTestAgents>>;
+beforeEach(async () => {
+	agents = await startTestAgents();
+	return agents.release;
+});
 
 afterEach(() => {
 	vi.restoreAllMocks();
@@ -182,11 +185,8 @@ test.skipIf(!available && !requireNative)(
 		await writeFile(sibling, "other contents");
 		const cache = join(dir, "cache");
 		vi.stubEnv("RESTIC_CACHE_DIR", cache);
-		const previousCache = resticDeps.resticCacheDir;
-		resticDeps.resticCacheDir = cache;
-		onTestFinished(() => {
-			resticDeps.resticCacheDir = previousCache;
-		});
+		await agentsService.ensureLocalAgent();
+		await agents.startLocalAgent();
 
 		const { headers, organizationId } = await createTestSession();
 		const { agentId, socket, controller } = await connectAgent(organizationId);

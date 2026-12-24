@@ -135,7 +135,7 @@ const prepareRepositoryLocation = async (
 ): Promise<RepositoryConfig> => {
 	const target = requirePlan(executionPlanner.repository({ organizationId, agentId, type: config.backend }));
 	if (config.backend !== "local") return config;
-	if (target.kind === "server") {
+	if (target.agentId === LOCAL_AGENT_ID) {
 		if (config.trustedRootId !== undefined) {
 			throw new BadRequestError("Repositories on this server use an absolute path, not a trusted root.");
 		}
@@ -669,6 +669,7 @@ const execResticCommand = async (
 ) => {
 	const organizationId = getOrganizationId();
 	const repository = await requireRepository(shortId);
+	requirePlan(executionPlanner.serverOperation(repository, "console"));
 
 	return repoMutex.withExclusive(
 		repository,

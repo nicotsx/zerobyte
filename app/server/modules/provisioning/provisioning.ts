@@ -169,7 +169,6 @@ const syncProvisionedRepositories = async (repositories: ProvisionedRepository[]
 		}
 
 		const existing = existingRepositories.find((r) => r.provisioningId === provisioningId);
-		const encryptedConfig = await encryptProvisionedRepositoryConfig(repository.config);
 		if (!existing) {
 			const id = Bun.randomUUIDv7();
 
@@ -181,7 +180,7 @@ const syncProvisionedRepositories = async (repositories: ProvisionedRepository[]
 					shortId: generateShortId(),
 					name: repository.name,
 					type: repository.backend,
-					config: encryptedConfig,
+					config: repository.config,
 					compressionMode: repository.compressionMode,
 					autoCheckEnabled: repository.autoCheckEnabled,
 					status: "unknown",
@@ -217,7 +216,7 @@ const syncProvisionedRepositories = async (repositories: ProvisionedRepository[]
 		const updatePayload = {
 			name: repository.name,
 			type: repository.backend,
-			config: encryptedConfig,
+			config: repository.config,
 			compressionMode: repository.compressionMode,
 			autoCheckEnabled: repository.autoCheckEnabled,
 			organizationId: repository.organizationId,
@@ -260,7 +259,7 @@ const syncProvisionedVolumes = async (volumes: ProvisionedVolume[]) => {
 				: {
 						sourceKind: "managed",
 						type: volume.backend,
-						config: await encryptProvisionedVolumeConfig(volume.config),
+						config: volume.config,
 						autoRemount: volume.autoRemount,
 						agentId: LOCAL_AGENT_ID,
 						trustedRootId: null,
@@ -282,7 +281,7 @@ const syncProvisionedVolumes = async (volumes: ProvisionedVolume[]) => {
 	}
 };
 
-export const syncProvisionedResources = async (filePath?: string) => {
+export const prepareProvisionedVolumes = async (filePath?: string) => {
 	if (!filePath) {
 		return;
 	}
@@ -309,10 +308,26 @@ export const syncProvisionedResources = async (filePath?: string) => {
 	const plan = executionPlanner.preflight(sources, repositories);
 	if (Result.isFailure(plan)) throw plan.failure;
 
-	await syncProvisionedRepositories(resources.repositories);
-	await syncProvisionedVolumes(resources.volumes);
+	for (const repository of resources.repositories) {
+		if (!repository.delete) repository.config = await encryptProvisionedRepositoryConfig(repository.config);
+	}
+	for (const volume of resources.volumes) {
+		if (!volume.delete && volume.sourceKind !== "filesystem") {
+			volume.config = await encryptProvisionedVolumeConfig(volume.config);
+		}
+	}
 
-	logger.info(
-		`Synchronized ${resources.repositories.length} provisioned repositor${resources.repositories.length === 1 ? "y" : "ies"} and ${resources.volumes.length} provisioned volume${resources.volumes.length === 1 ? "" : "s"}`,
-	);
+	await syncProvisionedVolumes(resources.volumes);
+	return async () => {
+		await syncProvisionedRepositories(resources.repositories);
+
+		logger.info(
+			`Synchronized ${resources.repositories.length} provisioned repositor${resources.repositories.length === 1 ? "y" : "ies"} and ${resources.volumes.length} provisioned volume${resources.volumes.length === 1 ? "" : "s"}`,
+		);
+	};
+};
+
+export const syncProvisionedResources = async (filePath?: string) => {
+	const provisionRepositories = await prepareProvisionedVolumes(filePath);
+	await provisionRepositories?.();
 };

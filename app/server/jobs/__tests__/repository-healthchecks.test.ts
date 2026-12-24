@@ -1,3 +1,4 @@
+import { useBuiltinRepositoryAgent } from "~/test/helpers/repository-agent";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { repositoriesTable } from "~/server/db/schema";
 import { db } from "~/server/db/db";
@@ -9,6 +10,8 @@ import { restic } from "~/server/core/restic";
 import { repositoriesService } from "~/server/modules/repositories/repositories.service";
 import { agentManager } from "~/server/modules/agents/agents-manager";
 import { RepositoryHealthCheckJob } from "../repository-healthchecks";
+
+useBuiltinRepositoryAgent();
 
 describe("RepositoryHealthCheckJob", () => {
 	afterEach(() => {
@@ -29,16 +32,19 @@ describe("RepositoryHealthCheckJob", () => {
 		expect(checkHealth).toHaveBeenCalledWith(enabledRepository.shortId, signal);
 	});
 
-	test("skips repositories whose machine is offline without touching their health", async () => {
-		await createTestRepository({ status: "healthy", autoCheckEnabled: true, agentId: "remote-agent" });
-		const isAgentReady = vi.spyOn(agentManager, "isAgentReady").mockReturnValue(false);
-		const checkHealth = vi.spyOn(repositoriesService, "checkHealth").mockResolvedValue({ lastError: null });
+	test.each(["local", "remote-agent"])(
+		"skips repositories when %s is offline without touching their health",
+		async (agentId) => {
+			await createTestRepository({ status: "healthy", autoCheckEnabled: true, agentId });
+			const isAgentReady = vi.spyOn(agentManager, "isAgentReady").mockReturnValue(false);
+			const checkHealth = vi.spyOn(repositoriesService, "checkHealth").mockResolvedValue({ lastError: null });
 
-		await new RepositoryHealthCheckJob().run({ signal: new AbortController().signal, track: vi.fn() });
+			await new RepositoryHealthCheckJob().run({ signal: new AbortController().signal, track: vi.fn() });
 
-		expect(isAgentReady).toHaveBeenCalledWith("remote-agent");
-		expect(checkHealth).not.toHaveBeenCalled();
-	});
+			expect(isAgentReady).toHaveBeenCalledWith(agentId);
+			expect(checkHealth).not.toHaveBeenCalled();
+		},
+	);
 
 	test("shutdown interrupts a check queued behind a backup without waiting for the lock", async () => {
 		const repository = await createTestRepository({ status: "healthy", autoCheckEnabled: true });
