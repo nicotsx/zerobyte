@@ -57,9 +57,9 @@ test("a failed Vite listener releases the controller and permits a retry", async
 	expect(getAgentController()?.isRunning()).toBe(true);
 });
 
-test.skipIf(process.platform === "win32")(
-	"cancelling a stuck writer leaves a concurrent command running until disconnect",
-	async () => {
+test.skipIf(process.platform === "win32").each(["disconnect", "application shutdown"])(
+	"cancelling a stuck writer leaves a concurrent command running until %s",
+	async (stop) => {
 		const directory = await mkdtemp(join(tmpdir(), "zerobyte-cancel-"));
 		onTestFinished(() => rm(directory, { recursive: true, force: true }));
 		const executable = join(directory, "restic");
@@ -119,10 +119,12 @@ setTimeout(() => process.exit(1), 20000);
 		expect(process.kill(slowPid, 0)).toBe(true);
 		expect(controller.isReady(LOCAL_AGENT_ID)).toBe(true);
 
-		const disconnect = Effect.runPromise(controller.disconnect(LOCAL_AGENT_ID));
+		const stopped =
+			stop === "disconnect" ? Effect.runPromise(controller.disconnect(LOCAL_AGENT_ID)) : app.release();
 		await slow;
 		expect(() => process.kill(slowPid, 0)).toThrow();
-		await disconnect;
+		await stopped;
+		if (stop === "application shutdown") app = undefined;
 	},
 	30_000,
 );
