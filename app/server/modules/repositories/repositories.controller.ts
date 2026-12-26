@@ -73,7 +73,7 @@ export const repositoriesController = new Hono()
 			body.compressionMode,
 			body.autoCheckEnabled,
 			body.agentId,
-			body.allowedAgentIds,
+			{ allowedAgentIds: body.allowedAgentIds, grant: c.get("authorizationGrant") },
 		);
 
 		return c.json({ message: "Repository created", repository: res.repository }, 201);

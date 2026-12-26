@@ -1,4 +1,7 @@
-import { listSourceMachinesQueryKey } from "~/client/api-client/@tanstack/react-query.gen";
+import { QueryClient } from "@tanstack/react-query";
+import { fromPartial } from "@total-typescript/shoehorn";
+import { Route as editRoute } from "~/routes/(dashboard)/repositories/$repositoryId/edit";
+import { getRepositoryQueryKey, listSourceMachinesQueryKey } from "~/client/api-client/@tanstack/react-query.gen";
 import { afterEach, expect, test, vi } from "vitest";
 import { HttpResponse, http, server } from "~/test/msw/server";
 import { cleanup, render, screen, userEvent } from "~/test/test-utils";
@@ -197,6 +200,20 @@ test.each([{ pendingEnrollment: true }, { revokedAt: 100 }])(
 		expect(screen.queryByText("Repository access")).toBeNull();
 	},
 );
+
+test("the editor loads the latest revision even when the repository is cached", async () => {
+	const queryClient = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+	const repositoryId = repository.shortId;
+	const key = getRepositoryQueryKey({ path: { shortId: repositoryId } });
+	queryClient.setQueryData(key, repository);
+	server.use(http.get("/api/v1/repositories/repo-1", () => HttpResponse.json({ ...repository, updatedAt: 42 })));
+
+	const loader = editRoute.options.loader;
+	if (typeof loader !== "function") throw new Error("Missing repository editor loader");
+	await loader(fromPartial({ params: { repositoryId }, context: { queryClient } }));
+	expect(queryClient.getQueryData(key)).toMatchObject({ updatedAt: 42 });
+	queryClient.clear();
+});
 
 test("new agents start unchecked on edit and changing access requires confirmation", async () => {
 	testState.remoteAgents = true;

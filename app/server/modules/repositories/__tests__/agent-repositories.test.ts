@@ -11,7 +11,7 @@ import { restic } from "~/server/core/restic";
 import { repositorySecrets } from "~/server/core/repository-secrets";
 import { withContext } from "~/server/core/request-context";
 import { db } from "~/server/db/db";
-import { agentsTable, repositoriesTable } from "~/server/db/schema";
+import { agentsTable, member, repositoriesTable } from "~/server/db/schema";
 import { agentManager } from "~/server/modules/agents/agents-manager";
 import { agentsService } from "~/server/modules/agents/agents.service";
 import { generateShortId } from "~/server/utils/id";
@@ -251,11 +251,10 @@ describe("agent-owned repositories", () => {
 			.mockReturnValueOnce(Effect.succeed({ success: true, error: null }))
 			.mockReturnValue(Effect.succeed([]));
 		const { repository } = await asAdmin(() =>
-			repositoriesService.createRepository("Network", networkConfig, undefined, undefined, undefined, [
-				first.id,
-				LOCAL_AGENT_ID,
-				second.id,
-			]),
+			repositoriesService.createRepository("Network", networkConfig, undefined, undefined, undefined, {
+				...adminRequest(),
+				allowedAgentIds: [first.id, LOCAL_AGENT_ID, second.id],
+			}),
 		);
 		const saved = await db.query.repositoriesTable.findFirst({
 			...repositoryWithAccess,
@@ -279,7 +278,16 @@ describe("agent-owned repositories", () => {
 		const dispatch = vi
 			.spyOn(agentManager, "runResticCommand")
 			.mockReturnValue(Effect.succeed({ success: true, error: null }));
-		const { repository } = await asAdmin(() => repositoriesService.createRepository("Network", networkConfig));
+		const { repository } = await asAdmin(() =>
+			repositoriesService.createRepository(
+				"Network",
+				networkConfig,
+				undefined,
+				undefined,
+				undefined,
+				adminRequest(),
+			),
+		);
 		const readRepository = () =>
 			db.query.repositoriesTable.findFirst({
 				...repositoryWithAccess,
@@ -385,10 +393,44 @@ describe("agent-owned repositories", () => {
 		).rejects.toThrow("Repository access changed");
 	});
 
+	test("rechecks the administrator role before granting a remote machine access on creation", async () => {
+		const machine = await createNetworkAgent("NAS");
+		const request = { ...adminRequest(), allowedAgentIds: [machine.id] };
+		vi.spyOn(agentManager, "isAgentReady").mockReturnValue(true);
+		const dispatch = vi.spyOn(agentManager, "runResticCommand");
+		const membership = eq(member.userId, session.user.id);
+		await db.update(member).set({ role: "member" }).where(membership);
+		try {
+			await expect(
+				asAdmin(() =>
+					repositoriesService.createRepository(
+						"Demoted",
+						networkConfig,
+						undefined,
+						undefined,
+						undefined,
+						request,
+					),
+				),
+			).rejects.toThrow("Forbidden");
+			expect(
+				await db.query.repositoriesTable.findFirst({
+					where: { organizationId: session.organizationId, name: "Demoted" },
+				}),
+			).toBeUndefined();
+			expect(dispatch).not.toHaveBeenCalled();
+		} finally {
+			await db.update(member).set({ role: "owner" }).where(membership);
+		}
+	});
+
 	test("rejects unauthorized, empty, foreign, duplicate and revoked grants before dispatch", async () => {
 		const dispatch = vi.spyOn(agentManager, "runResticCommand");
 		const create = (ids: string[]) =>
-			repositoriesService.createRepository("Network", networkConfig, undefined, undefined, undefined, ids);
+			repositoriesService.createRepository("Network", networkConfig, undefined, undefined, undefined, {
+				...adminRequest(),
+				allowedAgentIds: ids,
+			});
 		const foreign = await createMachine((await createTestSession()).organizationId, "Other");
 		const machine = await createNetworkAgent("First");
 		await expect(inOrganization(() => create([machine.id]))).rejects.toThrow("cannot change");

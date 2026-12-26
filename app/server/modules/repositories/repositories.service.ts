@@ -173,7 +173,7 @@ const createRepository = async (
 	compressionMode?: CompressionMode,
 	autoCheckEnabled?: boolean,
 	agentId: string = LOCAL_AGENT_ID,
-	allowedAgentIds?: string[],
+	request?: { allowedAgentIds?: string[]; grant: AuthorizationGrant },
 ) => {
 	const organizationId = getOrganizationId();
 	const normalizedName = normalizeRequiredName(name);
@@ -194,10 +194,15 @@ const createRepository = async (
 		config.isExistingRepository ? undefined : shortId,
 	);
 	const encryptedConfig = await encryptRepositoryConfig(location);
-	const access = initialRepositoryAccess(organizationId, config.backend, agentId, allowedAgentIds);
+	const access = initialRepositoryAccess(organizationId, config.backend, agentId, request?.allowedAgentIds);
 	assertRepositoryOnline({ organizationId, agentId, type: config.backend, allowedAgentIds: access });
 
 	const created = db.transaction((tx) => {
+		if (request?.allowedAgentIds || access.some((id) => id !== agentId)) {
+			if (request?.grant.organizationId !== organizationId) throw new ForbiddenError("Forbidden");
+			assertCanManageAgents(request.grant, tx);
+		}
+
 		const row = tx
 			.insert(repositoriesTable)
 			.values({

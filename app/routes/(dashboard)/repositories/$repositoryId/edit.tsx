@@ -6,13 +6,11 @@ import { EditRepositoryPage } from "~/client/modules/repositories/routes/edit-re
 export const Route = createFileRoute("/(dashboard)/repositories/$repositoryId/edit")({
 	component: RouteComponent,
 	errorComponent: RouteError,
-	loader: async ({ params, context }) => {
-		const repository = await context.queryClient.ensureQueryData({
+	loader: ({ params, context }) =>
+		context.queryClient.fetchQuery({
 			...getRepositoryOptions({ path: { shortId: params.repositoryId } }),
-		});
-
-		return repository;
-	},
+			staleTime: 0,
+		}),
 	staticData: {
 		breadcrumb: (match) => [
 			{ label: "Repositories", href: "/repositories" },
