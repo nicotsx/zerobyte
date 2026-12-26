@@ -3,7 +3,8 @@ import { Result } from "effect";
 import { db } from "~/server/db/db";
 import { repositoryWithAccess, type AccessTransaction } from "~/server/db/repository-access";
 import type { Repository } from "~/server/db/schema";
-import { getDeploymentPolicy } from "~/server/execution/deployment-policy";
+import { deploymentIssues } from "~/server/execution/deployment-validation";
+import { getDeploymentPolicy, type DeploymentPolicy } from "~/server/execution/deployment-policy";
 import { toMessage } from "~/server/utils/errors";
 import { LOCAL_AGENT_ID } from "../agents/constants";
 import { provisionedRepositoryAccess } from "../repositories/repository-access";
@@ -76,7 +77,12 @@ type Writer = typeof db | AccessTransaction;
 
 const syncVolumes = (writer: Writer, changes: Changes) => {
 	const findVolume = indexProvisioned(
-		writer.query.volumesTable.findMany({ where: { provisioningId: { isNotNull: true } } }).sync(),
+		writer.query.volumesTable
+			.findMany({
+				where: { provisioningId: { isNotNull: true } },
+				columns: { id: true, organizationId: true, provisioningId: true, sourceKind: true, status: true },
+			})
+			.sync(),
 	);
 	for (const { organizationId, provisioningId, values } of changes.volumes) {
 		if (!values) deleteProvisionedVolume(writer, organizationId, provisioningId);
@@ -95,12 +101,23 @@ const syncRepositories = (writer: Writer, changes: Changes, pending: Repository[
 	}
 };
 
-const applyChanges = (changes: Changes, pending: Repository[]) => {
+const applyAtomically = (policy: DeploymentPolicy["Service"], changes: Changes) =>
+	db.transaction((tx) => {
+		const staged: Repository[] = [];
+		syncVolumes(tx, changes);
+		syncRepositories(tx, changes, staged);
+		const organizations = new Set([...changes.volumes, ...changes.repositories].map((row) => row.organizationId));
+		const issues = [...organizations].flatMap((id) => deploymentIssues(policy, tx, id));
+		if (issues.length) throw new Error(["Incompatible provisioning changes.", ...issues].join("\n"));
+		return staged;
+	});
+
+const applyBestEffort = (policy: DeploymentPolicy["Service"], changes: Changes, pending: Repository[]) => {
 	const sources = changes.volumes.flatMap(({ values }) => (values ? [values] : []));
 	const repositories = changes.repositories.flatMap(({ values }) =>
 		values ? [{ ...values, type: values.config.backend }] : [],
 	);
-	const plan = getDeploymentPolicy().configuration.preflight(sources, repositories);
+	const plan = policy.configuration.preflight(sources, repositories);
 	if (Result.isFailure(plan)) throw plan.failure;
 
 	const results = [
@@ -115,7 +132,10 @@ const applyChanges = (changes: Changes, pending: Repository[]) => {
 export const syncProvisionedResources = async (filePath?: string, pending: Repository[] = []) => {
 	if (!filePath) return;
 	const resources = await loadProvisionedResources(filePath);
-	applyChanges(planChanges(resources), pending);
+	const policy = getDeploymentPolicy();
+	const changes = planChanges(resources);
+	if (policy.provisioning === "atomic") pending.push(...applyAtomically(policy, changes));
+	else applyBestEffort(policy, changes, pending);
 
 	logger.info(
 		`Synchronized ${resources.repositories.length} provisioned repositor${resources.repositories.length === 1 ? "y" : "ies"} and ${resources.volumes.length} provisioned volume${resources.volumes.length === 1 ? "" : "s"}`,
@@ -125,6 +145,7 @@ export const syncProvisionedResources = async (filePath?: string, pending: Repos
 export const syncStartupResources = async (filePath?: string) => {
 	const pending: Repository[] = [];
 	await syncProvisionedResources(filePath, pending).catch((error) => {
+		if (getDeploymentPolicy().provisioning === "atomic") throw error;
 		logger.error(`Provisioning sync failed: ${toMessage(error)}`);
 	});
 	return pending;

@@ -8,6 +8,8 @@ import { BadRequestError, NotFoundError, ServiceUnavailableError } from "http-er
 import { getSafeMachinePresentationLabel } from "~/lib/safe-presentation-label";
 import { toMessage } from "../../utils/errors";
 import { db } from "~/server/db/db";
+import { getExecutionPlanner } from "~/server/execution/planner";
+import { requirePlan } from "~/server/execution/require-plan";
 import { LOCAL_AGENT_ID } from "../agents/constants";
 import { serverHasRuntimeFeature } from "~/server/lib/permission-service";
 import { presentAgentCapabilities } from "../agents/agent-capability-presentation";
@@ -57,6 +59,7 @@ export const validateTrustedRoot = async (
 	if (!local && !serverHasRuntimeFeature("remoteAgents"))
 		throw new ServiceUnavailableError("Remote agents are disabled on this instance.");
 
+	requirePlan(getExecutionPlanner().filesystem(organizationId, agentId));
 	const agent = await db.query.agentsTable.findFirst({
 		where: local
 			? { id: LOCAL_AGENT_ID, kind: "local", organizationId: { isNull: true } }

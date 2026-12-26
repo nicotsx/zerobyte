@@ -7,6 +7,7 @@ import { repositoriesTable, repositoryAgentAccessTable as access, type Repositor
 import type { RepositoryBackend } from "@zerobyte/core/restic";
 import { can } from "~/server/core/request-context";
 import { db } from "~/server/db/db";
+import { deploymentIssues } from "~/server/execution/deployment-validation";
 import { getDeploymentPolicy } from "~/server/execution/deployment-policy";
 import { LOCAL_AGENT_ID } from "../agents/constants";
 
@@ -135,6 +136,13 @@ const validateMachineIds = (
 		throw new BadRequestError("Cannot grant access to a revoked machine.");
 	}
 	return grants;
+};
+
+export const assertRepositoryDependencies = (reader: Pick<typeof db, "query">, organizationId: string) => {
+	const policy = getDeploymentPolicy();
+	if (policy.capabilities.mode === "standard") return;
+	const issues = deploymentIssues(policy, reader, organizationId);
+	if (issues.length) throw new ConflictError(issues.join("\n"));
 };
 
 export const assertAccessPermission = () => {

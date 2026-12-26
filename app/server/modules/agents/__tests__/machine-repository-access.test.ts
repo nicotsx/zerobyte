@@ -5,6 +5,9 @@ import { repoMutex } from "~/server/core/repository-mutex";
 import { db } from "~/server/db/db";
 import { member, repositoriesTable, repositoryAgentAccessTable } from "~/server/db/schema";
 import { createTestSession, createTestSessionWithRegularMember } from "~/test/helpers/auth";
+import { createTestVolume } from "~/test/helpers/volume";
+import { createTestBackupSchedule } from "~/test/helpers/backup";
+import { createTestBackupScheduleMirror } from "~/test/helpers/backup-mirror";
 import { createTestRepository } from "~/test/helpers/repository";
 import { assertAgentAccess } from "../../repositories/repository-access";
 import * as tokens from "../helpers/tokens";
@@ -211,4 +214,32 @@ test("controller mode cannot grant a remote-only repository to the server", asyn
 		expect(response.status).toBe(400);
 	});
 	expect(await grants(repo.shortId)).toEqual([agent.id]);
+});
+
+test("grant changes cannot strand a controller schedule or its mirror", async () => {
+	const { organizationId, repository, change, request, grants } = await fixture();
+	const { agent: a } = await agentsService.createRemoteAgent(organizationId, "Source");
+	const { agent: b } = await agentsService.createRemoteAgent(organizationId, "Copy");
+	const { agent: c } = await agentsService.createRemoteAgent(organizationId, "Other");
+	const source = await createTestVolume({
+		organizationId,
+		agentId: a.id,
+		sourceKind: "filesystem",
+		type: null,
+		config: null,
+		trustedRootId: "home",
+		relativePath: "",
+	});
+	const primary = await repository([a.id, b.id]);
+	const mirror = await repository([b.id, c.id]);
+	const schedule = await createTestBackupSchedule({ organizationId, repositoryId: primary.id, volumeId: source.id });
+	await createTestBackupScheduleMirror(schedule.id, mirror.id);
+	await withControllerDeployment(async () => {
+		expect((await change(a.id, [], [primary.id])).status).toBe(409);
+		const response = await request("repositories/" + mirror.shortId, "PATCH", { allowedAgentIds: [c.id] });
+		expect(response.status).toBe(409);
+		expect(() => agentsService.deleteRemoteAgent(organizationId, b.id)).toThrow("same remote machine");
+		expect(new Set(await grants(primary.shortId))).toEqual(new Set([a.id, b.id]));
+		expect(new Set(await grants(mirror.shortId))).toEqual(new Set([b.id, c.id]));
+	});
 });

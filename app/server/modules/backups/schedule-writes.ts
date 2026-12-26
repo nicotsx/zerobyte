@@ -79,7 +79,7 @@ const scheduleChanged = () =>
 const assertMirrorsUnchanged = (
 	tx: Pick<typeof db, "query">,
 	scheduleId: number,
-	validated: Set<number> | undefined,
+	validated: ReadonlyMap<number, Repository> | undefined,
 ) => {
 	if (!validated) return;
 	const current = tx.query.backupScheduleMirrorsTable
@@ -88,6 +88,7 @@ const assertMirrorsUnchanged = (
 	if (current.length !== validated.size || current.some((row) => !validated.has(row.id))) {
 		throw new ConflictError("The mirrors changed. Reload the schedule and try again.");
 	}
+	for (const repository of validated.values()) assertRepositoryAccessUnchanged(repository, tx);
 };
 
 const matchesSchedule = (schedule: BackupSchedule) =>
@@ -158,7 +159,7 @@ const assertSchedulePlacement = (
 
 type ScheduleEdit = {
 	repository: Repository;
-	validatedMirrors: Set<number> | undefined;
+	validatedMirrors: ReadonlyMap<number, Repository> | undefined;
 	values: Omit<UpdateBackupScheduleBody, "retentionPolicy"> & Partial<Pick<BackupSchedule, "retentionPolicy">>;
 };
 

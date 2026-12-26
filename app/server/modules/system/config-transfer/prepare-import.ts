@@ -1,3 +1,4 @@
+import { isSharedRepositoryBackend } from "@zerobyte/contracts/backup-context";
 import { Result } from "effect";
 import { getDeploymentPolicy } from "~/server/execution/deployment-policy";
 import type { SourcePlacement } from "~/server/execution/placement";
@@ -138,7 +139,25 @@ const planImport = async (payload: ConfigTransferModel, organizationId: string) 
 		]),
 	);
 
-	const { configuration } = getDeploymentPolicy();
+	const { configuration, capabilities } = getDeploymentPolicy();
+	const remoteOnly = capabilities.mode === "controller";
+	if (remoteOnly) {
+		const issues: string[] = [];
+		for (const volume of payload.volumes) {
+			if (volume.machineRef === null) issues.push(`Source "${volume.name}" needs a remote machine.`);
+		}
+		for (const repository of payload.repositories) {
+			if (!repository.allowedMachineRefs.includes(null)) continue;
+			const action = isSharedRepositoryBackend(repository.config.backend)
+				? "Grant a remote machine access and remove the server grant."
+				: "Move it to an agent disk or a supported network backend.";
+			issues.push(`Repository "${repository.name}" requires the server. ${action}`);
+		}
+		if (issues.length)
+			throw new BadRequestError(
+				["Update these resources in standard mode and export again.", ...issues].join("\n"),
+			);
+	}
 	const preflight = configuration.preflight(sources.values(), repositories.values());
 	if (Result.isFailure(preflight)) throw new BadRequestError(preflight.failure.message);
 
@@ -175,6 +194,13 @@ const planImport = async (payload: ConfigTransferModel, organizationId: string) 
 		}
 		if (await getMirrorCredentialConflict(primaryRepository, mirrorRepository))
 			throw new InvalidConfigTransferError();
+	}
+	if (remoteOnly && conflicts.size) {
+		const reasons = Array.from(
+			conflicts,
+			([ref, problems]) => `Schedule "${schedulesByRef.get(ref)?.name}" is incompatible. ${problems.join(" ")}`,
+		);
+		throw new BadRequestError(reasons.join("\n"));
 	}
 	return conflicts;
 };

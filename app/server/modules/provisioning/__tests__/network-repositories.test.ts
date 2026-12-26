@@ -405,6 +405,10 @@ test("an unavailable built-in disk is not left waiting for a remote connection",
 			],
 		}),
 	);
+	await withControllerDeployment(async () => {
+		await expect(syncStartupResources(path)).rejects.toThrow(/Disk.*remote disk/);
+		expect(await db.query.repositoriesTable.findFirst({ where: { organizationId } })).toBeUndefined();
+	});
 	vi.spyOn(agentManager, "findRepositoryAgent").mockReturnValue(undefined);
 	await startInitialization(path);
 	expect(await db.query.repositoriesTable.findFirst({ where: { organizationId } })).toMatchObject({
@@ -499,3 +503,28 @@ test.each(["server", "desktop"] as const)(
 		expect((await read())?.allowedAgentIds).toEqual(["local"]);
 	},
 );
+
+test("controller startup rolls back the entire provisioning change if a source refers to an unknown machine", async () => {
+	const { organizationId } = await createTestSession();
+	const { agent, token } = await agentsService.createRemoteAgent(organizationId, "NAS");
+	await agentsService.exchangeEnrollmentToken(token);
+	const path = await createProvisioningFile(organizationId, agent.id);
+	const original = await Bun.file(path).json();
+	const volumes = [
+		{
+			organizationId,
+			id: "files",
+			name: "Missing machine",
+			sourceKind: "filesystem",
+			agentId: "missing",
+			trustedRootId: "home",
+			relativePath: "",
+		},
+	];
+	await writeFile(path, JSON.stringify({ ...original, volumes }));
+	await withControllerDeployment(async () => {
+		await expect(syncStartupResources(path)).rejects.toThrow("Missing machine");
+	});
+	expect(await db.query.volumesTable.findFirst({ where: { organizationId } })).toBeUndefined();
+	expect(await db.query.repositoriesTable.findFirst({ where: { organizationId } })).toBeUndefined();
+});

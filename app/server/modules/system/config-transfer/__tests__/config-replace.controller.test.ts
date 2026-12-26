@@ -41,11 +41,13 @@ import {
 	loadEncryptedConfig,
 	loadPayload,
 	loadV3Payload,
+	loadV4Payload,
 	requestConfigImport,
 } from "./config-transfer-test-helpers";
 import { seedConfig } from "./config-transfer-fixture-test-helpers";
 import { loadConfigState } from "./config-transfer-state-test-helpers";
 import { withLocalVolumeHost } from "~/test/helpers/volume-host";
+import { withControllerDeployment } from "~/test/helpers/deployment";
 
 useBuiltinRepositoryAgent();
 
@@ -852,4 +854,52 @@ test("replacement rejects a held lock even after its heartbeat expires", async (
 	} finally {
 		release();
 	}
+});
+
+test("controller rejects explicit server grants before replacement and accepts a remote-only export", async () => {
+	const target = await seedTarget();
+	const before = await loadConfigState(target.organizationId);
+	const recovery = await loadRecoveryState(target.organizationId);
+	const payload = await loadV4Payload();
+	const cloud = payload.repositories.find((repo: { ref: string }) => repo.ref === "repository:s3");
+	const remote = {
+		...payload,
+		repositories: [cloud],
+		volumes: [],
+		backupSchedules: [],
+		backupScheduleMirrors: [],
+		backupScheduleNotifications: [],
+		notificationDestinations: [],
+	};
+	await withControllerDeployment(async () => {
+		const mixed = { ...remote, repositories: [{ ...cloud, allowedMachineRefs: [null, "machine:1"] }] };
+		const response = await replace(target, await encryptPayload(mixed));
+		expect(response.status).toBe(400);
+		expect((await response.json()).message).toMatch(
+			/standard mode.*Fixture Regional S3 Repository.*remove the server grant/s,
+		);
+		expect(await loadConfigState(target.organizationId)).toEqual(before);
+		expect(await loadRecoveryState(target.organizationId)).toEqual(recovery);
+
+		const disjoint = {
+			...remote,
+			repositories: [
+				{ ...cloud, allowedMachineRefs: ["machine:1"] },
+				{ ...cloud, name: "Secondary", ref: "repository:2", allowedMachineRefs: ["machine:2"] },
+			],
+			volumes: payload.volumes.filter(({ ref }: { ref: string }) => ref === "volume:remote"),
+			backupSchedules: payload.backupSchedules.filter(
+				({ ref }: { ref: string }) => ref === "schedule:filesystem:0",
+			),
+			backupScheduleMirrors: [
+				{ scheduleRef: "schedule:filesystem:0", repositoryRef: "repository:2", enabled: false },
+			],
+		};
+		const rejected = await replace(target, await encryptPayload(disjoint));
+		expect(rejected.status).toBe(400);
+		expect((await rejected.json()).message).toContain("Filesystem backup 0");
+		expect(await loadConfigState(target.organizationId)).toEqual(before);
+		expect(await loadRecoveryState(target.organizationId)).toEqual(recovery);
+		expect((await replace(target, await encryptPayload(remote))).status).toBe(200);
+	});
 });

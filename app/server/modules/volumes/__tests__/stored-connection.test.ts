@@ -13,6 +13,7 @@ import { volumeConfigSchema } from "@zerobyte/contracts/volumes";
 import { encryptVolumeConfig, redactVolumeConfig } from "../volume-config-secrets";
 import * as host from "../volume-host/service";
 import { useLocalVolumeHost } from "~/test/helpers/volume-host";
+import { withControllerDeployment } from "~/test/helpers/deployment";
 
 useLocalVolumeHost();
 
@@ -228,4 +229,22 @@ test("does not test stored credentials against a changed destination or another 
 	).rejects.toThrow("Volume not found");
 	await expect(volumeService.testConnection(submitted)).rejects.toThrow("plaintext");
 	expect(testConnection).not.toHaveBeenCalled();
+});
+
+test("controller refuses managed connections and local browsing before any host work", async () => {
+	const { organizationId } = await createTestSession();
+	const probe = vi.spyOn(host, "getVolumeHost");
+	await withControllerDeployment(() =>
+		withContext({ organizationId }, async () => {
+			const config = { backend: "directory" as const, path: "/data" };
+			await expect(volumeService.testConnection(config)).rejects.toThrow("local volume host");
+			await expect(
+				volumeService.createVolume({ name: "Storage", sourceKind: "managed", config }),
+			).rejects.toThrow("local volume host");
+			await expect(volumeService.browseFilesystem("local", "local-filesystem", "")).rejects.toThrow(
+				"built-in agent",
+			);
+		}),
+	);
+	expect(probe).not.toHaveBeenCalled();
 });

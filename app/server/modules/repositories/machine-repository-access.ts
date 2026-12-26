@@ -1,4 +1,4 @@
-import { assertEditableRepositoryAccess, lastMachineConflict } from "./repository-access";
+import { assertRepositoryDependencies, assertEditableRepositoryAccess, lastMachineConflict } from "./repository-access";
 import { getDeploymentPolicy } from "~/server/execution/deployment-policy";
 import { and, eq, inArray, ne } from "drizzle-orm";
 import { BadRequestError, ConflictError, NotFoundError } from "http-errors-enhanced";
@@ -134,6 +134,7 @@ export const changeAgentRepositories = async (
 							.where(and(eq(access.agentId, agentId), inArray(access.repositoryId, revoke)))
 							.run();
 					grantRepositories(tx, agentId, grant);
+					if (revoke.length) assertRepositoryDependencies(tx, organizationId);
 				},
 				{ behavior: "immediate" },
 			);

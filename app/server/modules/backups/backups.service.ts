@@ -146,7 +146,7 @@ const validatePrimaryChange = async (schedule: ScheduleWithRepository, repositor
 		throw new BadRequestError("Remove the mirrors before changing the repository machine, then add them again.");
 	}
 	await Promise.all(mirrors.map((mirror) => assertMirrorCompatible(repository, mirror.repository, mirror.enabled)));
-	return new Set(mirrors.map((mirror) => mirror.id));
+	return new Map(mirrors.map((mirror) => [mirror.id, mirror.repository]));
 };
 
 const prepareScheduleEdit = async (schedule: ScheduleWithRepository, data: UpdateBackupScheduleBody) => {

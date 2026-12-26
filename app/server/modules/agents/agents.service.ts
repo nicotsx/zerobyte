@@ -1,3 +1,4 @@
+import { assertRepositoryDependencies } from "../repositories/repository-access";
 import type { AuthorizationGrant } from "../auth/authorization-grant";
 import { assertCanManageAgents } from "./agent-authorization";
 import {
@@ -231,6 +232,7 @@ const deleteRemoteAgent = (organizationId: string, agentId: string) =>
 			.get();
 
 		if (!deleted) throw new NotFoundError("Remote agent not found");
+		assertRepositoryDependencies(tx, organizationId);
 	});
 
 const exchangeEnrollmentToken = async (token: string) => {

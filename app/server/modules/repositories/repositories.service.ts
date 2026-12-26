@@ -3,6 +3,7 @@ import { assertMaintenanceAllowed, withRepositoryMaintenance } from "./repositor
 import { repositoryWithAccess, replaceRepositoryAccess } from "~/server/db/repository-access";
 import {
 	assertAgentAccess,
+	assertRepositoryDependencies,
 	assertExpectedAccess,
 	assertRepositoryAccessUnchanged,
 	assertAccessPermission,
@@ -681,6 +682,7 @@ const saveRepository = async (
 				assertCanManageAgents(access.grant, tx);
 				const grants = validateAccessUpdate(tx, existing, access.allowedAgentIds);
 				replaceRepositoryAccess(tx, existing, grants);
+				assertRepositoryDependencies(tx, existing.organizationId);
 			}
 			const row = tx
 				.update(repositoriesTable)

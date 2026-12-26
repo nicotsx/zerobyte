@@ -8,6 +8,7 @@ import { taskStore } from "../../tasks/tasks.store";
 import { commands } from "../commands";
 import { startPostBackupMirrorSyncs } from "../helpers/backup-lifecycle";
 import { agentsTable } from "~/server/db/schema";
+import { replaceRepositoryAccess } from "~/server/db/repository-access";
 import { db, sqlite } from "~/server/db/db";
 import { Context, Effect } from "effect";
 import { repositorySecrets } from "~/server/core/repository-secrets";
@@ -580,6 +581,24 @@ test("rejects a primary change if mirrors are replaced during credential validat
 		});
 		onTestFinished(() => check.mockRestore());
 		await expect(changePrimary(schedule, source.id)).rejects.toThrow("mirrors changed");
+	});
+});
+
+test("a primary change rechecks grants when the mirror row stays the same", async ({ onTestFinished }) => {
+	const volume = await createTestVolume();
+	await registerNas();
+	const original = await createTestRepository({ type: "rest", allowedAgentIds: ["local", "nas"] });
+	const schedule = await createTestBackupSchedule({ volumeId: volume.id, repositoryId: original.id });
+	const mirror = await createTestRepository({ type: "rest", allowedAgentIds: ["local", "nas"] });
+	const source = await createTestRepository({ type: "rest", allowedAgentIds: ["local"] });
+	await createTestBackupScheduleMirror(schedule.id, mirror.id);
+	await withContext({ organizationId: TEST_ORG_ID }, async () => {
+		const check = vi.spyOn(backendCompatibility, "getMirrorIncompatibility").mockImplementationOnce(async () => {
+			db.transaction((tx) => replaceRepositoryAccess(tx, mirror, ["nas"]));
+			return null;
+		});
+		onTestFinished(() => check.mockRestore());
+		await expect(changePrimary(schedule, source.id)).rejects.toThrow("Repository access changed");
 	});
 });
 

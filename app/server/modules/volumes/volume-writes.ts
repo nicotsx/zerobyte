@@ -47,7 +47,7 @@ type ProvisionedVolumeValues = ReturnType<typeof volumeSourceFields> & {
 export const saveProvisionedVolume = (
 	writer: Pick<typeof db, "update" | "insert">,
 	provisioningId: string,
-	existing: VolumeRow | undefined,
+	existing: Pick<VolumeRow, "id" | "sourceKind" | "status"> | undefined,
 	values: ProvisionedVolumeValues,
 ) => {
 	let status: VolumeRow["status"] = "mounted";

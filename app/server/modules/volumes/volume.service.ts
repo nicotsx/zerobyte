@@ -243,6 +243,7 @@ const updateManagedVolume = async (existing: Extract<Volume, { sourceKind: "mana
 	if (data.agentId !== undefined || data.trustedRootId !== undefined || data.relativePath !== undefined)
 		throw new BadRequestError("Managed volumes cannot have trusted filesystem locations");
 
+	requirePlan(getDeploymentPolicy().configuration.volumeHost(existing));
 	const parsedConfig = volumeConfigSchema.safeParse(data.config ?? existing.config);
 	if (!parsedConfig.success) throw new BadRequestError("Invalid volume configuration");
 
@@ -301,6 +302,8 @@ const updateVolume = async (shortId: ShortId, data: UpdateVolumeBody, signal?: A
 };
 
 const testConnection = async (backendConfig: BackendConfig, shortId?: ShortId) => {
+	if (!getDeploymentPolicy().capabilities.localVolumeHost)
+		throw new BadRequestError("Managed volumes require a local volume host.");
 	let config: BackendConfig;
 	if (shortId) {
 		const existing = await findVolume(shortId);

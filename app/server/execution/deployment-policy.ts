@@ -20,8 +20,10 @@ export const createDeploymentPolicy = (capabilities: ExecutionCapabilities) => {
 			: capabilities.mode === "standard" || capabilities.remoteAgents;
 	const configuration = placementRules(canStore, capabilities.localVolumeHost);
 	const eligible = placementRules(supportsMachine, capabilities.localVolumeHost);
+	const provisioning: "atomic" | "best-effort" = capabilities.mode === "controller" ? "atomic" : "best-effort";
 	return {
 		capabilities,
+		provisioning,
 		supportsMachine,
 		configuration,
 		eligible,
