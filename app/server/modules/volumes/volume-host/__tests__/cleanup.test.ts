@@ -522,7 +522,10 @@ test("scheduler cancellation abandons a blocked inspection without a late unmoun
 	await fs.mkdir(mountPath, { recursive: true });
 	const { CleanupDanglingVolumeMountsJob } = await import("../../../../jobs/cleanup-dangling");
 	const shutdown = new AbortController();
-	const running = new CleanupDanglingVolumeMountsJob().run({ signal: shutdown.signal, track: vi.fn() });
+	const { withLocalVolumeHost } = await import("~/test/helpers/volume-host");
+	const running = withLocalVolumeHost(() =>
+		new CleanupDanglingVolumeMountsJob().run({ signal: shutdown.signal, track: vi.fn() }),
+	);
 	try {
 		await reading.promise;
 		shutdown.abort();

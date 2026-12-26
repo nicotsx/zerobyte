@@ -11,6 +11,9 @@ import { eq } from "drizzle-orm";
 import { agentsService } from "~/server/modules/agents/agents.service";
 import { LOCAL_AGENT_ID } from "~/server/modules/agents/constants";
 import { LOCAL_FILESYSTEM_ROOT_ID } from "@zerobyte/contracts/volumes";
+import { useLocalVolumeHost } from "~/test/helpers/volume-host";
+
+useLocalVolumeHost();
 
 const app = createApp();
 

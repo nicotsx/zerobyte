@@ -17,6 +17,9 @@ import { createTestBackupSchedule } from "~/test/helpers/backup";
 import { withContext } from "~/server/core/request-context";
 import { db } from "~/server/db/db";
 import { getVolumePath } from "../../volumes/helpers";
+import { useLocalVolumeHost } from "~/test/helpers/volume-host";
+
+useLocalVolumeHost();
 
 vi.mock("node:fs/promises", async (original) => ({ ...(await original<typeof fs>()) }));
 vi.mock("node:os", async (original) => ({ ...(await original<typeof os>()) }));

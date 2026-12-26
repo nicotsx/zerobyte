@@ -1,18 +1,14 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { BackendConfig, Volume } from "@zerobyte/contracts/volumes";
+import type { BackendConfig } from "@zerobyte/contracts/volumes";
 import { toMessage } from "@zerobyte/core/utils";
 import { Data, Effect } from "effect";
 import { createVolumeBackend } from ".";
+import { isNodeJSErrnoException } from "./fs";
 
 class TempDirError extends Data.TaggedError("TempDirError")<{
 	cause: unknown;
-}> {}
-
-class CleanupError extends Data.TaggedError("CleanupError")<{
-	cause: unknown;
-	tempDir: string;
 }> {}
 
 class MountError extends Data.TaggedError("MountError")<{
@@ -22,55 +18,35 @@ class MountError extends Data.TaggedError("MountError")<{
 const createTempDir = Effect.acquireRelease(
 	Effect.tryPromise({
 		try: () => fs.mkdtemp(path.join(os.tmpdir(), "zerobyte-test-")),
-		catch: (error) => new TempDirError({ cause: error }),
+		catch: (cause) => new TempDirError({ cause }),
 	}),
 	(tempDir) =>
-		Effect.tryPromise({
-			try: () => fs.rm(tempDir, { recursive: true, force: true }),
-			catch: (error) => new CleanupError({ cause: error, tempDir }),
-		}).pipe(Effect.orDie),
+		Effect.promise(async () => {
+			// A failed unmount can leave remote files visible here. Never traverse the directory.
+			try {
+				await fs.rmdir(tempDir);
+			} catch (error) {
+				if (!isNodeJSErrnoException(error) || error.code !== "ENOENT") throw error;
+			}
+		}),
 );
 
 export const testVolumeConnection = (backendConfig: BackendConfig) =>
 	Effect.scoped(
 		Effect.gen(function* () {
 			const tempDir = yield* createTempDir;
-
-			const mockVolume: Volume = {
-				id: 0,
-				shortId: "test",
-				name: "test-connection",
-				config: backendConfig,
-				createdAt: Date.now(),
-				updatedAt: Date.now(),
-				lastHealthCheck: Date.now(),
-				type: backendConfig.backend,
-				status: "unmounted",
-				lastError: null,
-				provisioningId: null,
-				autoRemount: true,
-				agentId: "local",
-				organizationId: "test-org",
-				sourceKind: "managed",
-				trustedRootId: null,
-				relativePath: null,
-			};
-
-			const backend = createVolumeBackend(mockVolume, tempDir);
-
-			const mountResult = yield* Effect.tryPromise({
+			const backend = createVolumeBackend(backendConfig, tempDir);
+			const mount = yield* Effect.tryPromise({
 				try: () => backend.mount(),
-				catch: (error) => new MountError({ cause: error }),
-			});
+				catch: (cause) => new MountError({ cause }),
+			}).pipe(Effect.result);
 
-			yield* Effect.tryPromise({
+			const unmount = yield* Effect.tryPromise({
 				try: () => backend.unmount(),
-				catch: () => undefined,
+				catch: (cause) => new MountError({ cause }),
 			});
-
-			return {
-				success: !mountResult.error,
-				message: mountResult.error ? toMessage(mountResult.error) : "Connection successful",
-			};
+			const result = yield* Effect.fromResult(mount);
+			const error = result.error ?? unmount.error;
+			return { success: !error, message: error ? toMessage(error) : "Connection successful" };
 		}),
 	);

@@ -21,6 +21,9 @@ vi.mock("../../agents/agents-manager", () => ({
 }));
 
 import { volumeService } from "../volume.service";
+import { useLocalVolumeHost } from "~/test/helpers/volume-host";
+
+useLocalVolumeHost();
 
 afterEach(() => {
 	vi.restoreAllMocks();

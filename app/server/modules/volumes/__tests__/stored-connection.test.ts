@@ -11,7 +11,10 @@ import * as operations from "../volume-host/operations";
 import { createApp } from "~/server/app";
 import { volumeConfigSchema } from "@zerobyte/contracts/volumes";
 import { encryptVolumeConfig, redactVolumeConfig } from "../volume-config-secrets";
-import * as lifecycle from "../volume-lifecycle";
+import * as host from "../volume-host/service";
+import { useLocalVolumeHost } from "~/test/helpers/volume-host";
+
+useLocalVolumeHost();
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -43,7 +46,7 @@ test.each([
 		.spyOn(operations, "testVolumeConnection")
 		.mockReturnValue(Effect.succeed({ success: true, message: "Connected" }));
 	const backendOperation = vi
-		.spyOn(lifecycle, "runVolumeBackendOperation")
+		.spyOn(host, "runVolumeBackendOperation")
 		.mockRejectedValue(new Error("Unchanged credentials must not remount"));
 	const app = createApp();
 	const headers = { ...session.headers, "Content-Type": "application/json" };

@@ -10,12 +10,12 @@ import type { StatFs } from "@zerobyte/core/filesystem";
 import { executionPlanner } from "~/server/execution/planner";
 import { requirePlan } from "~/server/execution/require-plan";
 import { LOCAL_AGENT_ID } from "../agents/constants";
-import { testVolumeConnection } from "./volume-host/operations";
+import { getVolumeHost, runVolumeBackendOperation } from "./volume-host/service";
 import { Effect, Result } from "effect";
 import type { CreateVolumeBody, UpdateVolumeBody } from "./volume.dto";
 import { logger } from "@zerobyte/core/node";
 import { findVolume } from "./volume-queries";
-import { volumeLifecycle, runVolumeBackendOperation } from "./volume-lifecycle";
+import { volumeLifecycle } from "./volume-lifecycle";
 import { serverEvents } from "../../core/events";
 import type { Volume } from "../../db/schema";
 import { volumeConfigSchema, type BackendConfig } from "@zerobyte/contracts/volumes";
@@ -23,7 +23,7 @@ import { getOrganizationId } from "~/server/core/request-context";
 import { type ShortId } from "~/server/utils/branded";
 import { normalizeRequiredName } from "~/server/utils/names";
 import { withVolumeOperation } from "./volume-activity";
-import { decryptVolumeConfig, encryptVolumeConfig, prepareVolumeConfigUpdate } from "./volume-config-secrets";
+import { encryptVolumeConfig, prepareVolumeConfigUpdate } from "./volume-config-secrets";
 import { assembleVolumeExecutionSource, probeSource, runFilesystemCommand } from "./volume-execution-source";
 import {
 	listSourceMachines as querySourceMachines,
@@ -330,8 +330,7 @@ const testConnection = async (backendConfig: BackendConfig, shortId?: ShortId) =
 		config = await encryptVolumeConfig(backendConfig);
 	}
 
-	const resolvedConfig = await decryptVolumeConfig(config);
-	return await Effect.runPromise(testVolumeConnection(resolvedConfig));
+	return getVolumeHost().testConnection(config);
 };
 
 const DEFAULT_PAGE_SIZE = 500;
