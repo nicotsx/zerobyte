@@ -82,7 +82,7 @@ export const agentsController = new Hono()
 			const identity = token ? await validateRemoteAgentToken(token) : null;
 			if (!identity) return c.json({ message: "Unauthorized" }, 401);
 
-			return c.json(agentUpdates.maintainAgent(identity, c.req.valid("json")));
+			return c.json(await agentUpdates.maintainAgent(identity, c.req.valid("json")));
 		},
 	)
 	.use(requireAuth)

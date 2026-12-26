@@ -1,3 +1,4 @@
+import { startRepositoryInitialization } from "../../repositories/initialize-pending";
 import { useBuiltinRepositoryAgent } from "~/test/helpers/repository-agent";
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import * as fs from "node:fs/promises";
@@ -8,7 +9,12 @@ import { backupSchedulesTable, repositoriesTable, volumesTable } from "~/server/
 import { restic } from "~/server/core/restic";
 import { createTestSession } from "~/test/helpers/auth";
 import { generateShortId } from "~/server/utils/id";
-import { provisionedResourcesSchema, readProvisionedResourcesFile, syncProvisionedResources } from "../provisioning";
+import {
+	provisionedResourcesSchema,
+	readProvisionedResourcesFile,
+	syncProvisionedResources,
+	syncStartupResources,
+} from "../provisioning";
 import { Effect } from "effect";
 import { eq } from "drizzle-orm";
 import { createTestVolume } from "~/test/helpers/volume";
@@ -669,7 +675,13 @@ describe("provisioning", () => {
 			}),
 		);
 
-		await syncProvisionedResources(provisioningPath);
+		const provisioned = await syncStartupResources(provisioningPath);
+		expect(initMock).not.toHaveBeenCalled();
+		await Effect.runPromise(
+			Effect.scoped(
+				startRepositoryInitialization({ waitForRepositoryAgent: () => Effect.succeed(false) }, provisioned),
+			),
+		);
 
 		expect(initMock).toHaveBeenCalledTimes(1);
 

@@ -33,7 +33,7 @@ const loadStartupModule = async () => {
 
 beforeEach(async () => {
 	await db.delete(volumesTable);
-	vi.spyOn(provisioningModule, "prepareProvisionedVolumes").mockResolvedValue(undefined);
+	vi.spyOn(provisioningModule, "syncStartupResources").mockResolvedValue([]);
 	vi.spyOn(backupsService, "cleanupOrphanedSchedules").mockResolvedValue({ deletedSchedules: 0 });
 	vi.spyOn(volumeService, "updateVolume").mockResolvedValue(undefined as never);
 	vi.spyOn(volumeService, "mountVolume").mockResolvedValue({ status: "mounted", error: undefined });
@@ -44,22 +44,6 @@ beforeEach(async () => {
 afterEach(() => {
 	vi.useRealTimers();
 	vi.restoreAllMocks();
-});
-
-test("mounts provisioned volumes before starting repository initialization", async () => {
-	const provisionRepositories = vi.fn(async () => {});
-	vi.mocked(provisioningModule.prepareProvisionedVolumes).mockImplementationOnce(async () => {
-		await createTestVolume({ status: "mounted" });
-		return provisionRepositories;
-	});
-	const { prepareStartup, finishStartup } = await loadStartupModule();
-
-	const pending = await prepareStartup();
-	expect(volumeService.mountVolume).toHaveBeenCalledOnce();
-	expect(provisionRepositories).not.toHaveBeenCalled();
-
-	await finishStartup(pending);
-	expect(provisionRepositories).toHaveBeenCalledOnce();
 });
 
 test("normalizes encrypted notifications at startup and continues after an unreadable credential", async () => {
@@ -90,9 +74,9 @@ test("normalizes encrypted notifications at startup and continues after an unrea
 		])
 		.returning();
 	const error = vi.spyOn(logger, "error");
-	const { prepareStartup, finishStartup } = await loadStartupModule();
+	const { prepareStartup: startup } = await loadStartupModule();
 
-	await expect(finishStartup(await prepareStartup())).resolves.toBeUndefined();
+	await expect(startup()).resolves.toEqual([]);
 
 	const updated = await db.query.notificationDestinationsTable.findFirst({ where: { id: valid!.id } });
 	expect(updated?.config).toEqual(encrypted);

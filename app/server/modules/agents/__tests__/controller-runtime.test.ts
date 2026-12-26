@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Effect, Exit } from "effect";
+import { Effect, Exit, Fiber } from "effect";
 import { logger } from "@zerobyte/core/node";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { fromPartial } from "@total-typescript/shoehorn";
@@ -1139,6 +1139,48 @@ describe("Restic commands", () => {
 			data: '{"success":true}',
 		});
 		await expect(result).resolves.toEqual({ success: true });
+		await run(controller.stop);
+	});
+
+	test("provisioning rechecks an expired update lease without a readiness event", async () => {
+		vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+		const { controller } = await startController();
+		const { agentId, organizationId } = remoteData;
+		const socket = createSocket(remoteData.id, agentId);
+		await connect(controller, socket, { ...remoteData, connectionSecurity: "secure" });
+		await markReady(controller, socket, { ...readyPayload, capabilities: { networkRepositories: true } });
+		agentsServiceMocks.isJobDispatchFenced.mockReturnValue(true);
+		const waiting = Effect.runFork(
+			controller.waitForRepositoryAgent([{ kind: "agent", agentId, organizationId }], "rest"),
+		);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(waiting.pollUnsafe()).toBeUndefined();
+		agentsServiceMocks.isJobDispatchFenced.mockReturnValue(false);
+		await vi.advanceTimersByTimeAsync(30_001);
+		expect(waiting.pollUnsafe()).toEqual(Exit.succeed(true));
+		await run(controller.stop);
+	});
+
+	test("provisioning waits across incompatible and insecure reconnects for a usable authorized agent", async () => {
+		const { controller } = await startController();
+		const { agentId } = remoteData;
+		const legacy = createSocket("legacy", agentId);
+		await connect(controller, legacy, { ...remoteData, id: legacy.data.id, connectionSecurity: "secure" });
+		await markReady(controller, legacy, { ...readyPayload, capabilities: {} });
+		const waiting = Effect.runFork(
+			controller.waitForRepositoryAgent(
+				[{ kind: "agent", agentId, organizationId: remoteData.organizationId }],
+				"rest",
+			),
+		);
+		const insecure = createSocket("insecure", agentId);
+		await connect(controller, insecure, { ...remoteData, id: insecure.data.id, connectionSecurity: "insecure" });
+		await markReady(controller, insecure, { ...readyPayload, capabilities: { networkRepositories: true } });
+		expect(waiting.pollUnsafe()).toBeUndefined();
+		const upgraded = createSocket("upgraded", agentId);
+		await connect(controller, upgraded, { ...remoteData, id: upgraded.data.id, connectionSecurity: "secure" });
+		await markReady(controller, upgraded, { ...readyPayload, capabilities: { networkRepositories: true } });
+		await expect(run(Fiber.join(waiting))).resolves.toBe(true);
 		await run(controller.stop);
 	});
 

@@ -200,7 +200,7 @@ test("queues a verified exact target and delivers it offline, fencing attempts a
 
 	await agentsService.rotateRemoteAgentToken(owner.organizationId, identity.agentId);
 	expect((await maintenance(token)).status).toBe(401);
-	expect(() => agentUpdates.maintainAgent(identity, { action: "poll" })).toThrow("Invalid agent credential");
+	await expect(agentUpdates.maintainAgent(identity, { action: "poll" })).rejects.toThrow("Invalid agent credential");
 });
 
 test("rejects a confirmation captured before the machine credential was replaced", async () => {
@@ -574,7 +574,7 @@ test("revocation removes queued delivery and fences an already authenticated cal
 	await agentsService.revokeRemoteAgentToken(owner.organizationId, identity.agentId);
 	expect((await agentsService.getAgent(identity.agentId))?.updateRequest).toBeNull();
 	expect((await maintenance(token)).status).toBe(401);
-	expect(() => agentUpdates.maintainAgent(identity, { action: "poll" })).toThrow("Invalid agent credential");
+	await expect(agentUpdates.maintainAgent(identity, { action: "poll" })).rejects.toThrow("Invalid agent credential");
 });
 
 test("a changed server release supersedes queued targets and startup keeps them superseded after rollback", async () => {
@@ -1079,6 +1079,49 @@ test("a preparation failure settles the exact queued request without starting a 
 		attemptId: failure.attemptId,
 	});
 	expect(await (await maintenance(token)).json()).toEqual({ update: null });
+});
+
+test.each(["accept", "fail"])("maintenance %s wakes repository provisioning on the same connection", async (action) => {
+	const { release } = serveRelease();
+	const { identity, token } = await prepareAgent(AGENT_PROTOCOL_VERSION, "1.3.0", "systemd");
+	const queued = await (await queue(identity.agentId)).json();
+	const attempt = { requestId: queued.request.id, attemptId: Bun.randomUUIDv7() };
+	expect((await maintenance(token, { action: "start", ...attempt })).status).toBe(200);
+
+	const { controller } = getAgentRuntimeState();
+	const data = { ...identity, id: Bun.randomUUIDv7(), connectionSecurity: "secure" as const };
+	const transport = { send: vi.fn(() => 1), close: vi.fn() };
+	await controller.socket.open(data, transport);
+	await controller.socket.message(
+		data,
+		transport,
+		JSON.stringify({
+			type: "agent.ready",
+			payload: {
+				agentId: identity.agentId,
+				protocolVersion: AGENT_PROTOCOL_VERSION,
+				hostname: "remote",
+				platform: "linux",
+				capabilities: {
+					networkRepositories: true,
+					agentVersion: release.tag,
+					updateTrial: attempt,
+					selfUpdate: "systemd",
+				},
+			},
+		}),
+	);
+	expect(await Effect.runPromise(controller.waitForReady(identity.agentId, "1 second"))).toBe(true);
+	expect((await maintenance(token, { action: "confirm", ...attempt })).status).toBe(200);
+	const targets = [{ kind: "agent", agentId: identity.agentId, organizationId: owner.organizationId }] as const;
+	expect(controller.findRepositoryAgent(targets, "rest")).toBeUndefined();
+
+	const checked = vi.spyOn(agentsService, "isJobDispatchFenced");
+	const ready = Effect.runPromise(controller.waitForRepositoryAgent(targets, "rest"));
+	await vi.waitFor(() => expect(checked).toHaveBeenCalledWith(identity.agentId));
+	expect((await maintenance(token, { action, ...attempt })).status).toBe(200);
+	await expect(ready).resolves.toBe(true);
+	expect(transport.close).not.toHaveBeenCalled();
 });
 
 test.each(["unconfirmed", "confirmed", "restored snapshot"])(

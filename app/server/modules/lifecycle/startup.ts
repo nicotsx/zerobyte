@@ -14,14 +14,14 @@ import { withContext } from "~/server/core/request-context";
 import { pruneExpiredMirrorStatus } from "../backups/commands/mirror-status-command";
 import { backupsService } from "../backups/backups.service";
 import { config } from "~/server/core/config";
-import { prepareProvisionedVolumes } from "../provisioning/provisioning";
+import { syncStartupResources } from "../provisioning/provisioning";
 import { toMessage } from "~/server/utils/errors";
 import { LOCAL_AGENT_ID } from "../agents/constants";
 import { RESTART_TASK_ERROR, taskStore } from "../tasks/tasks.store";
 import { decryptNotificationConfig } from "../notifications/notification-config-secrets";
 import { decryptVolumeConfig } from "../volumes/volume-config-secrets";
 
-const normalizeVolumes = async () => {
+const ensureLatestConfigurationSchema = async () => {
 	const volumes = await db.query.volumesTable.findMany({});
 
 	for (const volume of volumes) {
@@ -38,9 +38,7 @@ const normalizeVolumes = async () => {
 			}
 		});
 	}
-};
 
-const normalizeRepositoriesAndNotifications = async () => {
 	const repositories = await db.query.repositoriesTable.findMany({});
 
 	for (const repo of repositories) {
@@ -65,11 +63,6 @@ const normalizeRepositoriesAndNotifications = async () => {
 	}
 };
 
-const logProvisioningError = (error: unknown) => {
-	logger.error(`Provisioning sync failed: ${toMessage(error)}`);
-	return undefined;
-};
-
 export const prepareStartup = async (bootstrapStartedAt?: number) => {
 	cache.clear();
 
@@ -91,8 +84,9 @@ export const prepareStartup = async (bootstrapStartedAt?: number) => {
 	for (const task of staleTasks) taskStore.publishHistoryChanged(task);
 	if (staleTasks.length) logger.warn(`Marked ${staleTasks.length} active task(s) stale during startup`);
 
-	const provisionRepositories = await prepareProvisionedVolumes(config.provisioningPath).catch(logProvisioningError);
-	await normalizeVolumes();
+	const provisioned = await syncStartupResources(config.provisioningPath);
+
+	await ensureLatestConfigurationSchema();
 
 	const volumes = await db.query.volumesTable.findMany({
 		where: {
@@ -118,13 +112,6 @@ export const prepareStartup = async (bootstrapStartedAt?: number) => {
 		});
 	}
 
-	return provisionRepositories;
-};
-
-export const finishStartup = async (provisionRepositories?: () => Promise<void>) => {
-	await provisionRepositories?.().catch(logProvisioningError);
-	await normalizeRepositoriesAndNotifications();
-
 	const { deletedSchedules } = await backupsService.cleanupOrphanedSchedules().catch((err) => {
 		logger.error(`Failed to cleanup orphaned backup schedules on startup: ${err.message}`);
 		return { deletedSchedules: 0 };
@@ -133,6 +120,8 @@ export const finishStartup = async (provisionRepositories?: () => Promise<void>)
 	if (deletedSchedules > 0) {
 		logger.warn(`Removed ${deletedSchedules} orphaned backup schedule(s) during startup`);
 	}
+
+	return provisioned;
 };
 
 export const activateScheduledJobs = async (scheduler: Scheduler) => {

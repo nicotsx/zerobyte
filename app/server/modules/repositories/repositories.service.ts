@@ -1,3 +1,4 @@
+import { assertMaintenanceAllowed, withRepositoryMaintenance } from "./repository-maintenance";
 import { repositoryWithAccess, replaceRepositoryAccess } from "~/server/db/repository-access";
 import {
 	assertAgentAccess,
@@ -506,12 +507,12 @@ const getSnapshotDetailsWithRestorePlan = async (shortId: ShortId, snapshotId: s
 };
 
 const checkHealth = async (shortId: ShortId, signal?: AbortSignal) => {
-	const repository = await requireRepository(shortId);
+	const existing = await requireRepository(shortId);
 
-	return repoMutex.withExclusive(
-		repository,
+	return withRepositoryMaintenance(
+		existing,
 		"check",
-		async () => {
+		async (repository) => {
 			const { hasErrors, error } = await runEffectPromise(
 				withRepositoryRestic(repository, (ops) => ops.check(signal)),
 			);
@@ -541,6 +542,7 @@ const startDoctor = async (shortId: ShortId) => {
 	const organizationId = getOrganizationId();
 	const repository = await requireRepository(shortId);
 
+	assertMaintenanceAllowed(repository);
 	assertRepositoryOnline(repository);
 	const activeDoctorTask = findActiveDoctorTask(organizationId, repository.shortId);
 	if (activeDoctorTask) {
@@ -601,6 +603,8 @@ const refreshSnapshots = async (shortId: ShortId) => {
 	};
 };
 
+type AccessUpdate = { grant: AuthorizationGrant; allowedAgentIds: string[] };
+
 const updateRepository = async (
 	shortId: ShortId,
 	updates: UpdateRepositoryBody,
@@ -613,31 +617,35 @@ const updateRepository = async (
 	}
 	if (updates.expectedAgentIds) assertExpectedAccess(existing.allowedAgentIds, updates.expectedAgentIds);
 	const { allowedAgentIds } = updates;
-	if (!allowedAgentIds) return saveRepository(existing, updates);
-	if (request?.grant.organizationId !== existing.organizationId) throw new ForbiddenError("Forbidden");
+	if (!allowedAgentIds && !updates.config) return saveRepository(existing, updates);
 
-	assertAccessPermission();
-	validateAccessUpdate(db, existing, allowedAgentIds);
+	let access: AccessUpdate | undefined;
+	if (allowedAgentIds) {
+		if (request?.grant.organizationId !== existing.organizationId) throw new ForbiddenError("Forbidden");
+		assertAccessPermission();
+		validateAccessUpdate(db, existing, allowedAgentIds);
+		access = { grant: request.grant, allowedAgentIds };
+	}
 
 	return repoMutex.withExclusive(
 		existing,
-		"changeRepositoryAccess",
+		access ? "changeRepositoryAccess" : "changeRepositoryConfig",
 		async () => {
 			const current = await requireRepository(shortId);
 			if (current.id !== existing.id || current.updatedAt !== existing.updatedAt) {
 				throw new ConflictError("The repository changed. Reload and try again.");
 			}
 			assertExpectedAccess(current.allowedAgentIds, existing.allowedAgentIds);
-			return saveRepository(current, updates, { grant: request.grant, allowedAgentIds });
+			return saveRepository(current, updates, access);
 		},
-		request.signal,
+		request?.signal,
 	);
 };
 
 const saveRepository = async (
 	existing: Repository,
 	updates: Omit<UpdateRepositoryBody, "allowedAgentIds" | "expectedAgentIds">,
-	access?: { grant: AuthorizationGrant; allowedAgentIds: string[] },
+	access?: AccessUpdate,
 ) => {
 	const configResult = repositoryConfigSchema.safeParse(updates.config ?? existing.config);
 	if (!configResult.success) {
@@ -681,7 +689,8 @@ const saveRepository = async (
 
 	const configChanged = prepared?.changed;
 	if (configChanged) {
-		updatePayload.status = "unknown";
+		if (existing.status !== "pendingInitialization" || parsedConfig.isExistingRepository)
+			updatePayload.status = "unknown";
 		updatePayload.lastChecked = null;
 		updatePayload.lastError = null;
 		updatePayload.doctorResult = null;

@@ -1,6 +1,6 @@
 import type { AgentTarget } from "~/server/execution/planner";
 import type { RepositoryBackend } from "@zerobyte/core/restic";
-import { Cause, Effect, Latch, Stream, SubscriptionRef, type Duration } from "effect";
+import { Cause, Effect, Latch, Option, Stream, SubscriptionRef, type Duration } from "effect";
 import { logger } from "@zerobyte/core/node";
 import { toMessage } from "@zerobyte/core/utils";
 import type {
@@ -83,6 +83,12 @@ export const createAgentController = (onEvent: (event: AgentManagerEvent) => voi
 			if (!connection?.canRunRestic(organizationId, backend)) return false;
 			return agentId === LOCAL_AGENT_ID || !agentsService.isJobDispatchFenced(agentId);
 		});
+
+	const waitUntil = (ready: () => boolean) =>
+		SubscriptionRef.changes(readiness).pipe(
+			Stream.filter(() => !running || ready()),
+			Stream.runHead,
+		);
 
 	const open = (data: AgentConnectionData, transport: ControllerTransport) =>
 		Effect.gen(function* () {
@@ -179,15 +185,22 @@ export const createAgentController = (onEvent: (event: AgentManagerEvent) => voi
 		socket,
 		disconnect,
 		isReady,
+		signalReadiness,
+
 		waitForReady: (agentId: string, timeout: Duration.Input) =>
-			SubscriptionRef.changes(readiness).pipe(
-				Stream.filter(() => !running || isReady(agentId)),
-				Stream.runHead,
+			waitUntil(() => isReady(agentId)).pipe(
 				Effect.timeoutOption(timeout),
 				Effect.map(() => isReady(agentId)),
 			),
 
 		findRepositoryAgent,
+		waitForRepositoryAgent: (targets: readonly AgentTarget[], backend: RepositoryBackend) =>
+			waitUntil(() => findRepositoryAgent(targets, backend) !== undefined).pipe(
+				// An update lease can expire without a connection or maintenance event.
+				Effect.timeoutOption("30 seconds"),
+				Effect.repeat({ while: Option.isNone }),
+				Effect.map(() => running),
+			),
 
 		sendBackup: (agentId: string, payload: BackupRunPayload) =>
 			dispatch(

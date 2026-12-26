@@ -12,7 +12,7 @@ const mocks = vi.hoisted(() => ({
 	startLocalAgent: vi.fn(async () => undefined),
 	stopAgentController: vi.fn(async () => undefined),
 	startup: vi.fn(async () => undefined),
-	finishStartup: vi.fn(async () => undefined),
+	initializeRepositories: vi.fn(async () => undefined),
 	activateScheduledJobs: vi.fn(async () => undefined),
 	stopScheduler: vi.fn(() => undefined),
 	drainScheduler: vi.fn(async () => undefined),
@@ -20,6 +20,9 @@ const mocks = vi.hoisted(() => ({
 	unmountVolume: vi.fn(async () => ({ status: "unmounted", error: undefined })),
 }));
 
+vi.mock("../../repositories/initialize-pending", () => ({
+	startRepositoryInitialization: () => Effect.promise(mocks.initializeRepositories),
+}));
 vi.mock("../../../db/db", () => ({
 	runDbMigrations: mocks.runDbMigrations,
 	db: { query: { volumesTable: { findMany: mocks.findVolumes } } },
@@ -53,7 +56,6 @@ vi.mock("../../agents/agents.service", () => ({
 vi.mock("../migrations", () => ({ runMigrations: mocks.runMigrations }));
 vi.mock("../startup", () => ({
 	prepareStartup: mocks.startup,
-	finishStartup: mocks.finishStartup,
 	activateScheduledJobs: mocks.activateScheduledJobs,
 }));
 
@@ -72,7 +74,7 @@ test("the Nitro plugin bootstraps once and shuts down on close", async () => {
 	expect(mocks.startAgentController).toHaveBeenCalledOnce();
 	expect(mocks.startLocalAgent).toHaveBeenCalledOnce();
 	expect(mocks.startup).toHaveBeenCalledBefore(mocks.startLocalAgent);
-	expect(mocks.startLocalAgent).toHaveBeenCalledBefore(mocks.finishStartup);
+	expect(mocks.startLocalAgent).toHaveBeenCalledBefore(mocks.initializeRepositories);
 
 	const close = hook.mock.calls.find(([name]) => name === "close")?.[1] as () => Promise<void>;
 
@@ -86,7 +88,7 @@ test("the Nitro plugin bootstraps once and shuts down on close", async () => {
 	);
 });
 
-test.each(["startup", "startLocalAgent", "finishStartup", "activateScheduledJobs"] as const)(
+test.each(["startup", "startLocalAgent", "initializeRepositories", "activateScheduledJobs"] as const)(
 	"requests wait for %s before reaching the application",
 	async (phase) => {
 		const startup = Promise.withResolvers<undefined>();
