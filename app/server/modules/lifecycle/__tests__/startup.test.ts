@@ -17,22 +17,13 @@ import { createTestVolume } from "~/test/helpers/volume";
 import { TEST_ORG_ID } from "~/test/helpers/organization";
 import { backupSchedulesTable } from "~/server/db/schema";
 import { eq } from "drizzle-orm";
-import { fromPartial } from "@total-typescript/shoehorn";
-import type { BackendConfig } from "@zerobyte/contracts/volumes";
 import { cryptoUtils } from "~/server/utils/crypto";
 import { notificationDestinationsTable } from "~/server/db/schema";
 import { ensureTestOrganization } from "~/test/helpers/organization";
 import { encryptNotificationConfig } from "~/server/modules/notifications/notification-config-secrets";
 import { logger } from "@zerobyte/core/node";
-import { useLocalVolumeHost } from "~/test/helpers/volume-host";
-
-useLocalVolumeHost();
-
-const loadStartupModule = async () => {
-	const moduleUrl = new URL("../startup.ts", import.meta.url);
-	moduleUrl.searchParams.set("test", crypto.randomUUID());
-	return import(moduleUrl.href);
-};
+import { withLocalVolumeHost } from "~/test/helpers/volume-host";
+import { prepareStartup } from "../startup";
 
 beforeEach(async () => {
 	await db.delete(volumesTable);
@@ -47,6 +38,24 @@ beforeEach(async () => {
 afterEach(() => {
 	vi.useRealTimers();
 	vi.restoreAllMocks();
+});
+
+test("shared startup normalizes filesystem sources without attempting managed volume operations", async () => {
+	await createTestVolume({ status: "mounted" });
+	const filesystem = await createTestVolume({
+		agentId: "remote-agent",
+		sourceKind: "filesystem",
+		config: null,
+		type: null,
+		trustedRootId: "photos",
+		relativePath: "",
+		autoRemount: false,
+	});
+
+	await prepareStartup();
+
+	expect(volumeService.updateVolume).toHaveBeenCalledExactlyOnceWith(filesystem.shortId, {});
+	expect(volumeService.mountVolume).not.toHaveBeenCalled();
 });
 
 test("normalizes encrypted notifications at startup and continues after an unreadable credential", async () => {
@@ -77,9 +86,8 @@ test("normalizes encrypted notifications at startup and continues after an unrea
 		])
 		.returning();
 	const error = vi.spyOn(logger, "error");
-	const { prepareStartup: startup } = await loadStartupModule();
 
-	await expect(startup()).resolves.toEqual([]);
+	await expect(prepareStartup()).resolves.toEqual([]);
 
 	const updated = await db.query.notificationDestinationsTable.findFirst({ where: { id: valid!.id } });
 	expect(updated?.config).toEqual(encrypted);
@@ -87,54 +95,6 @@ test("normalizes encrypted notifications at startup and continues after an unrea
 	expect(error).toHaveBeenCalledWith(
 		expect.stringContaining(`Failed to update notification destination ${broken!.id}:`),
 	);
-});
-
-test("passes decrypted managed-volume credentials to startup normalization", async () => {
-	const actual = await vi.importActual<typeof import("~/server/utils/crypto")>("~/server/utils/crypto");
-	vi.spyOn(cryptoUtils, "resolveSecret").mockImplementation(actual.cryptoUtils.resolveSecret);
-	const config = {
-		backend: "smb" as const,
-		server: "nas",
-		share: "backups",
-		port: 445,
-		vers: "auto" as const,
-		mapToContainerUidGid: false,
-		password: "stored-password",
-	};
-	const volume = await createTestVolume({
-		type: "smb",
-		status: "unmounted",
-		autoRemount: false,
-		config: { ...config, password: await actual.cryptoUtils.sealSecret(config.password) },
-	});
-	const { prepareStartup: startup } = await loadStartupModule();
-
-	await startup();
-
-	expect(volumeService.updateVolume).toHaveBeenCalledWith(volume.shortId, { config });
-});
-
-test("applies current config defaults to stored managed volumes during startup", async () => {
-	vi.mocked(volumeService.updateVolume).mockRestore();
-	const volume = await createTestVolume({
-		type: "smb",
-		status: "unmounted",
-		autoRemount: false,
-		config: fromPartial<BackendConfig>({ backend: "smb", server: "nas.example", share: "archive" }),
-	});
-	const { prepareStartup: startup } = await loadStartupModule();
-
-	await startup();
-
-	const updated = await db.query.volumesTable.findFirst({ where: { id: volume.id } });
-	expect(updated?.config).toEqual({
-		backend: "smb",
-		server: "nas.example",
-		share: "archive",
-		port: 445,
-		vers: "auto",
-		mapToContainerUidGid: false,
-	});
 });
 
 test.each(["queued", "running"] as const)(
@@ -153,7 +113,7 @@ test.each(["queued", "running"] as const)(
 					});
 				}),
 		);
-		const running = backupsService.runScheduledBackup(schedule.id, shutdown.signal);
+		const running = withLocalVolumeHost(() => backupsService.runScheduledBackup(schedule.id, shutdown.signal));
 		try {
 			await vi.waitFor(async () => {
 				expect((await getBackupTaskForSchedule(schedule.id))?.status).toBe(phase);
@@ -167,7 +127,6 @@ test.each(["queued", "running"] as const)(
 		}
 		expect((await getBackupTaskForSchedule(schedule.id))?.cancellationRequested).toBe(false);
 
-		const { prepareStartup } = await loadStartupModule();
 		await prepareStartup();
 		expect(await getBackupTaskForSchedule(schedule.id)).toMatchObject({
 			status: "stale",
@@ -196,7 +155,7 @@ test.each(["before shutdown", "during shutdown", "after drain"] as const)(
 			started.resolve();
 			return result.promise;
 		});
-		const running = backupsService.runScheduledBackup(schedule.id, shutdown.signal);
+		const running = withLocalVolumeHost(() => backupsService.runScheduledBackup(schedule.id, shutdown.signal));
 		await started.promise;
 		const task = await getBackupTaskForSchedule(schedule.id);
 		if (order === "before shutdown") expect(requestTaskCancel(task!.id)).toBe(true);
@@ -206,7 +165,6 @@ test.each(["before shutdown", "during shutdown", "after drain"] as const)(
 		await running;
 		if (order === "after drain") expect(requestTaskCancel(task!.id)).toBe(true);
 
-		const { prepareStartup } = await loadStartupModule();
 		await prepareStartup();
 		expect(await getBackupTaskForSchedule(schedule.id)).toMatchObject({
 			status: "cancelled",
@@ -226,7 +184,7 @@ test("a refused recovery attempt remains due until the agent admits it", async (
 	});
 	runBackupMock.mockResolvedValueOnce({ status: "busy", error: "Previous run still finishing" });
 	const signal = new AbortController().signal;
-	await backupsService.runScheduledBackup(schedule.id, signal);
+	await withLocalVolumeHost(() => backupsService.runScheduledBackup(schedule.id, signal));
 	expect(await backupsService.getSchedulesToExecute()).toContain(schedule.id);
 	const deferred = await db.query.backupSchedulesTable.findFirst({ where: { id: schedule.id } });
 	expect(deferred).toMatchObject({
@@ -236,7 +194,7 @@ test("a refused recovery attempt remains due until the agent admits it", async (
 		failureRetryCount: 0,
 	});
 
-	await backupsService.runScheduledBackup(schedule.id, signal);
+	await withLocalVolumeHost(() => backupsService.runScheduledBackup(schedule.id, signal));
 	expect(runBackupMock).toHaveBeenCalledTimes(2);
 	expect(await backupsService.getSchedulesToExecute()).not.toContain(schedule.id);
 	const saved = await db.query.backupSchedulesTable.findFirst({ where: { id: schedule.id } });
@@ -259,7 +217,6 @@ const createInterruptedBackup = async (nextBackupAt: number) => {
 
 test("failed reconciliation rolls back task and schedule changes before retrying startup", async () => {
 	const { schedule, task } = await createInterruptedBackup(Date.now() + 60_000);
-	const { prepareStartup } = await loadStartupModule();
 	const recover = backupsService.recoverInterruptedBackups;
 	vi.spyOn(backupsService, "recoverInterruptedBackups").mockImplementationOnce((...args) => {
 		recover(...args);
@@ -318,9 +275,7 @@ test("marks active scheduled backup tasks stale and makes them executable again"
 	});
 	taskStore.markRunning(task.id);
 
-	const { prepareStartup: startup } = await loadStartupModule();
-
-	await startup();
+	await prepareStartup();
 
 	const updatedTask = await db.query.tasksTable.findFirst({ where: { id: task.id } });
 	const updatedSchedule = await db.query.backupSchedulesTable.findFirst({ where: { id: schedule.id } });
@@ -362,9 +317,7 @@ test("marks active manual backup tasks stale without making the schedule executa
 	});
 	taskStore.markRunning(task.id);
 
-	const { prepareStartup: startup } = await loadStartupModule();
-
-	await startup();
+	await prepareStartup();
 
 	const updatedSchedule = await db.query.backupSchedulesTable.findFirst({ where: { id: schedule.id } });
 	expect(updatedSchedule?.lastBackupStatus).toBe("warning");
@@ -399,9 +352,7 @@ test("does not immediately retry cancellation-requested scheduled backups", asyn
 	taskStore.markRunning(task.id);
 	taskStore.requestCancel(task.id);
 
-	const { prepareStartup: startup } = await loadStartupModule();
-
-	await startup();
+	await prepareStartup();
 
 	const updatedSchedule = await db.query.backupSchedulesTable.findFirst({ where: { id: schedule.id } });
 	expect(updatedSchedule?.lastBackupStatus).toBe("warning");
@@ -420,9 +371,7 @@ test("makes in-progress scheduled backups without task rows executable again", a
 		nextBackupAt,
 	});
 
-	const { prepareStartup: startup } = await loadStartupModule();
-
-	await startup();
+	await prepareStartup();
 
 	const updatedSchedule = await db.query.backupSchedulesTable.findFirst({ where: { id: schedule.id } });
 	expect(updatedSchedule?.lastBackupStatus).toBe("warning");
@@ -477,9 +426,7 @@ test("ignores previously stale scheduled tasks when the current interrupted task
 	});
 	taskStore.markRunning(latestTask.id);
 
-	const { prepareStartup: startup } = await loadStartupModule();
-
-	await startup();
+	await prepareStartup();
 
 	const updatedSchedule = await db.query.backupSchedulesTable.findFirst({ where: { id: schedule.id } });
 	expect(updatedSchedule?.lastBackupStatus).toBe("warning");
@@ -520,9 +467,7 @@ test("does not use previously stale scheduled tasks to retry immediately", async
 		error: RESTART_TASK_ERROR,
 	});
 
-	const { prepareStartup: startup } = await loadStartupModule();
-
-	await startup();
+	await prepareStartup();
 
 	const updatedSchedule = await db.query.backupSchedulesTable.findFirst({ where: { id: schedule.id } });
 	expect(updatedSchedule?.nextBackupAt).toBe(nextBackupAt);
@@ -582,8 +527,7 @@ test("does not stale tasks or schedules created after bootstrap begins", async (
 	});
 	taskStore.markRunning(currentTask.id);
 
-	const { prepareStartup: startup } = await loadStartupModule();
-	await startup(bootstrapStartedAt);
+	await prepareStartup(bootstrapStartedAt);
 
 	const staleTask = await db.query.tasksTable.findFirst({ where: { id: oldTask.id } });
 	const preservedTask = await db.query.tasksTable.findFirst({ where: { id: currentTask.id } });
@@ -594,93 +538,3 @@ test("does not stale tasks or schedules created after bootstrap begins", async (
 	expect(preservedTask?.status).toBe("running");
 	expect(preservedSchedule?.lastBackupStatus).toBe("in_progress");
 });
-
-test("remounts saved local managed volumes without retrying other source states", async () => {
-	const mountBackend = {
-		type: "nfs" as const,
-		config: {
-			backend: "nfs" as const,
-			server: "nas.example",
-			exportPath: "/data",
-			version: "4" as const,
-			port: 2049,
-			readOnly: false,
-		},
-	};
-
-	const mounted = await createTestVolume({
-		...mountBackend,
-		name: "Startup mounted",
-		autoRemount: false,
-		status: "mounted",
-	});
-	const retryableError = await createTestVolume({
-		...mountBackend,
-		name: "Startup retryable error",
-		autoRemount: true,
-		status: "error",
-	});
-	const nonRetryableError = await createTestVolume({
-		...mountBackend,
-		name: "Startup non-retryable error",
-		autoRemount: false,
-		status: "error",
-	});
-	const unmounted = await createTestVolume({ ...mountBackend, name: "Startup unmounted", status: "unmounted" });
-	const remoteManaged = await createTestVolume({
-		...mountBackend,
-		name: "Startup remote managed",
-		agentId: "remote-agent",
-		status: "mounted",
-	});
-	const remoteFilesystem = await createTestVolume({
-		name: "Startup remote filesystem",
-		agentId: "remote-agent",
-		sourceKind: "filesystem",
-		config: null,
-		type: null,
-		trustedRootId: "photos",
-		relativePath: "",
-		autoRemount: false,
-		status: "mounted",
-	});
-	const localFilesystem = await createTestVolume({
-		name: "Startup local filesystem",
-		sourceKind: "filesystem",
-		config: null,
-		type: null,
-		trustedRootId: "photos",
-		relativePath: "",
-		autoRemount: false,
-		status: "mounted",
-	});
-	const mountVolume = vi.mocked(volumeService.mountVolume);
-	mountVolume.mockRejectedValueOnce(new Error("mount failed"));
-
-	const { prepareStartup: startup } = await loadStartupModule();
-
-	await startup();
-
-	expect(mountVolume).toHaveBeenCalledTimes(2);
-	expect(mountVolume).toHaveBeenCalledWith(mounted.shortId);
-	expect(mountVolume).toHaveBeenCalledWith(retryableError.shortId);
-	expect(mountVolume).not.toHaveBeenCalledWith(nonRetryableError.shortId);
-	expect(mountVolume).not.toHaveBeenCalledWith(unmounted.shortId);
-	expect(mountVolume).not.toHaveBeenCalledWith(remoteManaged.shortId);
-	expect(mountVolume).not.toHaveBeenCalledWith(remoteFilesystem.shortId);
-	expect(mountVolume).not.toHaveBeenCalledWith(localFilesystem.shortId);
-});
-
-test.each(["mounted", "unmounted", "error"] as const)(
-	"rechecks local directory volumes with status %s even without auto-remount",
-	async (status) => {
-		const directory = await createTestVolume({ status, autoRemount: false });
-		const remoteDirectory = await createTestVolume({ status, autoRemount: false, agentId: "remote-agent" });
-
-		const { prepareStartup: startup } = await loadStartupModule();
-		await startup();
-
-		expect(volumeService.mountVolume).toHaveBeenCalledExactlyOnceWith(directory.shortId);
-		expect(volumeService.mountVolume).not.toHaveBeenCalledWith(remoteDirectory.shortId);
-	},
-);
