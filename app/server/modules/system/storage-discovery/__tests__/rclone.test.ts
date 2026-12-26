@@ -1,5 +1,5 @@
 import { safeExec } from "@zerobyte/core/node";
-import { Effect, Fiber } from "effect";
+import { Cause, Effect, Exit, Fiber } from "effect";
 import { TestClock } from "effect/testing";
 import { afterEach, expect, test, vi } from "vitest";
 import { RCLONE_CONFIG_FILE } from "~/server/core/constants";
@@ -36,13 +36,18 @@ test("discovers only remote names and types from one command, without reading cr
 	);
 });
 
+test("returns an empty inventory when rclone reports no configured remotes", async () => {
+	vi.mocked(safeExec).mockResolvedValueOnce({ exitCode: 0, stdout: "[]", stderr: "", timedOut: false });
+	expect(await Effect.runPromise(listRcloneRemotes)).toEqual([]);
+});
+
 test.each([
 	{ exitCode: 1, stdout: "[]" },
 	{ exitCode: 0, stdout: "invalid" },
 	{ exitCode: 0, stdout: '[{"name":3}]' },
-])("returns an empty list on invalid rclone output or command failure ($stdout)", async (result) => {
+])("fails discovery on invalid rclone output or command failure ($stdout)", async (result) => {
 	vi.mocked(safeExec).mockResolvedValueOnce({ ...result, stderr: "", timedOut: false });
-	expect(await Effect.runPromise(listRcloneRemotes)).toEqual([]);
+	expect(await Effect.runPromise(Effect.flip(listRcloneRemotes))).toBeInstanceOf(Error);
 });
 
 const mockPendingCommand = () => {
@@ -65,21 +70,22 @@ test("interrupting discovery aborts the running rclone command", async () => {
 	const exit = Effect.runPromiseExit(listRcloneRemotes, { signal: controller.signal });
 	const command = await started;
 	controller.abort();
-	expect((await exit)._tag).toBe("Failure");
+	const result = await exit;
+	expect(Exit.isFailure(result) && Cause.hasInterruptsOnly(result.cause)).toBe(true);
 	expect(command.aborted).toBe(true);
 });
 
-test("timing out discovery aborts rclone and returns an empty list", async () => {
+test("timing out discovery aborts rclone and fails the lookup", async () => {
 	const started = mockPendingCommand();
 	const result = await Effect.runPromise(
 		Effect.gen(function* () {
 			const fiber = yield* Effect.forkChild(listRcloneRemotes);
 			yield* Effect.promise(() => started);
 			yield* TestClock.adjust("10 seconds");
-			return yield* Fiber.join(fiber);
+			return yield* Effect.flip(Fiber.join(fiber));
 		}).pipe(Effect.provide(TestClock.layer())),
 	);
 
-	expect(result).toEqual([]);
+	expect(result.message).toBe("Timed out listing rclone remotes");
 	expect((await started).aborted).toBe(true);
 });

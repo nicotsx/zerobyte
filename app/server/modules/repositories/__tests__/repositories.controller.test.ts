@@ -39,15 +39,24 @@ afterEach(() => {
 	vi.restoreAllMocks();
 });
 
-test("rclone discovery returns the installed provider's remotes without a volume host", async () => {
-	const remotes = [{ name: "archive", type: "s3" }];
-	const response = await withTestService(
-		StorageDiscovery,
-		{ capabilities: Effect.die("unexpected capability probe"), rcloneRemotes: Effect.succeed(remotes) },
-		() => app.request("/api/v1/repositories/rclone-remotes", { headers: session.headers }),
+const requestRcloneRemotes = (rcloneRemotes: StorageDiscovery["Service"]["rcloneRemotes"]) =>
+	withTestService(StorageDiscovery, { capabilities: Effect.die("unexpected capability probe"), rcloneRemotes }, () =>
+		app.request("/api/v1/repositories/rclone-remotes", { headers: session.headers }),
 	);
-	expect(response.status).toBe(200);
-	expect(await response.json()).toEqual(remotes);
+
+test.each([{ remotes: [] }, { remotes: [{ name: "archive", type: "s3" }] }])(
+	"rclone discovery returns the installed provider's remotes without a volume host ($remotes)",
+	async ({ remotes }) => {
+		const response = await requestRcloneRemotes(Effect.succeed(remotes));
+		expect(response.status).toBe(200);
+		expect(await response.json()).toEqual(remotes);
+	},
+);
+
+test("unavailable rclone discovery returns 503 without exposing command diagnostics", async () => {
+	const response = await requestRcloneRemotes(Effect.fail(new Error("private command diagnostics")));
+	expect(response.status).toBe(503);
+	expect(await response.json()).toEqual({ message: "Unable to load rclone remotes" });
 });
 
 const createRepositoryRecord = async (organizationId: string) => {

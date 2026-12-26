@@ -453,6 +453,14 @@ export const listRcloneRemotesDto = describeRoute({
 				},
 			},
 		},
+		503: {
+			description: "Rclone remote discovery is unavailable",
+			content: {
+				"application/json": {
+					schema: resolver(z.object({ message: z.string() })),
+				},
+			},
+		},
 	},
 });
 

@@ -1,4 +1,6 @@
 import { Readable } from "node:stream";
+import { Effect } from "effect";
+import { ServiceUnavailableError } from "http-errors-enhanced";
 import { Hono } from "hono";
 import { validator } from "hono-openapi";
 import { streamSSE } from "hono/streaming";
@@ -79,7 +81,10 @@ export const repositoriesController = new Hono()
 		return c.json({ message: "Repository created", repository: res.repository }, 201);
 	})
 	.get("/rclone-remotes", listRcloneRemotesDto, async (c) => {
-		const remotes = await runEffectPromise(getStorageDiscovery().rcloneRemotes, { signal: c.req.raw.signal });
+		const discovery = getStorageDiscovery().rcloneRemotes.pipe(
+			Effect.mapError(() => new ServiceUnavailableError("Unable to load rclone remotes")),
+		);
+		const remotes = await runEffectPromise(discovery, { signal: c.req.raw.signal });
 		return c.json(remotes);
 	})
 	.get("/:shortId", getRepositoryDto, async (c) => {

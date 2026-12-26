@@ -5,7 +5,7 @@ export class StorageDiscovery extends Context.Service<
 	StorageDiscovery,
 	{
 		readonly capabilities: Effect.Effect<{ rclone: boolean; sysAdmin: boolean }>;
-		readonly rcloneRemotes: Effect.Effect<{ name: string; type: string }[]>;
+		readonly rcloneRemotes: Effect.Effect<{ name: string; type: string }[], Error>;
 	}
 >()("zerobyte/StorageDiscovery") {}
 
