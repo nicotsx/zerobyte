@@ -9,11 +9,11 @@
 		"typecheck": "bun check --no-script"
 	},
 	"dependencies": {
-		"@inquirer/prompts": "^10.0.1",
+		"@inquirer/prompts": "^10.0.3",
 		"@zerobyte/contracts": "workspace:*",
 		"@zerobyte/core": "workspace:*",
 		"commander": "^15.1.0",
-		"effect": "^4.2.1",
+		"effect": "^4.2.2",
 		"inquirer-file-selector": "^2.0.0",
 		"semver": "^7.8.6"
 	},
