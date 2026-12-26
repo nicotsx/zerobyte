@@ -8,7 +8,6 @@ const tempRoots = new Set<string>();
 
 afterEach(async () => {
 	vi.doUnmock("../constants");
-	vi.doUnmock("~/server/core/constants");
 	vi.doUnmock("../fs");
 	vi.doUnmock("@zerobyte/core/node");
 	vi.resetModules();
@@ -48,10 +47,6 @@ const loadCleanup = async (
 
 	vi.doMock("../constants", async () => ({
 		...(await vi.importActual<typeof import("../constants")>("../constants")),
-		VOLUME_MOUNT_BASE: volumeRoot,
-	}));
-	vi.doMock("~/server/core/constants", async () => ({
-		...(await vi.importActual<typeof import("~/server/core/constants")>("~/server/core/constants")),
 		VOLUME_MOUNT_BASE: volumeRoot,
 	}));
 	vi.doMock("../fs", async () => ({

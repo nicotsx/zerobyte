@@ -1,4 +1,5 @@
-import { getCapabilities } from "../../core/capabilities";
+import { Effect } from "effect";
+import { getStorageDiscovery } from "./storage-discovery/service";
 import { config } from "../../core/config";
 import { readPasswordLoginDisabled } from "../auth/sign-in-methods";
 import type { UpdateInfoDto } from "./system.dto";
@@ -15,7 +16,7 @@ import { serverHasRuntimeFeature } from "~/server/lib/permission-service";
 const CACHE_TTL = 60 * 60;
 
 const getSystemInfo = async () => {
-	const capabilities = await getCapabilities();
+	const capabilities = await Effect.runPromise(getStorageDiscovery().capabilities);
 	const volumeBackends: BackendType[] = ["directory"];
 	const repositoryBackends: RepositoryBackend[] = ["local", "s3", "r2", "gcs", "azure", "sftp", "rest"];
 

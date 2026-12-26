@@ -1,3 +1,4 @@
+import { withLocalVolumeHost } from "~/test/helpers/volume-host";
 import { replaceRepositoryAccess } from "~/server/db/repository-access";
 import { useBuiltinRepositoryAgent } from "~/test/helpers/repository-agent";
 import { eq } from "drizzle-orm";
@@ -352,7 +353,7 @@ test("rejects original server restore for a snapshot without a matching backup j
 	const { serverOriginalLocationUnavailableReason } = (await details()).restore;
 	expect(serverOriginalLocationUnavailableReason).toContain("source is not on this server");
 
-	await expect(restore({ targetPath: "/" })).rejects.toMatchObject({
+	await expect(withLocalVolumeHost(() => restore({ targetPath: "/" }))).rejects.toMatchObject({
 		message: serverOriginalLocationUnavailableReason,
 	});
 });

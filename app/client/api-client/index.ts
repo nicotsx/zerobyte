@@ -332,6 +332,8 @@ export type {
 	ListNotificationDestinationsResponse,
 	ListNotificationDestinationsResponses,
 	ListRcloneRemotesData,
+	ListRcloneRemotesError,
+	ListRcloneRemotesErrors,
 	ListRcloneRemotesResponse,
 	ListRcloneRemotesResponses,
 	ListRepositoriesData,

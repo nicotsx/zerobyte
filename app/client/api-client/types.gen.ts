@@ -2028,6 +2028,17 @@ export type ListRcloneRemotesData = {
     url: '/api/v1/repositories/rclone-remotes';
 };
 
+export type ListRcloneRemotesErrors = {
+    /**
+     * Rclone remote discovery is unavailable
+     */
+    503: {
+        message: string;
+    };
+};
+
+export type ListRcloneRemotesError = ListRcloneRemotesErrors[keyof ListRcloneRemotesErrors];
+
 export type ListRcloneRemotesResponses = {
     /**
      * List of rclone remotes

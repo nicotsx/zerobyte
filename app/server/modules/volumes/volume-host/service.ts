@@ -1,4 +1,4 @@
-import type { BackendConfig } from "@zerobyte/contracts/volumes";
+import type { BackendConfig, FilesystemSource } from "@zerobyte/contracts/volumes";
 import { Context } from "effect";
 import { BadRequestError } from "http-errors-enhanced";
 import type { Volume } from "../../../db/schema";
@@ -12,6 +12,9 @@ type ManagedVolume = Extract<Volume, { sourceKind: "managed" }>;
 export class VolumeHost extends Context.Service<
 	VolumeHost,
 	{
+		volumePath: (volume: Pick<ManagedVolume, "shortId" | "config">) => string;
+		executionSource: (volume: ManagedVolume) => FilesystemSource;
+		restoreTarget: (path?: string) => string;
 		run: (volume: ManagedVolume, operation: keyof VolumeBackend) => Promise<VolumeBackendResult>;
 		testConnection: (config: BackendConfig) => Promise<{ success: boolean; message: string }>;
 		cleanupDanglingMounts: (signal?: AbortSignal) => Promise<void>;

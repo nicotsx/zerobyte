@@ -25,6 +25,9 @@ import { db } from "~/server/db/db";
 import { backupSchedulesTable, backupScheduleNotificationsTable } from "~/server/db/schema";
 import { notificationsService } from "~/server/modules/notifications/notifications.service";
 import * as shoutrrr from "~/server/utils/shoutrrr";
+import { useLocalVolumeHost } from "~/test/helpers/volume-host";
+
+useLocalVolumeHost();
 
 useBuiltinRepositoryAgent();
 

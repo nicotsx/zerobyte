@@ -1,5 +1,5 @@
-import { ExternalLink } from "lucide-react";
 import type { UseFormReturn } from "react-hook-form";
+import { RcloneFields } from "~/client/components/rclone-fields";
 import type { FormValues } from "../create-volume-form";
 import {
 	FormControl,
@@ -9,12 +9,8 @@ import {
 	FormLabel,
 	FormMessage,
 } from "../../../../components/ui/form";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../../../components/ui/select";
-import { Alert, AlertDescription, AlertTitle } from "../../../../components/ui/alert";
 import { Input } from "../../../../components/ui/input";
-import { listRcloneRemotesOptions } from "~/client/api-client/@tanstack/react-query.gen";
 import { useSystemInfo } from "~/client/hooks/use-system-info";
-import { useQuery } from "@tanstack/react-query";
 
 type Props = {
 	form: UseFormReturn<FormValues>;
@@ -23,64 +19,8 @@ type Props = {
 export const RcloneForm = ({ form }: Props) => {
 	const { capabilities } = useSystemInfo();
 
-	const { data: rcloneRemotes, isPending } = useQuery({
-		...listRcloneRemotesOptions(),
-		enabled: capabilities.rclone,
-	});
-
-	if (!isPending && !rcloneRemotes?.length) {
-		return (
-			<Alert>
-				<AlertTitle>No rclone remotes configured</AlertTitle>
-				<AlertDescription className="space-y-2">
-					<p>To use rclone, you need to configure remotes on your host system</p>
-					<a
-						href="https://rclone.org/docs/"
-						target="_blank"
-						rel="noopener noreferrer"
-						className="text-foreground underline underline-offset-4 inline-flex items-center gap-1"
-					>
-						View rclone documentation
-						<ExternalLink className="w-3 h-3" />
-					</a>
-				</AlertDescription>
-			</Alert>
-		);
-	}
-
 	return (
-		<>
-			<FormField
-				control={form.control}
-				name="remote"
-				render={({ field }) => (
-					<FormItem>
-						<FormLabel>Remote</FormLabel>
-						<Select onValueChange={(v) => field.onChange(v)} value={field.value ?? ""}>
-							<FormControl>
-								<SelectTrigger>
-									<SelectValue placeholder="Select an rclone remote" />
-								</SelectTrigger>
-							</FormControl>
-							<SelectContent>
-								{isPending && (
-									<SelectItem value="loading" disabled>
-										Loading remotes...
-									</SelectItem>
-								)}
-								{!isPending &&
-									rcloneRemotes?.map((remote) => (
-										<SelectItem key={remote.name} value={remote.name}>
-											{remote.name} ({remote.type})
-										</SelectItem>
-									))}
-							</SelectContent>
-						</Select>
-						<FormDescription>Select the rclone remote configured on your host system.</FormDescription>
-						<FormMessage />
-					</FormItem>
-				)}
-			/>
+		<RcloneFields enabled={capabilities.rclone}>
 			<FormField
 				control={form.control}
 				name="path"
@@ -121,6 +61,6 @@ export const RcloneForm = ({ form }: Props) => {
 					</FormItem>
 				)}
 			/>
-		</>
+		</RcloneFields>
 	);
 };

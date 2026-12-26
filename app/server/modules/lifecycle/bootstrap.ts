@@ -14,8 +14,10 @@ import { runMigrations } from "./migrations";
 import { standardJobs } from "../../jobs/standard";
 import { prepareStartup } from "./startup";
 import { unmountLocalVolumes } from "./shutdown";
-import type { VolumeHost } from "../volumes/volume-host/service";
+import { localStorageDiscoveryLayer } from "../system/storage-discovery/local";
 import { localVolumeHostLayer } from "../volumes/volume-host/local";
+
+const standardServices = Layer.mergeAll(agentConnectionsLayer, localVolumeHostLayer, localStorageDiscoveryLayer);
 
 const startupError = (error: unknown) => (error instanceof Error ? error : new Error(String(error)));
 const startupTask = <A>(run: () => Promise<A>) => Effect.tryPromise({ try: run, catch: startupError });
@@ -40,7 +42,7 @@ const createApplication = () => {
 
 			const startup = Effect.gen(function* () {
 				const agents = yield* AgentState;
-				const run = bindApplicationContext(yield* Effect.context<AgentState | VolumeHost>());
+				const run = bindApplicationContext(yield* Effect.context<Layer.Success<typeof standardServices>>());
 				const scheduler = new Scheduler();
 				yield* Scope.addFinalizer(
 					hostScope,
@@ -60,9 +62,7 @@ const createApplication = () => {
 				});
 			});
 
-			return Layer.effectDiscard(startup).pipe(
-				Layer.provideMerge(Layer.merge(agentConnectionsLayer, localVolumeHostLayer)),
-			);
+			return Layer.effectDiscard(startup).pipe(Layer.provideMerge(standardServices));
 		}),
 	);
 

@@ -10,7 +10,7 @@ import { TimeoutError } from "./timeout";
 import { OPERATION_TIMEOUT, VOLUME_MOUNT_BASE } from "./constants";
 import { isNodeJSErrnoException, readMountInfo } from "./fs";
 import { executeUnmount } from "./backends/utils";
-import { getVolumePath } from "../helpers";
+import { getVolumePath } from "./paths";
 
 const resolveSavedPath = async (savedPath: string): Promise<string> => {
 	if (savedPath.split(path.sep).includes(".."))

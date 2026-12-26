@@ -20,6 +20,9 @@ import { importConfig } from "../import";
 import { encodeCurrentConfigTransferPayload, parseConfigTransferPayload } from "../payload";
 import { encryptPayload, fixturePassphrase, loadV3Payload, loadV4Payload } from "./config-transfer-test-helpers";
 import { seedConfig } from "./config-transfer-fixture-test-helpers";
+import { useTestStorageDiscovery } from "~/test/helpers/storage-discovery";
+
+useTestStorageDiscovery();
 
 beforeEach(() => {
 	config.webhookAllowedOrigins = ["https://example.com", "https://hooks.slack.example.test"];

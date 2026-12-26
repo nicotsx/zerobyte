@@ -24,6 +24,9 @@ import { notificationDestinationsTable } from "~/server/db/schema";
 import { ensureTestOrganization } from "~/test/helpers/organization";
 import { encryptNotificationConfig } from "~/server/modules/notifications/notification-config-secrets";
 import { logger } from "@zerobyte/core/node";
+import { useLocalVolumeHost } from "~/test/helpers/volume-host";
+
+useLocalVolumeHost();
 
 const loadStartupModule = async () => {
 	const moduleUrl = new URL("../startup.ts", import.meta.url);

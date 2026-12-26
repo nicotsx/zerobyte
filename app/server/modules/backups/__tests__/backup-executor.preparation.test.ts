@@ -16,7 +16,7 @@ import { createTestRepository } from "~/test/helpers/repository";
 import { createTestBackupSchedule } from "~/test/helpers/backup";
 import { withContext } from "~/server/core/request-context";
 import { db } from "~/server/db/db";
-import { getVolumePath } from "../../volumes/helpers";
+import { getVolumePath } from "../../volumes/volume-host/paths";
 import { useLocalVolumeHost } from "~/test/helpers/volume-host";
 
 useLocalVolumeHost();
