@@ -45,7 +45,7 @@ describe("rclone discovery without a volume host", () => {
 	const requestRcloneRemotes = (rcloneRemotes: StorageDiscovery["Service"]["rcloneRemotes"]) =>
 		withTestService(
 			StorageDiscovery,
-			{ capabilities: Effect.die("unexpected capability probe"), rcloneRemotes },
+			{ managedVolumes: true, capabilities: Effect.die("unexpected capability probe"), rcloneRemotes },
 			() => app.request("/api/v1/repositories/rclone-remotes", { headers: session.headers }),
 		);
 
@@ -57,6 +57,12 @@ describe("rclone discovery without a volume host", () => {
 			expect(await response.json()).toEqual(remotes);
 		},
 	);
+
+	test("unsupported rclone discovery is distinct from an empty inventory and a failed probe", async () => {
+		const response = await requestRcloneRemotes(null);
+		expect(response.status).toBe(503);
+		expect(await response.json()).toEqual({ message: "Rclone discovery is unavailable in this deployment." });
+	});
 
 	test("unavailable rclone discovery returns 503 without exposing command diagnostics", async () => {
 		const response = await requestRcloneRemotes(Effect.fail(new Error("private command diagnostics")));

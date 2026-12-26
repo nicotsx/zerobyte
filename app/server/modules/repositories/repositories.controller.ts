@@ -81,7 +81,9 @@ export const repositoriesController = new Hono()
 		return c.json({ message: "Repository created", repository: res.repository }, 201);
 	})
 	.get("/rclone-remotes", listRcloneRemotesDto, async (c) => {
-		const discovery = getStorageDiscovery().rcloneRemotes.pipe(
+		const { rcloneRemotes } = getStorageDiscovery();
+		if (!rcloneRemotes) throw new ServiceUnavailableError("Rclone discovery is unavailable in this deployment.");
+		const discovery = rcloneRemotes.pipe(
 			Effect.mapError(() => new ServiceUnavailableError("Unable to load rclone remotes")),
 		);
 		const remotes = await runEffectPromise(discovery, { signal: c.req.raw.signal });

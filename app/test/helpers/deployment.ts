@@ -3,6 +3,7 @@ import { aroundEach } from "vitest";
 import { ExecutionPlanner, createExecutionPlanner } from "~/server/execution/planner";
 import { DeploymentPolicy } from "~/server/execution/deployment-policy";
 import { controllerPolicy, testPolicy, controllerPlanner, testPlanner, localOnlyPolicy } from "./execution-planner";
+import { controllerStorageDiscovery } from "~/server/modules/system/storage-discovery/controller";
 import { StorageDiscovery } from "~/server/modules/system/storage-discovery/service";
 import { getLocalFilesystemSource, getVolumePath } from "~/server/modules/volumes/volume-host/paths";
 import { restoreTarget } from "~/server/modules/volumes/volume-host/restore-target";
@@ -41,7 +42,7 @@ export const withLocalOnlyDeployment = bindStandardDeployment(localOnlyPolicy);
 
 const controllerDeployment = Context.make(ExecutionPlanner, controllerPlanner).pipe(
 	Context.add(DeploymentPolicy, controllerPolicy),
-	Context.add(StorageDiscovery, testStorageDiscovery),
+	Context.add(StorageDiscovery, controllerStorageDiscovery),
 );
 
 export const withControllerDeployment = bindApplicationContext(controllerDeployment);

@@ -16,8 +16,9 @@ import { serverHasRuntimeFeature } from "~/server/lib/permission-service";
 const CACHE_TTL = 60 * 60;
 
 const getSystemInfo = async () => {
-	const capabilities = await Effect.runPromise(getStorageDiscovery().capabilities);
-	const volumeBackends: BackendType[] = ["directory"];
+	const discovery = getStorageDiscovery();
+	const capabilities = await Effect.runPromise(discovery.capabilities);
+	const volumeBackends: BackendType[] = discovery.managedVolumes ? ["directory"] : [];
 	const repositoryBackends: RepositoryBackend[] = ["local", "s3", "r2", "gcs", "azure", "sftp", "rest"];
 
 	if (serverHasRuntimeFeature("remoteVolumeBackends")) {

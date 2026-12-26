@@ -45,8 +45,9 @@ test("a controller override cannot borrow the standard host or leak to another t
 describe("controller deployment", () => {
 	useControllerDeployment();
 
-	test("provides the remote planner without a volume host", () => {
+	test("provides the remote planner without managed storage", () => {
 		expect(getExecutionPlanner()).toBe(controllerPlanner);
+		expect(getStorageDiscovery()).toMatchObject({ managedVolumes: false, rcloneRemotes: null });
 		expect(getVolumeHost).toThrow("Volume host is unavailable");
 	});
 });

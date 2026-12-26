@@ -7,6 +7,6 @@ export const localStorageDiscoveryLayer = Layer.effect(
 	StorageDiscovery,
 	Effect.gen(function* () {
 		const capabilities = yield* Effect.cached(Effect.promise(detectCapabilities));
-		return { capabilities, rcloneRemotes: listRcloneRemotes };
+		return { managedVolumes: true, capabilities, rcloneRemotes: listRcloneRemotes };
 	}),
 );

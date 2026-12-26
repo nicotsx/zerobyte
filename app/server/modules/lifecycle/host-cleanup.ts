@@ -1,12 +1,9 @@
 import { Effect } from "effect";
 import { logger } from "@zerobyte/core/node";
-import type { Scheduler } from "../../core/scheduler";
-import { awaitWorkerExit, type LocalAgentState } from "../agents/local/process";
 
 const CLEANUP_TIMEOUT_SECONDS = 30;
 
 export const createHostCleanup = () => {
-	const worker: LocalAgentState = { localAgent: null };
 	let retiring: (() => Promise<void>) | undefined;
 	let pending: Promise<void> | undefined;
 
@@ -28,19 +25,17 @@ export const createHostCleanup = () => {
 		}),
 	);
 
-	const cleanup = (scheduler: Scheduler, unmount: () => Promise<void>) =>
+	const cleanup = (retire: () => Promise<void>, defer?: () => boolean) =>
 		Effect.suspend(() => {
 			retiring = async () => {
-				await awaitWorkerExit(worker);
-				await scheduler.drain();
-				await unmount();
+				await retire();
 				retiring = undefined;
 			};
-			if (!worker.localAgent) return waitForCleanup;
+			if (!defer?.()) return waitForCleanup;
 
 			void ensureCleanup().catch((error) => logger.error("Deferred host cleanup failed", error));
 			return Effect.void;
 		});
 
-	return { worker, waitForCleanup, cleanup };
+	return { waitForCleanup, cleanup };
 };

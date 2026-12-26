@@ -1,17 +1,14 @@
 import { useBareDeployment } from "~/test/helpers/application-context";
-import { Effect, Layer } from "effect";
+import { Effect } from "effect";
 import { afterAll, beforeEach, expect, test, vi } from "vitest";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { config } from "../../../core/config";
 import { Scheduler, type Job } from "../../../core/scheduler";
 import { VolumeHost, getVolumeHost } from "../../volumes/volume-host/service";
-import { deploymentLayer } from "~/server/execution/planner";
-import { agentConnectionsLayer } from "../../agents/controller/layer";
+import { DeploymentPolicy } from "~/server/execution/deployment-policy";
+import { createControllerApplication } from "../controller";
 import { getStorageDiscovery, StorageDiscovery } from "../../system/storage-discovery/service";
 import { controllerPolicy } from "~/test/helpers/execution-planner";
-import { testStorageDiscovery } from "~/test/helpers/storage-discovery";
-import { bindApplicationContext } from "../../../runtime/application-context";
-import { initializeDatabase, startBackgroundWork } from "../shared";
 import { acquireApplication } from "../bootstrap";
 
 useBareDeployment();
@@ -27,6 +24,8 @@ const mocks = vi.hoisted(() => ({
 	startup: vi.fn(async () => undefined),
 	prepareLocalVolumes: vi.fn(async () => undefined),
 	initializeRepositories: vi.fn(async () => undefined),
+	sharedJobs: vi.fn((): Job[] => []),
+	prepareControllerDatabase: vi.fn(async () => undefined),
 	standardJobs: vi.fn((): Job[] => []),
 	unmountLocalVolumes: vi.fn(async () => undefined),
 }));
@@ -58,6 +57,8 @@ vi.mock("../../agents/agents.service", () => ({
 }));
 
 vi.mock("../migrations", () => ({ runMigrations: mocks.runMigrations }));
+vi.mock("../controller-preflight", () => ({ prepareControllerDatabase: mocks.prepareControllerDatabase }));
+vi.mock("../../../jobs/shared", () => ({ sharedJobs: mocks.sharedJobs }));
 vi.mock("../../../jobs/standard", () => ({ standardJobs: mocks.standardJobs }));
 vi.mock("../startup", () => ({
 	prepareStartup: mocks.startup,
@@ -86,49 +87,60 @@ test("controller deployment cannot start the standard runtime", async () => {
 	}
 });
 
-test("shared jobs run without a local host and drain tracked work after connections close", async () => {
-	const services = Layer.merge(agentConnectionsLayer, Layer.succeed(StorageDiscovery, testStorageDiscovery)).pipe(
-		Layer.provideMerge(deploymentLayer(controllerPolicy)),
-	);
-	const scheduler = new Scheduler();
+test("controller jobs drain after connections close and before a replacement can start", async () => {
+	const host = createControllerApplication(controllerPolicy);
 	const pending = Promise.withResolvers<void>();
-	const tick = Promise.withResolvers<StorageDiscovery["Service"]>();
+	const tick = vi.fn();
 	const aborted = vi.fn();
-	const job: Job = {
-		cron: "* * * * * *",
-		async run({ track, signal }) {
-			signal.addEventListener("abort", aborted, { once: true });
-			track(pending.promise);
-			tick.resolve(getStorageDiscovery());
+	mocks.sharedJobs.mockReturnValueOnce([
+		{
+			cron: "* * * * * *",
+			async run({ track, signal }) {
+				signal.addEventListener("abort", aborted, { once: true });
+				track(pending.promise);
+				tick(getStorageDiscovery());
+			},
 		},
-	};
-	const startup = Effect.gen(function* () {
-		const run = bindApplicationContext(yield* Effect.context<Layer.Success<typeof services>>());
-		expect(() => run(getVolumeHost)).toThrow("Volume host is unavailable");
-		yield* startBackgroundWork([], scheduler, run, () => [job]);
-		return yield* Effect.promise(() => tick.promise).pipe(Effect.timeout("2 seconds"));
-	});
-
-	await Effect.runPromise(initializeDatabase(mocks.runMigrations));
-	const discovery = await Effect.runPromise(startup.pipe(Effect.scoped, Effect.provide(services)));
-	expect(discovery).toBe(testStorageDiscovery);
-	expect(aborted).toHaveBeenCalledBefore(mocks.stopAgentController);
-
-	const drained = vi.fn();
-	const draining = scheduler.drain().then(drained);
-	await Bun.sleep(0);
-	expect(drained).not.toHaveBeenCalled();
-	pending.resolve();
-	await draining;
-	expect(drained).toHaveBeenCalledOnce();
-
-	expect(mocks.runMigrations).toHaveBeenCalledOnce();
-	expect(mocks.markStaleRemoteAgentsOffline).toHaveBeenCalledOnce();
-	expect(mocks.initializeRepositories).toHaveBeenCalledOnce();
+	]);
+	const app = await host.acquire();
+	try {
+		expect(mocks.prepareControllerDatabase).toHaveBeenCalledWith(controllerPolicy);
+		expect(mocks.prepareControllerDatabase).toHaveBeenCalledBefore(mocks.startAgentController);
+		expect(await app.runPromise(DeploymentPolicy)).toBe(controllerPolicy);
+		expect(() => app.run(getVolumeHost)).toThrow("Volume host is unavailable");
+		const discovery = await app.runPromise(StorageDiscovery);
+		expect(discovery.rcloneRemotes).toBeNull();
+		expect(await app.runPromise(discovery.capabilities)).toEqual({ sysAdmin: false, rclone: false });
+		await vi.waitFor(() => expect(tick).toHaveBeenCalledWith(discovery), { timeout: 2500 });
+		const closing = app.release();
+		const restarting = host.acquire();
+		await vi.waitFor(() => expect(mocks.stopAgentController).toHaveBeenCalledOnce());
+		expect(aborted).toHaveBeenCalledBefore(mocks.stopAgentController);
+		expect(mocks.startAgentController).toHaveBeenCalledOnce();
+		pending.resolve();
+		await closing;
+		const replacement = await restarting;
+		await replacement.release();
+	} finally {
+		pending.resolve();
+		await app.release();
+	}
+	expect(mocks.initializeRepositories).toHaveBeenCalledTimes(2);
+	expect(mocks.sharedJobs).toHaveBeenCalledTimes(2);
+	expect(mocks.standardJobs).not.toHaveBeenCalled();
 	expect(mocks.ensureLocalAgent).not.toHaveBeenCalled();
 	expect(mocks.startLocalAgent).not.toHaveBeenCalled();
 	expect(mocks.prepareLocalVolumes).not.toHaveBeenCalled();
 	expect(mocks.unmountLocalVolumes).not.toHaveBeenCalled();
+});
+
+test("controller preflight failure never opens connections or starts jobs", async () => {
+	mocks.prepareControllerDatabase.mockRejectedValueOnce(new Error("Unsupported placements"));
+	const host = createControllerApplication(controllerPolicy);
+	await expect(host.acquire()).rejects.toThrow("Unsupported placements");
+	expect(mocks.startAgentController).not.toHaveBeenCalled();
+	expect(mocks.sharedJobs).not.toHaveBeenCalled();
+	expect(mocks.startup).not.toHaveBeenCalled();
 });
 
 test("requests, startup, scheduled work and shutdown share the installed volume host", async () => {

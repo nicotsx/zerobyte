@@ -4,8 +4,9 @@ import { currentApplicationContext } from "../../../runtime/application-context"
 export class StorageDiscovery extends Context.Service<
 	StorageDiscovery,
 	{
+		readonly managedVolumes: boolean;
 		readonly capabilities: Effect.Effect<{ rclone: boolean; sysAdmin: boolean }>;
-		readonly rcloneRemotes: Effect.Effect<{ name: string; type: string }[], Error>;
+		readonly rcloneRemotes: null | Effect.Effect<{ name: string; type: string }[], Error>;
 	}
 >()("zerobyte/StorageDiscovery") {}
 
