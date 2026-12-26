@@ -10,8 +10,7 @@ import { db } from "~/server/db/db";
 import { createTestSession } from "~/test/helpers/auth";
 import { withContext } from "~/server/core/request-context";
 import { createTestVolume } from "~/test/helpers/volume";
-import { VolumeHealthCheckJob } from "~/server/jobs/healthchecks";
-import { VolumeAutoRemountJob } from "~/server/jobs/auto-remount";
+import { ManagedVolumeHealthCheckJob, VolumeAutoRemountJob } from "~/server/jobs/source-health";
 import { findVolume } from "../volume-queries";
 import { getVolumePath } from "../helpers";
 import { OPERATION_TIMEOUT } from "../volume-host/constants";
@@ -262,7 +261,7 @@ test("periodic checks recover directories while preserving manually unmounted ne
 			config: { backend: "nfs", server: "nas", exportPath: "/data", version: "4", port: 2049, readOnly: false },
 		});
 		const context = { signal: new AbortController().signal, track: vi.fn() };
-		await new VolumeHealthCheckJob().run(context);
+		await new ManagedVolumeHealthCheckJob().run(context);
 		expect(await db.query.volumesTable.findFirst({ where: { id: volume.id } })).toMatchObject({
 			status: "mounted",
 		});
