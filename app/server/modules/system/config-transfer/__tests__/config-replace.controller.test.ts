@@ -900,6 +900,22 @@ test("controller rejects explicit server grants before replacement and accepts a
 		expect((await rejected.json()).message).toContain("Filesystem backup 0");
 		expect(await loadConfigState(target.organizationId)).toEqual(before);
 		expect(await loadRecoveryState(target.organizationId)).toEqual(recovery);
+		const copyOptions = {
+			...disjoint,
+			repositories: [
+				disjoint.repositories[0],
+				{ ...disjoint.repositories[1], allowedMachineRefs: ["machine:1"] },
+			],
+			backupSchedules: [{ ...disjoint.backupSchedules[0], customResticParams: ["--pack-size 64"] }],
+		};
+		const unsupported = await replace(target, await encryptPayload(copyOptions));
+		expect(unsupported.status).toBe(400);
+		expect((await unsupported.json()).message).toMatch(
+			/Filesystem backup 0.*Secondary.*Custom Restic copy options/,
+		);
+		expect(await loadConfigState(target.organizationId)).toEqual(before);
+		expect(await loadRecoveryState(target.organizationId)).toEqual(recovery);
+
 		expect((await replace(target, await encryptPayload(remote))).status).toBe(200);
 	});
 });

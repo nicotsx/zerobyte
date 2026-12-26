@@ -185,8 +185,12 @@ const planImport = async (payload: ConfigTransferModel, organizationId: string) 
 			throw new InvalidConfigTransferError();
 		}
 
-		const plan = configuration.mirror(primaryRepository, mirrorRepository);
+		const plan = configuration.mirror(primaryRepository, mirrorRepository, schedule.customResticParams);
 		if (Result.isFailure(plan)) {
+			if (plan.failure.reason === "unsupported" && remoteOnly)
+				throw new BadRequestError(
+					`Schedule "${schedule.name}" cannot mirror to "${mirrorRepository.name}". ${plan.failure.message}`,
+				);
 			if (plan.failure.reason !== "no-common-agent") throw new InvalidConfigTransferError();
 			const reasons = conflicts.get(schedule.ref) ?? [];
 			reasons.push(`Review access to mirror "${mirrorRepository.name}". ${plan.failure.message}`);

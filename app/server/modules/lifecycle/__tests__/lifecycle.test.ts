@@ -2,9 +2,8 @@ import { useBareDeployment } from "~/test/helpers/application-context";
 import { Effect } from "effect";
 import { afterAll, beforeEach, expect, test, vi } from "vitest";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { config } from "../../../core/config";
 import { Scheduler, type Job } from "../../../core/scheduler";
-import { VolumeHost, getVolumeHost } from "../../volumes/volume-host/service";
+import { type VolumeHost, getVolumeHost } from "../../volumes/volume-host/service";
 import { DeploymentPolicy } from "~/server/execution/deployment-policy";
 import { createControllerApplication } from "../controller";
 import { getStorageDiscovery, StorageDiscovery } from "../../system/storage-discovery/service";
@@ -72,18 +71,6 @@ beforeEach(() => {
 	stopScheduler.mockClear();
 	for (const mock of Object.values(mocks)) {
 		mock.mockClear();
-	}
-});
-
-test("controller deployment cannot start the standard runtime", async () => {
-	const mode = config.deploymentMode;
-	try {
-		config.deploymentMode = "controller";
-		await expect(acquireApplication()).rejects.toThrow("Controller deployment is not available");
-		expect(mocks.runDbMigrations).not.toHaveBeenCalled();
-		expect(mocks.startLocalAgent).not.toHaveBeenCalled();
-	} finally {
-		config.deploymentMode = mode;
 	}
 });
 
@@ -165,7 +152,7 @@ test("requests, startup, scheduled work and shutdown share the installed volume 
 	});
 
 	const app = await acquireApplication();
-	const host = await app.runPromise(VolumeHost);
+	const host = app.run(getVolumeHost);
 	try {
 		expect(startup).toBe(host);
 		expect(app.run(getVolumeHost)).toBe(host);

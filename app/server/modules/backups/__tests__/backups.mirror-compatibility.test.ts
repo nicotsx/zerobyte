@@ -24,6 +24,7 @@ import { createTestBackupSchedule } from "~/test/helpers/backup";
 import { ensureTestOrganization, TEST_ORG_ID } from "~/test/helpers/organization";
 import { createTestRepository } from "~/test/helpers/repository";
 import { createTestVolume } from "~/test/helpers/volume";
+import { withControllerDeployment } from "~/test/helpers/deployment";
 
 vi.unmock("~/server/utils/crypto");
 
@@ -656,4 +657,63 @@ test("incompatible mirrors show a failed sync in the job history", async ({ onTe
 			});
 		});
 	});
+});
+
+test("controller checks copy options when editing either a schedule or its mirrors", async () => {
+	await registerNas();
+	const volume = await createTestVolume({
+		agentId: "nas",
+		sourceKind: "filesystem",
+		type: null,
+		config: null,
+		trustedRootId: "files",
+		relativePath: "",
+	});
+	const network = (name: string) =>
+		createTestRepository({
+			name,
+			type: "rest",
+			allowedAgentIds: ["nas"],
+			config: { backend: "rest", url: `https://${name}.test` },
+		});
+	const primary = await network("primary");
+	const mirror = await network("mirror");
+	const schedule = await createTestBackupSchedule({
+		volumeId: volume.id,
+		repositoryId: primary.id,
+		customResticParams: ["--pack-size 64"],
+	});
+	const setOptions = (customResticParams: string[]) =>
+		backupsService.updateSchedule(schedule.id, {
+			repositoryId: primary.shortId,
+			cronExpression: schedule.cronExpression,
+			enabled: true,
+			retryDelay: 0,
+			maxRetries: 0,
+			customResticParams,
+		});
+	const addMirror = () =>
+		backupsService.updateMirrors(schedule.shortId, {
+			mirrors: [{ repositoryId: mirror.shortId, enabled: false }],
+		});
+
+	await withControllerDeployment(() =>
+		withContext({ organizationId: TEST_ORG_ID }, async () => {
+			const choices = await backupsService.getMirrorCompatibility(schedule.shortId);
+			expect(choices).toContainEqual(
+				expect.objectContaining({
+					repositoryId: mirror.shortId,
+					compatible: false,
+					reason: expect.stringContaining("Custom Restic copy options"),
+				}),
+			);
+			await expect(addMirror()).rejects.toThrow("Custom Restic copy options");
+			await setOptions(["--ignore-inode"]);
+			await addMirror();
+			await expect(setOptions(["--pack-size 64"])).rejects.toThrow("Custom Restic copy options");
+			expect(
+				(await db.query.backupSchedulesTable.findFirst({ where: { id: schedule.id } }))?.customResticParams,
+			).toEqual(["--ignore-inode"]);
+		}),
+	);
 });

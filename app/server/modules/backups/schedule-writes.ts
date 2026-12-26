@@ -184,6 +184,15 @@ export const saveScheduleEdit = (schedule: BackupSchedule, { repository, validat
 				.returning()
 				.get();
 			if (!updated) throw scheduleChanged();
+			if (updated.customResticParams?.length) {
+				const mirror = tx.query.backupScheduleMirrorsTable
+					.findFirst({ where: { scheduleId: schedule.id }, columns: { id: true } })
+					.sync();
+				if (mirror)
+					requirePlan(
+						getDeploymentPolicy().configuration.mirrorOptions(repository, updated.customResticParams),
+					);
+			}
 			return updated;
 		},
 		{ behavior: "immediate" },

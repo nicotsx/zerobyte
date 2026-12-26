@@ -8,6 +8,8 @@ import {
 	isSharedRepositoryBackend,
 	type RepositoryPlacement,
 } from "@zerobyte/contracts/backup-context";
+import { getCopyCompatibleCustomResticParams } from "@zerobyte/core/restic";
+import { toMessage } from "@zerobyte/core/utils";
 import { Data, Result } from "effect";
 
 type OrganizationScope = { organizationId: string };
@@ -73,7 +75,27 @@ export const placementRules = (supportsMachine: (agentId: string) => boolean, lo
 			return target;
 		});
 
-	const mirror = (source: ScopedRepository & { id: string }, destination: ScopedRepository & { id: string }) =>
+	const mirrorOptions = (source: ScopedRepository, params?: string[] | null, target?: string) =>
+		Result.gen(function* () {
+			const builtIn = target ? target === BUILT_IN_LOCAL_AGENT_ID : supportsMachine(BUILT_IN_LOCAL_AGENT_ID);
+			if (builtIn || !params?.length || !isSharedRepositoryBackend(source.type)) return;
+			const flags = yield* Result.try({
+				try: () => getCopyCompatibleCustomResticParams(params),
+				catch: (error) => new PlanningError({ reason: "incompatible", message: toMessage(error) }),
+			});
+			if (flags.length) {
+				return yield* reject(
+					"unsupported",
+					"Custom Restic copy options require the built-in machine. Remove these options from the schedule or run the copy on the built-in machine in standard mode.",
+				);
+			}
+		});
+
+	const mirror = (
+		source: ScopedRepository & { id: string },
+		destination: ScopedRepository & { id: string },
+		params?: string[] | null,
+	) =>
 		Result.gen(function* () {
 			if (source.organizationId !== destination.organizationId) {
 				return yield* reject("ownership", "Mirror repositories must belong to the same organization");
@@ -96,6 +118,7 @@ export const placementRules = (supportsMachine: (agentId: string) => boolean, lo
 				}
 				return yield* reject("no-common-agent", "No machine has access to both repositories.");
 			}
+			yield* mirrorOptions(source, params);
 			return common;
 		});
 
@@ -105,5 +128,5 @@ export const placementRules = (supportsMachine: (agentId: string) => boolean, lo
 			for (const repo of repositories) yield* repository(repo);
 		});
 
-	return { machine, source, volumeHost, repository, backup, mirror, preflight };
+	return { machine, source, volumeHost, repository, backup, mirror, mirrorOptions, preflight };
 };

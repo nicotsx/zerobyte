@@ -1,4 +1,5 @@
 export * from "./schemas";
+export { getCopyCompatibleCustomResticParams } from "./helpers/validate-custom-params";
 export * from "./restic-dto";
 export { buildRcloneRemotePath, rcloneRemoteNameSchema } from "./helpers/rclone-remote";
 export { createResticError, isResticError, ResticError, ResticLockError } from "./error";

@@ -1,7 +1,7 @@
 import { eq, inArray } from "drizzle-orm";
 import { expect, test, vi } from "vitest";
 import { db } from "~/server/db/db";
-import { agentsTable, appMetadataTable } from "~/server/db/schema";
+import { agentsTable, appMetadataTable, backupSchedulesTable } from "~/server/db/schema";
 import { createTestBackupSchedule } from "~/test/helpers/backup";
 import { createTestBackupScheduleMirror } from "~/test/helpers/backup-mirror";
 import { controllerPolicy } from "~/test/helpers/execution-planner";
@@ -70,6 +70,7 @@ test("deployment validation accepts offline and imported machines, then reports 
 		name: "Nightly",
 		volumeId: volume.id,
 		repositoryId: repository.id,
+		customResticParams: ["--ignore-inode"],
 		enabled: false,
 	});
 	const mirror = await createTestRepository({
@@ -78,7 +79,14 @@ test("deployment validation accepts offline and imported machines, then reports 
 		allowedAgentIds: ["local", "laptop"],
 	});
 	await createTestRepository({ agentId: "nas", name: "Remote disk" });
+	const offsite = await createTestRepository({ name: "Offsite", type: "s3", allowedAgentIds: ["local", "nas"] });
+	await createTestBackupScheduleMirror(schedule.id, offsite.id, { enabled: false });
 	expect(() => checkControllerDeployment(controllerPolicy)).not.toThrow();
+
+	await db
+		.update(backupSchedulesTable)
+		.set({ customResticParams: ["--pack-size 64"] })
+		.where(eq(backupSchedulesTable.id, schedule.id));
 
 	await createTestBackupScheduleMirror(schedule.id, mirror.id, { enabled: false });
 	await createTestBackupSchedule({ name: "Disabled job", enabled: false, volumeId: volume.id });
@@ -104,7 +112,7 @@ test("deployment validation accepts offline and imported machines, then reports 
 			"Wrong grant",
 			"Disabled job",
 			"Mirror copy",
-			"Nightly",
+			'Mirror "Offsite" of schedule "Nightly": Custom Restic copy options',
 			'Grant the same remote machine access to both "Primary" and "Mirror copy".',
 			"standard mode",
 		])

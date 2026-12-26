@@ -1,5 +1,3 @@
-import { getCopyCompatibleCustomResticParams } from "@zerobyte/core/restic/server";
-import { isSharedRepositoryBackend } from "@zerobyte/contracts/backup-context";
 import { getMirrorCredentialConflict } from "~/server/utils/backend-compatibility";
 import type { AgentTarget, ExecutionPlanner } from "~/server/execution/planner";
 
@@ -64,7 +62,7 @@ const checkAccess = (repository: Repository, target: AgentTarget) =>
 export const agentExecution = (
 	repository: Repository,
 	targets: AgentTarget[],
-	planner: Pick<ExecutionPlanner["Service"], "mirror">,
+	planner: Pick<ExecutionPlanner["Service"], "mirror" | "mirrorOptions">,
 ): RepositoryExecution => {
 	const dispatch = <T>(command: ResticCommand, schema: z.ZodType<T>, signal?: AbortSignal) =>
 		Effect.gen(function* () {
@@ -102,16 +100,7 @@ export const agentExecution = (
 				if (!local && !tag)
 					return yield* Effect.fail(new Error("Agent mirrors require a backup schedule tag."));
 
-				if (!local && isSharedRepositoryBackend(repository.type) && customResticParams?.length) {
-					const flags = yield* Effect.try(() => getCopyCompatibleCustomResticParams(customResticParams));
-					if (flags.length)
-						return yield* Effect.fail(
-							new Error(
-								"Custom Restic copy options require the built-in machine. Grant it access to both repositories and ensure it is online.",
-							),
-						);
-				}
-
+				yield* Effect.fromResult(planner.mirrorOptions(repository, customResticParams, target));
 				yield* checkAccess(repository, target);
 				yield* checkAccess(destination, target);
 				return yield* send(

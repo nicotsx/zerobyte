@@ -1,9 +1,8 @@
-import { isSharedRepositoryBackend, repositoryAgentIds } from "@zerobyte/contracts/backup-context";
+import { isSharedRepositoryBackend } from "@zerobyte/contracts/backup-context";
 import { Result } from "effect";
 import type { db } from "../db/db";
 import { repositoryWithAccess } from "../db/repository-access";
 import type { DeploymentPolicy } from "./deployment-policy";
-import { LOCAL_AGENT_ID } from "../modules/agents/constants";
 
 const readDeploymentResources = ({ query }: Pick<typeof db, "query">, organizationId?: string) => {
 	const scope = organizationId === undefined ? {} : { organizationId };
@@ -46,7 +45,14 @@ const readDeploymentResources = ({ query }: Pick<typeof db, "query">, organizati
 		schedules: query.backupSchedulesTable
 			.findMany({
 				where: scope,
-				columns: { id: true, name: true, organizationId: true, volumeId: true, repositoryId: true },
+				columns: {
+					id: true,
+					name: true,
+					organizationId: true,
+					volumeId: true,
+					repositoryId: true,
+					customResticParams: true,
+				},
 			})
 			.sync(),
 		mirrors: query.backupScheduleMirrorsTable
@@ -97,9 +103,7 @@ export const deploymentIssues = (
 				? "Grant access to at least one remote machine."
 				: "Move the repository to a remote disk or a supported network backend.";
 			report(repo.organizationId, label, `${plan.failure.message} ${action}`);
-		} else if (
-			repositoryAgentIds(repo).some((id) => id !== LOCAL_AGENT_ID && owners.get(id) !== repo.organizationId)
-		) {
+		} else if (plan.success.some((agentId) => owners.get(agentId) !== repo.organizationId)) {
 			report(repo.organizationId, label, "Choose only machines in this organization.");
 		}
 	}
@@ -129,7 +133,7 @@ export const deploymentIssues = (
 			);
 			continue;
 		}
-		const plan = policy.configuration.mirror(source, destination);
+		const plan = policy.configuration.mirror(source, destination, schedule.customResticParams);
 		if (Result.isFailure(plan)) {
 			const reason =
 				plan.failure.reason === "no-common-agent"

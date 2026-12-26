@@ -33,23 +33,32 @@ Zerobyte is configured through environment variables and Docker Compose settings
 
 ### Optional
 
-| Variable                  | Description                                                                                                                                                       | Default                |
-| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
-| `PORT`                    | Port the web interface and API listen on inside the container.                                                                                                    | `4096`                 |
-| `RESTIC_HOSTNAME`         | Hostname used by Restic when creating snapshots. Automatically detected if a custom hostname is set in Docker.                                                    | `zerobyte`             |
-| `GOMAXPROCS`              | Optional positive integer passed to Restic processes to limit CPU scheduler threads. See [Performance tuning](/docs/guides/performance-tuning).                   | Restic default         |
-| `TRUST_PROXY`             | Trust forwarded host and protocol headers for authentication. See [Reverse Proxy](/docs/guides/reverse-proxy).                                                    | `false`                |
-| `TRUSTED_ORIGINS`         | Comma-separated list of additional trusted browser origins for authentication, CORS, and CSRF protection. See [Reverse Proxy](/docs/guides/reverse-proxy).        | (none)                 |
-| `WEBHOOK_ALLOWED_ORIGINS` | Comma-separated list of HTTP origins allowed for backup webhooks and outbound HTTP notification destinations.                                                     | (none)                 |
-| `WEBHOOK_TIMEOUT`         | Timeout for backup webhook requests in seconds.                                                                                                                   | `60`                   |
-| `LOG_LEVEL`               | Logging verbosity: `debug`, `info`, `warn`, `error`.                                                                                                              | `info`                 |
-| `SERVER_IDLE_TIMEOUT`     | Server idle timeout in seconds. Set `0` to disable it; Bun supports up to `255` seconds.                                                                          | `60`                   |
-| `RCLONE_CONFIG_DIR`       | Path to the rclone config directory inside the container.                                                                                                         | `/root/.config/rclone` |
-| `PROVISIONING_PATH`       | Path to a JSON file with operator-managed repositories and volumes to sync at startup.                                                                            | (none)                 |
-| `ENABLE_REMOTE_AGENTS`    | Enable remote machine enrollment, connections, sources, and backups on the server. Requires a restart.                                                            | `false`                |
-| `ZEROBYTE_AGENT_ROOTS`    | Standalone agent JSON allow-list of filesystem roots. Each entry has `id`, `label`, `path`, and optional `allowBackup` (default `true`).                          | `[]`                   |
-| `ZEROBYTE_CONTROLLER_URL` | Standalone agent outbound WebSocket URL, normally `wss://host/api/v1/agents/connect`. The public endpoint is enabled in production Bun builds, not `bun run dev`. | (none)                 |
-| `ZEROBYTE_AGENT_TOKEN`    | Standalone agent machine credential. Enrollment exchanges its one-time code for this credential; do not set this to the enrollment code.                          | (none)                 |
+| Variable                   | Description                                                                                                                                                       | Default                |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
+| `PORT`                     | Port the web interface and API listen on inside the container.                                                                                                    | `4096`                 |
+| `RESTIC_HOSTNAME`          | Hostname used by Restic when creating snapshots. Automatically detected if a custom hostname is set in Docker.                                                    | `zerobyte`             |
+| `GOMAXPROCS`               | Optional positive integer passed to Restic processes to limit CPU scheduler threads. See [Performance tuning](/docs/guides/performance-tuning).                   | Restic default         |
+| `TRUST_PROXY`              | Trust forwarded host and protocol headers for authentication. See [Reverse Proxy](/docs/guides/reverse-proxy).                                                    | `false`                |
+| `TRUSTED_ORIGINS`          | Comma-separated list of additional trusted browser origins for authentication, CORS, and CSRF protection. See [Reverse Proxy](/docs/guides/reverse-proxy).        | (none)                 |
+| `WEBHOOK_ALLOWED_ORIGINS`  | Comma-separated list of HTTP origins allowed for backup webhooks and outbound HTTP notification destinations.                                                     | (none)                 |
+| `WEBHOOK_TIMEOUT`          | Timeout for backup webhook requests in seconds.                                                                                                                   | `60`                   |
+| `LOG_LEVEL`                | Logging verbosity: `debug`, `info`, `warn`, `error`.                                                                                                              | `info`                 |
+| `SERVER_IDLE_TIMEOUT`      | Server idle timeout in seconds. Set `0` to disable it; Bun supports up to `255` seconds.                                                                          | `60`                   |
+| `RCLONE_CONFIG_DIR`        | Path to the rclone config directory inside the container.                                                                                                         | `/root/.config/rclone` |
+| `PROVISIONING_PATH`        | Path to a JSON file with operator-managed repositories and volumes to sync at startup.                                                                            | (none)                 |
+| `ZEROBYTE_DEPLOYMENT_MODE` | Choose `standard` or `controller`. Controller mode runs backups and manages repositories through remote agents only. Restart to switch modes.                     | `standard`             |
+| `ENABLE_REMOTE_AGENTS`     | Enable remote agents in standard mode. In controller mode, leave this unset or set it to `true`. Requires a restart.                                              | `false`                |
+| `ZEROBYTE_AGENT_ROOTS`     | Standalone agent JSON allow-list of filesystem roots. Each entry has `id`, `label`, `path`, and optional `allowBackup` (default `true`).                          | `[]`                   |
+| `ZEROBYTE_CONTROLLER_URL`  | Standalone agent outbound WebSocket URL, normally `wss://host/api/v1/agents/connect`. The public endpoint is enabled in production Bun builds, not `bun run dev`. | (none)                 |
+| `ZEROBYTE_AGENT_TOKEN`     | Standalone agent machine credential. Enrollment exchanges its one-time code for this credential; do not set this to the enrollment code.                          | (none)                 |
+
+### Controller mode
+
+Set `ZEROBYTE_DEPLOYMENT_MODE=controller` and restart Zerobyte to run the dashboard and scheduler without a built-in agent. A fresh controller can start before you enroll any machines. It still needs persistent storage for its database and the same `APP_SECRET` across restarts.
+
+Before switching an existing instance, finish upgrades in standard mode. Move managed volumes, server disk repositories and rclone repositories to supported remote resources. Each network repository needs at least one authorized remote machine. For mirrors between network repositories, authorize a common remote machine and remove custom Restic copy options such as `--pack-size`. Machines can be offline at startup. Existing server grants stay inactive until you switch back to standard mode.
+
+If startup reports incompatible resources, restart in standard mode to resolve them. Before importing a configuration into a controller, remove explicit server grants in standard mode and export it again.
 
 ### Trusted agent filesystem roots
 

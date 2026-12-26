@@ -48,6 +48,7 @@ vi.mock("../../agents/controller/registry", () => ({
 	}),
 }));
 vi.mock("../../../jobs/standard", () => ({ standardJobs: () => [] }));
+vi.mock("../../../jobs/shared", () => ({ sharedJobs: () => [] }));
 vi.mock("../startup", () => ({
 	prepareStartup: mocks.prepareStartup,
 }));

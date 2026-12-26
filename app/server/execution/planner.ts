@@ -35,8 +35,14 @@ export const createExecutionPlanner = ({ eligible, capabilities }: DeploymentPol
 		Result.map(eligible.repository(repo), (ids) => targets(repo.organizationId, ids));
 	const backup = (organizationId: string, volume: SourcePlacement, repo: ScopedRepository) =>
 		Result.map(eligible.backup(organizationId, volume, repo), (id) => agent(organizationId, id));
-	const mirror = (source: ScopedRepository & { id: string }, destination: ScopedRepository & { id: string }) =>
-		Result.map(eligible.mirror(source, destination), (ids) => targets(source.organizationId, ids));
+	const mirror = (
+		source: ScopedRepository & { id: string },
+		destination: ScopedRepository & { id: string },
+		params?: string[] | null,
+	) => Result.map(eligible.mirror(source, destination, params), (ids) => targets(source.organizationId, ids));
+	const mirrorOptions = (source: ScopedRepository, params: string[] | null | undefined, target: AgentTarget) =>
+		eligible.mirrorOptions(source, params, target.agentId);
+
 	const restore = (repo: ScopedRepository, agentId: string) =>
 		Result.gen(function* () {
 			yield* eligible.repository(repo);
@@ -67,7 +73,18 @@ export const createExecutionPlanner = ({ eligible, capabilities }: DeploymentPol
 		});
 
 	const hasLocalAccess = (repo: ScopedRepository) => capabilities.builtInAgent && hasServerAccess(repo);
-	return { hasLocalAccess, backup, restore, repository, mirror, serverOperation, filesystem, source, volumeHost };
+	return {
+		hasLocalAccess,
+		backup,
+		restore,
+		repository,
+		mirror,
+		mirrorOptions,
+		serverOperation,
+		filesystem,
+		source,
+		volumeHost,
+	};
 };
 
 export class ExecutionPlanner extends Context.Service<ExecutionPlanner, ReturnType<typeof createExecutionPlanner>>()(

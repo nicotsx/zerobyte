@@ -71,6 +71,7 @@ describe("execution targets", () => {
 		const disk = { id: "disk", ...repository("local", "nas") };
 		const cloud = { id: "cloud", ...repository("s3"), allowedAgentIds: ["local", "nas"] };
 		expect(requirePlan(planner.mirror(disk, cloud))).toEqual([agent("nas")]);
+		expect(requirePlan(remoteOnly.mirror(disk, cloud, ["--pack-size 64"]))).toEqual([agent("nas")]);
 		expect(requirePlan(planner.mirror(cloud, { id: "server", ...repository("local") }))).toEqual([agent("local")]);
 		expect(Result.isFailure(planner.mirror(cloud, disk))).toBe(true);
 		expect(Result.isFailure(planner.mirror(disk, { id: "server", ...repository("rclone") }))).toBe(true);

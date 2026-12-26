@@ -129,11 +129,11 @@ type MirrorRepository = {
 export const getMirrorIncompatibility = async (
 	source: MirrorRepository,
 	mirror: MirrorRepository,
-	enabled = true,
+	{ enabled = true, params }: { enabled?: boolean; params?: string[] | null } = {},
 ): Promise<string | null> => {
 	const plan = getDeploymentPolicy()
 		.forSchedule(enabled)
-		.mirror({ ...source, type: source.config.backend }, { ...mirror, type: mirror.config.backend });
+		.mirror({ ...source, type: source.config.backend }, { ...mirror, type: mirror.config.backend }, params);
 	if (Result.isFailure(plan)) return plan.failure.message;
 	return getMirrorCredentialConflict(source, mirror);
 };
