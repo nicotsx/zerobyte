@@ -1,4 +1,4 @@
-import { needsInitialization } from "./initialize-pending";
+import { assertMaintenanceAllowed, withRepositoryMaintenance } from "./repository-maintenance";
 import { repositoryWithAccess, replaceRepositoryAccess } from "~/server/db/repository-access";
 import {
 	assertAgentAccess,
@@ -507,12 +507,12 @@ const getSnapshotDetailsWithRestorePlan = async (shortId: ShortId, snapshotId: s
 };
 
 const checkHealth = async (shortId: ShortId, signal?: AbortSignal) => {
-	const repository = await requireRepository(shortId);
+	const existing = await requireRepository(shortId);
 
-	return repoMutex.withExclusive(
-		repository,
+	return withRepositoryMaintenance(
+		existing,
 		"check",
-		async () => {
+		async (repository) => {
 			const { hasErrors, error } = await runEffectPromise(
 				withRepositoryRestic(repository, (ops) => ops.check(signal)),
 			);
@@ -542,9 +542,7 @@ const startDoctor = async (shortId: ShortId) => {
 	const organizationId = getOrganizationId();
 	const repository = await requireRepository(shortId);
 
-	if (needsInitialization(repository)) {
-		throw new ConflictError("Wait for repository initialization to finish before running Doctor.");
-	}
+	assertMaintenanceAllowed(repository);
 	assertRepositoryOnline(repository);
 	const activeDoctorTask = findActiveDoctorTask(organizationId, repository.shortId);
 	if (activeDoctorTask) {
@@ -691,7 +689,8 @@ const saveRepository = async (
 
 	const configChanged = prepared?.changed;
 	if (configChanged) {
-		updatePayload.status = "unknown";
+		if (existing.status !== "pendingInitialization" || parsedConfig.isExistingRepository)
+			updatePayload.status = "unknown";
 		updatePayload.lastChecked = null;
 		updatePayload.lastError = null;
 		updatePayload.doctorResult = null;

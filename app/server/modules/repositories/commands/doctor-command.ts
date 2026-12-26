@@ -4,7 +4,7 @@ import { type DoctorResult, type DoctorStep } from "@zerobyte/core/restic";
 import { safeJsonParse } from "@zerobyte/core/utils";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
-import { repoMutex } from "../../../core/repository-mutex";
+import { withRepositoryMaintenance } from "../repository-maintenance";
 import { db } from "../../../db/db";
 import type { Repository } from "../../../db/schema";
 import { repositoriesTable } from "../../../db/schema";
@@ -140,26 +140,21 @@ const executeDoctor = async (repository: Repository, signal: AbortSignal): Promi
 	const steps: DoctorStep[] = [];
 
 	try {
-		await repoMutex.withExclusive(
-			repository,
-			"doctor",
-			async () => {
-				const unlockStep = await runUnlockStep(repository, signal);
-				steps.push(unlockStep);
-				checkAbortSignal(signal);
+		await db.update(repositoriesTable).set({ status: "doctor" }).where(eq(repositoriesTable.id, repository.id));
 
-				const checkStep = await runCheckStep(repository, signal);
-				steps.push(checkStep);
-				checkAbortSignal(signal);
+		const unlockStep = await runUnlockStep(repository, signal);
+		steps.push(unlockStep);
+		checkAbortSignal(signal);
 
-				if (parseCheckOutput(checkStep.output)?.suggest_repair_index) {
-					const repairStep = await runRepairIndexStep(repository, signal);
-					steps.push(repairStep);
-					checkAbortSignal(signal);
-				}
-			},
-			signal,
-		);
+		const checkStep = await runCheckStep(repository, signal);
+		steps.push(checkStep);
+		checkAbortSignal(signal);
+
+		if (parseCheckOutput(checkStep.output)?.suggest_repair_index) {
+			const repairStep = await runRepairIndexStep(repository, signal);
+			steps.push(repairStep);
+			checkAbortSignal(signal);
+		}
 
 		const completedAt = Date.now();
 		const doctorResult = createDoctorResult(steps, completedAt);
@@ -200,13 +195,13 @@ export const createDoctorCommand = (params: DoctorCommandParams) => {
 				taskId: task.id,
 				label: "doctor task",
 				cancellable: true,
-				onStarted: async () => {
-					await db
-						.update(repositoriesTable)
-						.set({ status: "doctor" })
-						.where(eq(repositoriesTable.id, params.repository.id));
-				},
-				run: (signal) => executeDoctor(params.repository, signal),
+				run: (signal) =>
+					withRepositoryMaintenance(
+						params.repository,
+						"doctor",
+						(current) => executeDoctor(current, signal),
+						signal,
+					),
 			});
 
 			return { taskId: task.id, status: "started" as const };

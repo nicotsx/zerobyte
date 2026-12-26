@@ -326,7 +326,7 @@ export const repositoriesTable = sqliteTable(
 		type: text().$type<RepositoryBackend>().notNull(),
 		config: text("config", { mode: "json" }).$type<RepositoryConfig>().notNull(),
 		compressionMode: text("compression_mode").$type<CompressionMode>().default("auto"),
-		status: text().$type<RepositoryStatus>().default("unknown"),
+		status: text().$type<RepositoryStatus | "pendingInitialization">().default("unknown"),
 		lastChecked: int("last_checked", { mode: "number" }),
 		lastError: text("last_error"),
 		doctorResult: text("doctor_result", { mode: "json" }).$type<DoctorResult>(),

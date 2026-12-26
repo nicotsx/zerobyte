@@ -11,12 +11,6 @@ import { toMessage } from "~/server/utils/errors";
 import type { AgentController } from "../agents/controller/registry";
 import { withRepositoryRestic } from "./repository-restic";
 
-export const needsInitialization = (repository: Repository) =>
-	repository.provisioningId !== null &&
-	!repository.config.isExistingRepository &&
-	repository.status === "unknown" &&
-	repository.lastChecked === null;
-
 const recordInitialization = (repository: Repository, error: string | null) =>
 	Effect.gen(function* () {
 		const now = Date.now();
@@ -53,9 +47,15 @@ const initializeRepository = (candidate: Repository) =>
 				})
 				.sync(),
 		);
-		if (!repository || !needsInitialization(repository)) return "done";
+		if (repository?.status !== "pendingInitialization") return "done";
 
 		return yield* withRepositoryRestic(repository, (ops) => ops.init()).pipe(
+			Effect.onInterrupt(() =>
+				recordInitialization(
+					repository,
+					"Repository initialization was interrupted. Verify the repository before retrying.",
+				).pipe(Effect.orDie),
+			),
 			Effect.catchDefect(Effect.fail),
 			Effect.matchEffect({
 				onFailure: (cause) => {
@@ -80,7 +80,7 @@ export const startRepositoryInitialization = (
 ) =>
 	Effect.gen(function* () {
 		for (const repository of provisioned) {
-			if (!needsInitialization(repository)) continue;
+			if (repository.status !== "pendingInitialization") continue;
 			const initialize = initializeRepository(repository);
 			if (hasServerAccess(repository)) {
 				yield* initialize;

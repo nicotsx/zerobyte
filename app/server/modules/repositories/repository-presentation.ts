@@ -33,7 +33,7 @@ export const presentRepositories = async (repositories: readonly Repository[]): 
 		agentName: repository.agentId === LOCAL_AGENT_ID ? null : (agentNames.get(repository.agentId) ?? null),
 		config: redactRepositoryConfig(repository.config),
 		compressionMode: repository.compressionMode,
-		status: repository.status,
+		status: repository.status === "pendingInitialization" ? "unknown" : repository.status,
 		lastChecked: repository.lastChecked,
 		lastError: repository.lastError,
 		doctorResult: repository.doctorResult,

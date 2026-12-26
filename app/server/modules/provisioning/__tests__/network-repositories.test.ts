@@ -104,7 +104,7 @@ test("a failed provisioning read leaves earlier pending repositories untouched",
 	await startInitialization(path);
 	expect(dispatch).not.toHaveBeenCalled();
 	expect(await db.query.repositoriesTable.findFirst({ where: { organizationId } })).toMatchObject({
-		status: "unknown",
+		status: "pendingInitialization",
 		lastChecked: null,
 	});
 });
@@ -221,7 +221,7 @@ test("losing readiness before selection releases the lock and waits for another 
 	await startInitialization(path, waitForRepositoryAgent);
 	await vi.waitFor(() => expect(waitForRepositoryAgent).toHaveBeenCalledTimes(2));
 	const repository = await db.query.repositoriesTable.findFirst({ where: { organizationId } });
-	expect(repository).toMatchObject({ status: "unknown", lastChecked: null, lastError: null });
+	expect(repository).toMatchObject({ status: "pendingInitialization", lastChecked: null, lastError: null });
 	if (!repository) throw new Error("Expected pending repository");
 	expect(repoMutex.isLocked(repository.id)).toBe(false);
 	expect(dispatch).not.toHaveBeenCalled();
@@ -288,7 +288,7 @@ test("an unavailable built-in disk is not left waiting for a remote connection",
 	});
 });
 
-test("stopping provisioning interrupts initialization and releases the repository lock", async () => {
+test("stopping during initialization releases the lock without replaying the command on restart", async () => {
 	const { organizationId } = await createTestSession();
 	const { agent } = await agentsService.createRemoteAgent(organizationId, "Archive");
 	const path = await createProvisioningFile(organizationId, agent.id);
@@ -309,7 +309,13 @@ test("stopping provisioning interrupts initialization and releases the repositor
 	expect(interrupted).toHaveBeenCalledOnce();
 	expect(repoMutex.isLocked(repository.id)).toBe(false);
 	expect(await db.query.repositoriesTable.findFirst({ where: { organizationId } })).toMatchObject({
-		status: "unknown",
-		lastChecked: null,
+		status: "error",
+		lastChecked: expect.any(Number),
+		lastError: expect.stringContaining("interrupted"),
 	});
+	await startInitialization(
+		path,
+		vi.fn(() => Effect.succeed(true)),
+	);
+	expect(command).toHaveBeenCalledOnce();
 });

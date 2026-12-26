@@ -199,7 +199,7 @@ const resolveProvisionedAccess = (repository: ProvisionedRepository, existing?: 
 const syncProvisionedRepositories = async (
 	repositories: ProvisionedRepository[],
 	sources: SourcePlacement[],
-	onSynced?: (repository: Repository) => void,
+	pending: Repository[],
 ) => {
 	const existingRepositories = await db.query.repositoriesTable.findMany({
 		...repositoryWithAccess,
@@ -243,7 +243,14 @@ const syncProvisionedRepositories = async (
 			const row = existing
 				? tx
 						.update(repositoriesTable)
-						.set({ ...values, updatedAt: Date.now() })
+						.set({
+							...values,
+							updatedAt: Date.now(),
+							status:
+								existing.status === "pendingInitialization" && repository.config.isExistingRepository
+									? "unknown"
+									: undefined,
+						})
 						.where(eq(repositoriesTable.id, existing.id))
 						.returning()
 						.get()
@@ -254,7 +261,7 @@ const syncProvisionedRepositories = async (
 							id: Bun.randomUUIDv7(),
 							provisioningId,
 							shortId: generateShortId(),
-							status: "unknown",
+							status: repository.config.isExistingRepository ? "unknown" : "pendingInitialization",
 						})
 						.returning()
 						.get();
@@ -264,7 +271,7 @@ const syncProvisionedRepositories = async (
 			});
 			return { ...row, allowedAgentIds };
 		});
-		onSynced?.(saved);
+		if (saved.status === "pendingInitialization") pending.push(saved);
 	}
 };
 
@@ -322,10 +329,7 @@ const syncProvisionedVolumes = async (volumes: ProvisionedVolume[]) => {
 	}
 };
 
-export const syncProvisionedResources = async (
-	filePath?: string,
-	onRepositorySynced?: (repository: Repository) => void,
-) => {
+export const syncProvisionedResources = async (filePath?: string, pending: Repository[] = []) => {
 	if (!filePath) {
 		return;
 	}
@@ -351,7 +355,7 @@ export const syncProvisionedResources = async (
 		}
 	}
 
-	await syncProvisionedRepositories(resources.repositories, sources, onRepositorySynced);
+	await syncProvisionedRepositories(resources.repositories, sources, pending);
 	await syncProvisionedVolumes(resources.volumes);
 
 	logger.info(
@@ -360,9 +364,9 @@ export const syncProvisionedResources = async (
 };
 
 export const syncStartupResources = async (filePath?: string) => {
-	const provisioned: Repository[] = [];
-	await syncProvisionedResources(filePath, (repo) => provisioned.push(repo)).catch((error) => {
+	const pending: Repository[] = [];
+	await syncProvisionedResources(filePath, pending).catch((error) => {
 		logger.error(`Provisioning sync failed: ${toMessage(error)}`);
 	});
-	return provisioned;
+	return pending;
 };

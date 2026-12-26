@@ -25,6 +25,7 @@ import { cache, cacheKeys } from "~/server/utils/cache";
 import { ResticError } from "@zerobyte/core/restic/server";
 import { repoMutex } from "~/server/core/repository-mutex";
 import { taskStore } from "~/server/modules/tasks/tasks.store";
+import { commands } from "../commands";
 import { repositoriesService } from "../repositories.service";
 
 useBuiltinRepositoryAgent();
@@ -238,7 +239,7 @@ describe("repositoriesService.createRepository", () => {
 test("Doctor leaves a pending provisioned repository available for initialization", async () => {
 	const repository = await createTestRepository(session.organizationId, {
 		provisioningId: randomUUID(),
-		status: "unknown",
+		status: "pendingInitialization",
 	});
 	await expect(
 		withContext({ organizationId: session.organizationId, userId: session.user.id }, () =>
@@ -248,11 +249,33 @@ test("Doctor leaves a pending provisioned repository available for initializatio
 	expect(await db.query.repositoriesTable.findFirst({ where: { id: repository.id } })).toEqual(repository);
 });
 
+test("Doctor can run after editing an initialized provisioned repository", async ({ onTestFinished }) => {
+	const repository = await createTestRepository(session.organizationId, {
+		provisioningId: randomUUID(),
+		type: "rclone",
+		config: { backend: "rclone", remote: "archive", path: "original" },
+		lastChecked: Date.now(),
+	});
+	const doctor = vi
+		.spyOn(commands, "createDoctor")
+		.mockReturnValue({ start: () => ({ taskId: randomUUID(), status: "started" }) });
+	onTestFinished(() => {
+		doctor.mockRestore();
+	});
+	await withContext({ organizationId: session.organizationId, userId: session.user.id }, async () => {
+		const { repository: edited } = await repositoriesService.updateRepository(repository.shortId, {
+			config: { backend: "rclone", remote: "archive", path: "changed" },
+		});
+		expect(edited).toMatchObject({ status: "unknown", lastChecked: null });
+		await expect(repositoriesService.startDoctor(repository.shortId)).resolves.toMatchObject({ status: "started" });
+	});
+});
+
 describe("repositoriesService.updateRepository", () => {
 	test("a configuration edit waits for initialization and rejects a stale update", async () => {
 		const repository = await createTestRepository(session.organizationId, {
 			provisioningId: randomUUID(),
-			status: "unknown",
+			status: "pendingInitialization",
 			type: "rest",
 			config: { backend: "rest", url: "https://old.test" },
 		});
@@ -361,6 +384,42 @@ describe("repositoriesService.checkHealth", () => {
 	afterEach(() => {
 		vi.restoreAllMocks();
 	});
+
+	test.each(["checkHealth", "startDoctor"] as const)(
+		"%s uses the configuration committed before it gets the lock",
+		async (operation) => {
+			vi.spyOn(restic, "unlock").mockReturnValue(Effect.succeed({ success: true, message: "Unlocked" }));
+			const repository = await createTestRepository(session.organizationId);
+			const check = vi
+				.spyOn(restic, "check")
+				.mockReturnValue(Effect.succeed({ success: true, hasErrors: false, output: "", error: null }));
+			const release = await repoMutex.acquireExclusive(repository.id, "changeRepositoryConfig");
+			const started = withContext({ organizationId: session.organizationId, userId: session.user.id }, () =>
+				repositoriesService[operation](repository.shortId),
+			);
+			const config = { backend: "local", path: "/tmp/updated" } as const;
+			try {
+				await vi.waitFor(async () =>
+					expect(
+						await db.query.repositoryLockWaitersTable.findFirst({ where: { repositoryId: repository.id } }),
+					).toBeDefined(),
+				);
+				await db
+					.update(repositoriesTable)
+					.set({ config, status: "unknown", updatedAt: repository.updatedAt + 1 })
+					.where(eq(repositoriesTable.id, repository.id));
+			} finally {
+				release();
+			}
+			await started;
+			await vi.waitFor(async () =>
+				expect((await db.query.repositoriesTable.findFirst({ where: { id: repository.id } }))?.status).toBe(
+					"healthy",
+				),
+			);
+			expect(check.mock.calls[0]?.[0]).toMatchObject(config);
+		},
+	);
 
 	test("allows manual health checks for repositories opted out of scheduled checks", async () => {
 		const repository = await createTestRepository(session.organizationId, { autoCheckEnabled: false });
