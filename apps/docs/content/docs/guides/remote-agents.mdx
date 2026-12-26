@@ -134,6 +134,20 @@ In **Sources**, create a source and choose **Another machine**. Select your conn
 
 Save the source, then create a backup job using it. Choose a repository that the remote machine can reach and set your schedule. Server-local and rclone repositories rely on paths or configuration on the Zerobyte server. A remote source can use a network repository or a local disk on its own machine.
 
+### Share a network repository across machines
+
+Create an S3, R2, Google Cloud Storage, Azure, REST or SFTP repository once. Select it in each backup job. Each source sends its backups directly to storage.
+
+Under **Repository access**, organization owners and administrators can choose which machines may back up, restore, browse snapshots and run maintenance. The server and all enrolled machines in the organization start checked. Clear any machine you do not trust with the repository password and storage credentials. The form hides this section when there are no other machines to choose from.
+
+Upgrading gives existing network repositories access from the server and all currently enrolled machines in their organization.
+
+To change access, edit the repository. Keep at least one machine selected for each repository.
+
+Removing access prevents future operations on that machine, including scheduled backups. Rotate credentials separately if the machine should no longer be able to use credentials it already received.
+
+Zerobyte prefers the built-in agent for repository initialization, browsing and maintenance when it has access. Otherwise it selects an authorized online agent with an updated version and an HTTPS connection. Each selected machine must be able to reach the storage endpoint. If none is available, reconnect an authorized machine. Browser downloads and the Dev Panel require server access. Rclone repositories always use the server's configuration.
+
 ### Store a repository on the agent
 
 **Upgrade note** — Update the server and all agents together. This release uses agent protocol 3. Agents using earlier versions cannot connect until updated. Existing local repositories stay on the server.
@@ -147,7 +161,7 @@ Create a local repository, select that machine and choose a folder within the ap
 
 ### Mirror an agent repository
 
-In the backup job, add a mirror on S3, R2, Google Cloud Storage, Azure, REST or SFTP. The agent copies snapshots directly to that repository. Both the agent and the server need network access to the destination. The server checks which snapshots are missing and applies the retention policy. Server-local, rclone and other agent disks cannot receive these copies.
+In the backup job, add a mirror on S3, R2, Google Cloud Storage, Azure, REST or SFTP. The agent copies snapshots directly to that repository. The machine running the copy must have access to both repositories and be able to reach both storage endpoints. Zerobyte runs retention on a machine authorized for the destination. Server-local, rclone and other agent disks cannot receive these copies.
 
 **Trust the source machine before adding a mirror.** It receives the destination credentials and repository password for the copy. Use credentials scoped to the mirror. Mirroring requires an updated agent connected to the controller over HTTPS. Remove existing mirrors before switching the primary repository to another machine, then explicitly add the mirrors again. Copies use the repository bandwidth settings. Custom backup flags stay with the backup.
 

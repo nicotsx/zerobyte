@@ -1,4 +1,4 @@
-import { repositoryWithAccess, replaceRepositoryAccess } from "~/server/db/repository-access";
+import { repositoryWithAccess } from "~/server/db/repository-access";
 import { useBuiltinRepositoryAgent } from "~/test/helpers/repository-agent";
 import waitForExpect from "wait-for-expect";
 import { repoMutex } from "~/server/core/repository-mutex";
@@ -11,7 +11,7 @@ import { restic } from "~/server/core/restic";
 import { repositorySecrets } from "~/server/core/repository-secrets";
 import { withContext } from "~/server/core/request-context";
 import { db } from "~/server/db/db";
-import { agentsTable, repositoriesTable } from "~/server/db/schema";
+import { agentsTable, member, repositoriesTable } from "~/server/db/schema";
 import { agentManager } from "~/server/modules/agents/agents-manager";
 import { agentsService } from "~/server/modules/agents/agents.service";
 import { generateShortId } from "~/server/utils/id";
@@ -224,6 +224,16 @@ describe("agent-owned repositories", () => {
 			callback,
 		);
 
+	const adminRequest = () => ({
+		grant: {
+			kind: "session" as const,
+			token: session.session.token,
+			userId: session.user.id,
+			organizationId: session.organizationId,
+			authSource: "browser-session" as const,
+		},
+	});
+
 	const createNetworkAgent = async (name: string) => {
 		const { agent, token } = await agentsService.createRemoteAgent(session.organizationId, name);
 		await agentsService.exchangeEnrollmentToken(token);
@@ -240,7 +250,12 @@ describe("agent-owned repositories", () => {
 			.spyOn(agentManager, "runResticCommand")
 			.mockReturnValueOnce(Effect.succeed({ success: true, error: null }))
 			.mockReturnValue(Effect.succeed([]));
-		const { repository } = await asAdmin(() => repositoriesService.createRepository("Network", networkConfig));
+		const { repository } = await asAdmin(() =>
+			repositoriesService.createRepository("Network", networkConfig, undefined, undefined, undefined, {
+				...adminRequest(),
+				allowedAgentIds: [first.id, LOCAL_AGENT_ID, second.id],
+			}),
+		);
 		const saved = await db.query.repositoriesTable.findFirst({
 			...repositoryWithAccess,
 			where: { id: repository.id },
@@ -258,6 +273,181 @@ describe("agent-owned repositories", () => {
 		expect(dispatch.mock.calls.map(([id]) => id)).toEqual([LOCAL_AGENT_ID, first.id, second.id]);
 	});
 
+	test("new enrollment does not extend existing access and stale commands cannot use removed grants", async () => {
+		const first = await createNetworkAgent("Initial");
+		const dispatch = vi
+			.spyOn(agentManager, "runResticCommand")
+			.mockReturnValue(Effect.succeed({ success: true, error: null }));
+		const { repository } = await asAdmin(() =>
+			repositoriesService.createRepository(
+				"Network",
+				networkConfig,
+				undefined,
+				undefined,
+				undefined,
+				adminRequest(),
+			),
+		);
+		const readRepository = () =>
+			db.query.repositoriesTable.findFirst({
+				...repositoryWithAccess,
+				where: { id: repository.id },
+			});
+		const original = await readRepository();
+		if (!original) throw new Error("Missing repository");
+		const second = await createNetworkAgent("Later");
+		expect(original.allowedAgentIds).toContain(first.id);
+		expect((await readRepository())?.allowedAgentIds).toEqual(original.allowedAgentIds);
+		await asAdmin(() =>
+			repositoriesService.updateRepository(original.shortId, { allowedAgentIds: [second.id] }, adminRequest()),
+		);
+		dispatch.mockClear();
+		await expect(Effect.runPromise(withRepositoryRestic(original, (ops) => ops.snapshots()))).rejects.toThrow(
+			"access changed",
+		);
+		await expect(asAdmin(() => repositoriesService.dumpSnapshot(original.shortId, "snapshot"))).rejects.toThrow(
+			"without server access",
+		);
+		expect(dispatch).not.toHaveBeenCalled();
+	});
+
+	test("rejects a pending grant after credentials rotate without changing access", async () => {
+		const machine = await createNetworkAgent("NAS");
+		const repository = await createTestRepository({
+			organizationId: session.organizationId,
+			type: "rest",
+			config: networkConfig,
+		});
+		const expected = { expectedUpdatedAt: repository.updatedAt, expectedAgentIds: [LOCAL_AGENT_ID] };
+		await asAdmin(() =>
+			repositoriesService.updateRepository(repository.shortId, {
+				...expected,
+				config: { ...networkConfig, username: "backup", password: "replacement" },
+			}),
+		);
+
+		await expect(
+			asAdmin(() =>
+				repositoriesService.updateRepository(
+					repository.shortId,
+					{
+						...expected,
+						allowedAgentIds: [LOCAL_AGENT_ID, machine.id],
+					},
+					adminRequest(),
+				),
+			),
+		).rejects.toThrow("The repository changed");
+		const saved = await db.query.repositoriesTable.findFirst({
+			...repositoryWithAccess,
+			where: { id: repository.id },
+		});
+		expect(saved?.allowedAgentIds).toEqual([LOCAL_AGENT_ID]);
+	});
+
+	test("access-only updates preserve stored settings without normalizing them", async () => {
+		const machine = await createNetworkAgent("NAS");
+		const repository = await createTestRepository({
+			organizationId: session.organizationId,
+			type: "rest",
+			config: networkConfig,
+			uploadLimitValue: 12,
+			autoCheckEnabled: false,
+			compressionMode: null,
+		});
+		await asAdmin(() =>
+			repositoriesService.updateRepository(
+				repository.shortId,
+				{
+					expectedUpdatedAt: repository.updatedAt,
+					allowedAgentIds: [machine.id],
+				},
+				adminRequest(),
+			),
+		);
+
+		const saved = await db.query.repositoriesTable.findFirst({
+			...repositoryWithAccess,
+			where: { id: repository.id },
+		});
+		expect(saved).toMatchObject({ ...repository, allowedAgentIds: [machine.id], updatedAt: expect.any(Number) });
+		expect(saved?.updatedAt).toBeGreaterThan(repository.updatedAt);
+	});
+
+	test("rejects new credentials if another editor changed who can receive them", async () => {
+		const machine = await createNetworkAgent("NAS");
+		const repository = await createTestRepository({
+			organizationId: session.organizationId,
+			type: "rest",
+			config: networkConfig,
+			allowedAgentIds: [LOCAL_AGENT_ID, machine.id],
+		});
+
+		await expect(
+			asAdmin(() =>
+				repositoriesService.updateRepository(repository.shortId, {
+					expectedAgentIds: [LOCAL_AGENT_ID],
+					config: { ...networkConfig, username: "backup", password: "replacement" },
+				}),
+			),
+		).rejects.toThrow("Repository access changed");
+	});
+
+	test("rechecks the administrator role before granting a remote machine access on creation", async () => {
+		const machine = await createNetworkAgent("NAS");
+		const request = { ...adminRequest(), allowedAgentIds: [machine.id] };
+		vi.spyOn(agentManager, "isAgentReady").mockReturnValue(true);
+		const dispatch = vi.spyOn(agentManager, "runResticCommand");
+		const membership = eq(member.userId, session.user.id);
+		await db.update(member).set({ role: "member" }).where(membership);
+		try {
+			await expect(
+				asAdmin(() =>
+					repositoriesService.createRepository(
+						"Demoted",
+						networkConfig,
+						undefined,
+						undefined,
+						undefined,
+						request,
+					),
+				),
+			).rejects.toThrow("Forbidden");
+			expect(
+				await db.query.repositoriesTable.findFirst({
+					where: { organizationId: session.organizationId, name: "Demoted" },
+				}),
+			).toBeUndefined();
+			expect(dispatch).not.toHaveBeenCalled();
+		} finally {
+			await db.update(member).set({ role: "owner" }).where(membership);
+		}
+	});
+
+	test("rejects unauthorized, empty, foreign, duplicate and revoked grants before dispatch", async () => {
+		const dispatch = vi.spyOn(agentManager, "runResticCommand");
+		const create = (ids: string[]) =>
+			repositoriesService.createRepository("Network", networkConfig, undefined, undefined, undefined, {
+				...adminRequest(),
+				allowedAgentIds: ids,
+			});
+		const foreign = await createMachine((await createTestSession()).organizationId, "Other");
+		const machine = await createNetworkAgent("First");
+		await expect(inOrganization(() => create([machine.id]))).rejects.toThrow("cannot change");
+		await expect(asAdmin(() => create([foreign.id]))).rejects.toThrow("Machine not found");
+		await expect(asAdmin(() => create([]))).rejects.toThrow("at least one");
+		await expect(asAdmin(() => create([machine.id, machine.id]))).rejects.toThrow("Duplicate");
+		await agentsService.revokeRemoteAgentToken(session.organizationId, machine.id);
+		await expect(asAdmin(() => create([machine.id]))).rejects.toThrow("revoked");
+		const disk = await createTestRepository({ organizationId: session.organizationId });
+		await expect(
+			asAdmin(() =>
+				repositoriesService.updateRepository(disk.shortId, { allowedAgentIds: ["local"] }, adminRequest()),
+			),
+		).rejects.toThrow("Only network");
+		expect(dispatch).not.toHaveBeenCalled();
+	});
+
 	test("a mirror copy uses only the intersection and rechecks both grants", async () => {
 		const first = await createNetworkAgent("Primary");
 		const both = await createNetworkAgent("Both");
@@ -271,7 +461,9 @@ describe("agent-owned repositories", () => {
 			both.id,
 			expect.objectContaining({ command: expect.objectContaining({ name: "restic.copy" }) }),
 		);
-		db.transaction((tx) => replaceRepositoryAccess(tx, mirror, [first.id]));
+		await asAdmin(() =>
+			repositoriesService.updateRepository(mirror.shortId, { allowedAgentIds: [first.id] }, adminRequest()),
+		);
 		await expect(Effect.runPromise(copy)).rejects.toThrow("access changed");
 		expect(dispatch).toHaveBeenCalledTimes(1);
 	});

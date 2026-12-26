@@ -1033,6 +1033,7 @@ export type ListSourceMachinesResponses = {
      * Source machines
      */
     200: Array<{
+        pendingEnrollment?: boolean;
         id: string;
         name: string;
         status: 'offline' | 'connecting' | 'online' | 'degraded';
@@ -1821,6 +1822,7 @@ export type CreateRepositoryData = {
     body: {
         name: string;
         agentId?: string;
+        allowedAgentIds?: Array<string>;
         compressionMode?: 'off' | 'auto' | 'max';
         autoCheckEnabled?: boolean;
         config: {
@@ -2265,6 +2267,9 @@ export type GetRepositoryResponse = GetRepositoryResponses[keyof GetRepositoryRe
 
 export type UpdateRepositoryData = {
     body?: {
+        expectedUpdatedAt?: number;
+        expectedAgentIds?: Array<string>;
+        allowedAgentIds?: Array<string>;
         name?: string;
         compressionMode?: 'off' | 'auto' | 'max';
         autoCheckEnabled?: boolean;

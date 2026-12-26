@@ -1,6 +1,7 @@
 type MachineState = { status: "offline" | "connecting" | "online" | "degraded"; revokedAt: number | null };
 
-export const getMachineStatus = (machine: MachineState) => (machine.revokedAt !== null ? "revoked" : machine.status);
+export const getMachineStatus = (machine: MachineState): MachineState["status"] | "revoked" =>
+	machine.revokedAt !== null ? "revoked" : machine.status;
 
 export const machineStatusLabels = {
 	online: "Online",

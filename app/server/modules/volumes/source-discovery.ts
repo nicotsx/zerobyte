@@ -27,6 +27,7 @@ export const listSourceMachines = async (organizationId: string): Promise<Source
 		status: agent.status,
 		lastSeenAt: agent.lastSeenAt,
 		revokedAt: agent.revokedAt,
+		pendingEnrollment: agent.enrollmentExpiresAt !== null,
 		trustedRoots: presentAgentCapabilities(agent.capabilities).trustedRoots,
 	}));
 };

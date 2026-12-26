@@ -1,12 +1,6 @@
 import { and, eq } from "drizzle-orm";
 import { Effect } from "effect";
-import {
-	ConflictError,
-	ForbiddenError,
-	NotFoundError,
-	ServiceUnavailableError,
-	UnauthorizedError,
-} from "http-errors-enhanced";
+import { ConflictError, NotFoundError, ServiceUnavailableError, UnauthorizedError } from "http-errors-enhanced";
 import type { AgentMaintenanceRequest, AgentMaintenanceResponse } from "@zerobyte/contracts/agent-maintenance";
 import type { AgentReleaseManifest } from "@zerobyte/contracts/agent-release";
 import { db } from "~/server/db/db";
@@ -20,9 +14,8 @@ import {
 	presentMaintenanceUpdate,
 	transitionAgentUpdate,
 } from "./agent-update-state";
-import { evaluatePermission } from "~/lib/permission-policy";
-import { getInstanceFeatures } from "~/server/lib/permission-service";
-import { getCurrentAuthorizationMembership, type AuthorizationGrant } from "../auth/authorization-grant";
+import { assertCanManageAgents } from "./agent-authorization";
+import type { AuthorizationGrant } from "../auth/authorization-grant";
 import type { AgentIdentity } from "./helpers/tokens";
 import { getAgentRuntimeState } from "./helpers/runtime-state";
 
@@ -75,15 +68,7 @@ const requestUpdate = (grant: AuthorizationGrant, agentId: string, targetTag: st
 			try: () =>
 				db.transaction(
 					(tx) => {
-						const membership = getCurrentAuthorizationMembership(grant, tx);
-						if (!membership) throw new UnauthorizedError("Invalid or expired session");
-
-						const permission = evaluatePermission("agents.manage", {
-							orgRole: membership.role,
-							authSource: grant.kind === "api-key" ? "api-key" : grant.authSource,
-							features: getInstanceFeatures(),
-						});
-						if (!permission.allowed) throw new ForbiddenError("Forbidden");
+						assertCanManageAgents(grant, tx);
 
 						const agent = tx.select().from(agentsTable).where(scope).get();
 						if (!agent) throw new NotFoundError("Remote agent not found");

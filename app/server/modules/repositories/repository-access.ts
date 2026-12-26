@@ -1,5 +1,5 @@
 import { repositoryWithAccess } from "~/server/db/repository-access";
-import { ConflictError, ForbiddenError } from "http-errors-enhanced";
+import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from "http-errors-enhanced";
 import { isSharedRepositoryBackend, repositoryAgentIds } from "@zerobyte/contracts/backup-context";
 import { and, eq } from "drizzle-orm";
 import { repositoriesTable, repositoryAgentAccessTable as access, type Repository } from "~/server/db/schema";
@@ -9,7 +9,18 @@ import { can } from "~/server/core/request-context";
 import { db } from "~/server/db/db";
 import { LOCAL_AGENT_ID } from "../agents/constants";
 
-export const defaultRepositoryAccess = (organizationId: string, backend: RepositoryBackend, agentId: string) => {
+export const initialRepositoryAccess = (
+	organizationId: string,
+	backend: RepositoryBackend,
+	agentId: string,
+	requested?: string[],
+) => {
+	if (requested) {
+		assertAccessPermission();
+		validateRepositoryAccess(organizationId, backend, requested);
+		return requested;
+	}
+
 	if (!isSharedRepositoryBackend(backend) || !can("agents.manage")) return [agentId];
 	return enrolledRepositoryAgents(organizationId);
 };
@@ -65,4 +76,42 @@ export const assertAgentAccess = (repository: Repository, agentId: string) => {
 		)
 		.get();
 	if (!grant) throw new ConflictError("Repository access changed. Reload and try again.");
+};
+
+export const validateRepositoryAccess = (
+	organizationId: string,
+	backend: RepositoryBackend,
+	ids: string[],
+	existing: readonly string[] = [],
+	reader: Pick<typeof db, "query"> = db,
+) => {
+	if (!isSharedRepositoryBackend(backend)) throw new BadRequestError("Only network repositories can share access.");
+	if (!ids.length) throw new BadRequestError("Allow at least one machine to access this repository.");
+	if (new Set(ids).size !== ids.length) throw new BadRequestError("Duplicate machine in repository access.");
+
+	const remote = ids.filter((id) => id !== LOCAL_AGENT_ID);
+	if (!remote.length) return;
+
+	const agents = reader.query.agentsTable
+		.findMany({
+			where: { organizationId, kind: "remote", id: { in: remote } },
+			columns: { id: true, revokedAt: true },
+		})
+		.sync();
+	if (agents.length !== remote.length) throw new NotFoundError("Machine not found");
+	if (agents.some((agent) => agent.revokedAt !== null && !existing.includes(agent.id))) {
+		throw new BadRequestError("Cannot grant access to a revoked machine.");
+	}
+};
+
+export const assertAccessPermission = () => {
+	if (!can("agents.manage")) throw new ForbiddenError("You cannot change repository access.");
+};
+
+type AccessRepository = Pick<Repository, "id" | "organizationId" | "type" | "provisioningId" | "allowedAgentIds">;
+
+export const validateAccessUpdate = (reader: Pick<typeof db, "query">, repository: AccessRepository, ids: string[]) => {
+	if (repository.provisioningId) throw new BadRequestError("Change repository access in provisioning.");
+	const current = repository.allowedAgentIds;
+	validateRepositoryAccess(repository.organizationId, repository.type, ids, current, reader);
 };
