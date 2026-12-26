@@ -208,7 +208,12 @@ function OrganizationMachines({ organizationId }: { organizationId: string }) {
 			</SettingsSection>
 
 			{access && (
-				<MachineRepositoryDialog {...access} returnFocusRef={returnFocusRef} onClose={() => setAccess(null)} />
+				<MachineRepositoryDialog
+					{...access}
+					returnFocusRef={returnFocusRef}
+					getFallbackFocus={() => connectButtonRef.current}
+					onClose={() => setAccess(null)}
+				/>
 			)}
 			{update.dialog && <ConfirmActionDialog {...update.dialog} />}
 

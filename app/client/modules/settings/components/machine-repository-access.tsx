@@ -75,11 +75,13 @@ export function MachineRepositoryDialog({
 	machine,
 	repositories,
 	returnFocusRef,
+	getFallbackFocus,
 	onClose,
 }: {
 	machine: Machine;
 	repositories: Repository[];
 	returnFocusRef: RefObject<HTMLElement | null>;
+	getFallbackFocus: () => HTMLElement | null;
 	onClose: () => void;
 }) {
 	const initial = repositories.filter((repo) => repo.allowedAgentIds.includes(machine.id)).map((repo) => repo.id);
@@ -102,6 +104,8 @@ export function MachineRepositoryDialog({
 				if (!open) onClose();
 			}}
 			returnFocusRef={returnFocusRef}
+			getFallbackFocus={getFallbackFocus}
+			lockDismissal={mutation.isPending}
 			confirmLabel="Save access"
 			variant="primary"
 			pending={mutation.isPending}

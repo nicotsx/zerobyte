@@ -730,3 +730,39 @@ test("edits only the selected machine's grants and protects the last machine", a
 	await waitFor(() => expect(submitted).toEqual({ grant: ["b"], revoke: ["a"] }));
 	await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
 });
+
+test("repository access stays open during save and restores focus if the machine disappears", async () => {
+	const save = Promise.withResolvers<void>();
+	let agents = [localAgent, createAgent()];
+	server.use(
+		http.get("/api/v1/agents", () => HttpResponse.json(agents)),
+		http.get("/api/v1/repositories", () =>
+			HttpResponse.json([{ id: "a", name: "Offsite", type: "s3", allowedAgentIds: ["local"] }]),
+		),
+		http.patch("/api/v1/agents/agent-remote/repositories", async () => {
+			await save.promise;
+			return HttpResponse.json({ success: true });
+		}),
+	);
+
+	const { queryClient } = render(<MachinesSection organizationId="org-one" />);
+	await userEvent.click(await screen.findByRole("button", { name: "Actions for Archive node" }));
+	await userEvent.click(await screen.findByRole("menuitem", { name: "Repository access" }));
+	const dialog = await screen.findByRole("alertdialog");
+	await userEvent.click(within(dialog).getByRole("checkbox", { name: /Offsite/ }));
+	await userEvent.click(within(dialog).getByRole("button", { name: "Save access" }));
+	try {
+		await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+		await userEvent.keyboard("{Escape}");
+		expect(screen.queryByRole("alertdialog")).toBe(dialog);
+
+		agents = [localAgent];
+		await queryClient.refetchQueries(agentsOptions);
+		await screen.findByText(/No remote machines yet/);
+	} finally {
+		save.resolve();
+	}
+
+	await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+	await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("link", { name: "Connect machine" })));
+});
