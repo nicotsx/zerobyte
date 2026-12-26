@@ -1,6 +1,6 @@
 import { BadRequestError, ServiceUnavailableError } from "http-errors-enhanced";
 import { normalizeTrustedSourceRelativePath } from "@zerobyte/contracts/volumes";
-import { isAgentDisk, hasServerAccess } from "@zerobyte/contracts/backup-context";
+import { isAgentDisk } from "@zerobyte/contracts/backup-context";
 import { Result } from "effect";
 import { allowsRestore, restoreRoots } from "~/server/execution/machine-permissions";
 import { getExecutionPlanner, type AgentTarget } from "~/server/execution/planner";
@@ -221,7 +221,7 @@ export const getSnapshotRestorePlan = async (repository: RestoreRepository, snap
 	const source = await resolveSource(repository, snapshot, schedules);
 	return {
 		queryBasePath: getRestoreBrowsePath(snapshot.paths),
-		...(hasServerAccess(repository)
+		...(getExecutionPlanner().hasLocalAccess(repository)
 			? serverLocations(schedules, snapshot.paths)
 			: {
 					displayBasePath: null,

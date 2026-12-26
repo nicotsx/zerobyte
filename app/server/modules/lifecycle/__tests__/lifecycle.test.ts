@@ -5,10 +5,10 @@ import { fromPartial } from "@total-typescript/shoehorn";
 import { config } from "../../../core/config";
 import { Scheduler, type Job } from "../../../core/scheduler";
 import { VolumeHost, getVolumeHost } from "../../volumes/volume-host/service";
-import { ExecutionPlanner } from "~/server/execution/planner";
+import { deploymentLayer } from "~/server/execution/planner";
 import { agentConnectionsLayer } from "../../agents/controller/layer";
 import { getStorageDiscovery, StorageDiscovery } from "../../system/storage-discovery/service";
-import { controllerPlanner } from "~/test/helpers/execution-planner";
+import { controllerPolicy } from "~/test/helpers/execution-planner";
 import { testStorageDiscovery } from "~/test/helpers/storage-discovery";
 import { bindApplicationContext } from "../../../runtime/application-context";
 import { initializeDatabase, startBackgroundWork } from "../shared";
@@ -88,7 +88,7 @@ test("controller deployment cannot start the standard runtime", async () => {
 
 test("shared jobs run without a local host and drain tracked work after connections close", async () => {
 	const services = Layer.merge(agentConnectionsLayer, Layer.succeed(StorageDiscovery, testStorageDiscovery)).pipe(
-		Layer.provideMerge(Layer.succeed(ExecutionPlanner, controllerPlanner)),
+		Layer.provideMerge(deploymentLayer(controllerPolicy)),
 	);
 	const scheduler = new Scheduler();
 	const pending = Promise.withResolvers<void>();

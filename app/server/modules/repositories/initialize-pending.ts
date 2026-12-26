@@ -1,5 +1,4 @@
 import { logger } from "@zerobyte/core/node";
-import { hasServerAccess } from "@zerobyte/contracts/backup-context";
 import { eq } from "drizzle-orm";
 import { Effect, Predicate, Result, Schedule } from "effect";
 import { ExecutionPlanner } from "~/server/execution/planner";
@@ -31,7 +30,7 @@ const recordInitialization = (repository: Repository, error: string | null) =>
 		return "done" as const;
 	});
 
-const initializeRepository = (candidate: Repository) =>
+const initializeRepository = (candidate: Repository, planner: ExecutionPlanner["Service"]) =>
 	Effect.gen(function* () {
 		yield* repoMutex.acquireExclusiveScoped(candidate.id, "provision");
 		const lookup = yield* Effect.try(() =>
@@ -66,7 +65,7 @@ const initializeRepository = (candidate: Repository) =>
 			Effect.catchDefect(Effect.fail),
 			Effect.matchEffect({
 				onFailure: (cause) => {
-					if (Predicate.isTagged(cause, "ResticNotDispatched") && !hasServerAccess(repository))
+					if (Predicate.isTagged(cause, "ResticNotDispatched") && !planner.hasLocalAccess(repository))
 						return Effect.succeed("wait" as const);
 					return recordInitialization(repository, toMessage(cause));
 				},
@@ -89,8 +88,8 @@ export const startRepositoryInitialization = (
 		const planner = yield* ExecutionPlanner;
 		for (const repository of provisioned) {
 			if (repository.status !== "pendingInitialization") continue;
-			const initialize = initializeRepository(repository);
-			if (hasServerAccess(repository)) {
+			const initialize = initializeRepository(repository, planner);
+			if (planner.hasLocalAccess(repository)) {
 				yield* initialize;
 				continue;
 			}

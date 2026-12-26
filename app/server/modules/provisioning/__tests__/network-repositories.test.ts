@@ -11,10 +11,13 @@ import { agentManager } from "~/server/modules/agents/agents-manager";
 import { agentsService } from "~/server/modules/agents/agents.service";
 import { startRepositoryInitialization } from "../../repositories/initialize-pending";
 import { ExecutionPlanner, getExecutionPlanner } from "~/server/execution/planner";
-import { withLocalOnlyDeployment } from "~/test/helpers/deployment";
+import { withLocalOnlyDeployment, withControllerDeployment, bindStandardDeployment } from "~/test/helpers/deployment";
 import { localOnlyPlanner } from "~/test/helpers/execution-planner";
 import { createTestSession } from "~/test/helpers/auth";
 import { provisionedResourcesSchema, syncProvisionedResources, syncStartupResources } from "../provisioning";
+import { config } from "~/server/core/config";
+import { executionCapabilities } from "~/server/execution/capabilities";
+import { createDeploymentPolicy } from "~/server/execution/deployment-policy";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -441,3 +444,58 @@ test("stopping during initialization releases the lock without replaying the com
 	);
 	expect(command).toHaveBeenCalledOnce();
 });
+
+test("controller provisioning defaults to enrolled remote machines only", async () => {
+	const { organizationId } = await createTestSession();
+	const { agent, token } = await agentsService.createRemoteAgent(organizationId, "NAS");
+	await agentsService.exchangeEnrollmentToken(token);
+	await agentsService.createRemoteAgent(organizationId, "Pending");
+	const path = await createProvisioningFile(organizationId);
+	await withControllerDeployment(() => syncProvisionedResources(path));
+	const saved = await db.query.repositoriesTable.findFirst({ ...repositoryWithAccess, where: { organizationId } });
+	expect(saved?.allowedAgentIds).toEqual([agent.id]);
+});
+
+test("an existing mixed grant waits for a remote agent in controller mode", async () => {
+	const { organizationId } = await createTestSession();
+	const { agent, token } = await agentsService.createRemoteAgent(organizationId, "NAS");
+	await agentsService.exchangeEnrollmentToken(token);
+	const path = await createProvisioningFile(organizationId);
+	await syncProvisionedResources(path);
+	const wait = vi.fn(() => Effect.succeed(false));
+	const dispatch = vi.spyOn(agentManager, "runResticCommand");
+	await withControllerDeployment(() => startInitialization(path, wait));
+	await vi.waitFor(() =>
+		expect(wait).toHaveBeenCalledWith([{ kind: "agent", organizationId, agentId: agent.id }], "rest"),
+	);
+	expect(dispatch).not.toHaveBeenCalled();
+	const saved = await db.query.repositoriesTable.findFirst({ ...repositoryWithAccess, where: { organizationId } });
+	expect(saved?.status).toBe("pendingInitialization");
+	expect(new Set(saved?.allowedAgentIds)).toEqual(new Set(["local", agent.id]));
+});
+
+test.each(["server", "desktop"] as const)(
+	"explicit provisioning can remove remote access while disabled on %s",
+	async (runtime) => {
+		const { organizationId } = await createTestSession();
+		const { agent, token } = await agentsService.createRemoteAgent(organizationId, "NAS");
+		await agentsService.exchangeEnrollmentToken(token);
+		const path = await createProvisioningFile(organizationId);
+		await syncProvisionedResources(path);
+		const read = () => db.query.repositoriesTable.findFirst({ ...repositoryWithAccess, where: { organizationId } });
+		expect((await read())?.allowedAgentIds).toContain(agent.id);
+
+		const local = createDeploymentPolicy(
+			executionCapabilities({
+				...config,
+				runtime,
+				flags: { ...config.flags, enableRemoteAgents: false },
+			}),
+		);
+		const localFile = await createProvisioningFile(organizationId, "local");
+		await bindStandardDeployment(local)(() => syncProvisionedResources(localFile));
+		expect((await read())?.allowedAgentIds).toEqual(["local"]);
+		await syncProvisionedResources(path);
+		expect((await read())?.allowedAgentIds).toEqual(["local"]);
+	},
+);

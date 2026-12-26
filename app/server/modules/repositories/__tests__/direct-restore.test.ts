@@ -24,6 +24,8 @@ import { createTestRepository } from "~/test/helpers/repository";
 import { createTestVolume } from "~/test/helpers/volume";
 import { encryptRepositoryConfig } from "../repository-config-secrets";
 import { repositoriesService } from "../repositories.service";
+import { getSnapshotRestorePlan, planRestoreDestination } from "../helpers/restore-plan";
+import { withControllerDeployment } from "~/test/helpers/deployment";
 
 useBuiltinRepositoryAgent();
 
@@ -247,6 +249,20 @@ test("follows repeated Restic tag changes only in the repository that recorded t
 		);
 		expect(plan.restore.sourceMachine).toMatchObject({ status: "available", id: agentId });
 	}
+});
+
+test("a dormant server grant never enables a local restore", async () => {
+	const { repository, fullSnapshotId, snapshotId, paths } = await setup();
+	await withControllerDeployment(async () => {
+		const plan = await getSnapshotRestorePlan(repository, {
+			id: fullSnapshotId,
+			short_id: snapshotId,
+			paths,
+			tags: [],
+		});
+		expect(plan.serverOriginalLocationUnavailableReason).toContain("does not have access");
+		expect(() => planRestoreDestination(repository, {})).toThrow("built-in agent is unavailable");
+	});
 });
 
 test("offers only the snapshot source and passes each original path to the agent", async () => {

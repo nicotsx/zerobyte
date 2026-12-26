@@ -1,5 +1,5 @@
 import { BUILT_IN_LOCAL_AGENT_ID } from "@zerobyte/contracts/backup-context";
-import { Context } from "effect";
+import { Context, Effect, Option } from "effect";
 import { currentApplicationContext } from "../runtime/application-context";
 import { placementRules } from "./placement";
 
@@ -33,3 +33,6 @@ export class DeploymentPolicy extends Context.Service<DeploymentPolicy, ReturnTy
 	"zerobyte/DeploymentPolicy",
 ) {}
 export const getDeploymentPolicy = () => Context.getUnsafe(currentApplicationContext(), DeploymentPolicy);
+export const deploymentPolicy = Effect.serviceOption(DeploymentPolicy).pipe(
+	Effect.map(Option.getOrElse(getDeploymentPolicy)),
+);

@@ -9,6 +9,7 @@ import {
 	initialRepositoryAccess,
 	validateAccessUpdate,
 } from "./repository-access";
+import { getDeploymentPolicy } from "~/server/execution/deployment-policy";
 import { getExecutionPlanner } from "~/server/execution/planner";
 import { requirePlan } from "~/server/execution/require-plan";
 import { normalizeRelativePath, validateTrustedRoot } from "../volumes/source-discovery";
@@ -585,7 +586,12 @@ const updateRepository = async (
 	if (updates.expectedUpdatedAt !== undefined && updates.expectedUpdatedAt !== existing.updatedAt) {
 		throw new ConflictError("The repository changed. Reload and try again.");
 	}
-	if (updates.expectedAgentIds) assertExpectedAccess(existing.allowedAgentIds, updates.expectedAgentIds);
+	if (updates.expectedAgentIds) {
+		assertExpectedAccess(
+			existing.allowedAgentIds.filter(getDeploymentPolicy().supportsMachine),
+			updates.expectedAgentIds,
+		);
+	}
 	const { allowedAgentIds } = updates;
 	if (!allowedAgentIds && !updates.config) return saveRepository(existing, updates);
 
@@ -673,8 +679,8 @@ const saveRepository = async (
 			if (access || updates.config) assertRepositoryAccessUnchanged(existing, tx);
 			if (access) {
 				assertCanManageAgents(access.grant, tx);
-				validateAccessUpdate(tx, existing, access.allowedAgentIds);
-				replaceRepositoryAccess(tx, existing, access.allowedAgentIds);
+				const grants = validateAccessUpdate(tx, existing, access.allowedAgentIds);
+				replaceRepositoryAccess(tx, existing, grants);
 			}
 			const row = tx
 				.update(repositoriesTable)

@@ -1,5 +1,6 @@
 import { assertEditableRepositoryAccess, lastMachineConflict } from "./repository-access";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { getDeploymentPolicy } from "~/server/execution/deployment-policy";
+import { and, eq, inArray, ne } from "drizzle-orm";
 import { BadRequestError, ConflictError, NotFoundError } from "http-errors-enhanced";
 import { repoMutex } from "~/server/core/repository-mutex";
 import { db } from "~/server/db/db";
@@ -69,14 +70,14 @@ export const assertMachineRemovableFromRepositories = (
 	}
 
 	const repositoryIds = assigned.map((row) => row.id);
-	const soleGrant = tx
-		.select({ id: access.repositoryId })
+	const remaining = tx
+		.select({ id: access.repositoryId, agentId: access.agentId })
 		.from(access)
-		.where(inArray(access.repositoryId, repositoryIds))
-		.groupBy(access.repositoryId)
-		.having(sql`count(*) = 1`)
-		.get();
-	if (soleGrant) throw lastMachineConflict();
+		.where(and(inArray(access.repositoryId, repositoryIds), ne(access.agentId, agentId)))
+		.all();
+	const { supportsMachine } = getDeploymentPolicy();
+	const covered = new Set(remaining.filter((row) => supportsMachine(row.agentId)).map((row) => row.id));
+	if (repositoryIds.some((id) => !covered.has(id))) throw lastMachineConflict();
 };
 
 export const changeAgentRepositories = async (
@@ -88,6 +89,8 @@ export const changeAgentRepositories = async (
 	const { organizationId } = authorization;
 	const ids = [...grant, ...revoke];
 	if (!ids.length) throw new BadRequestError("Select a repository to change.");
+	const { supportsMachine } = getDeploymentPolicy();
+	if (!supportsMachine(agentId)) throw new NotFoundError("Machine not found");
 	const removals = new Set(revoke);
 	const validate = (reader: Pick<typeof db, "query">) => {
 		const agent = reader.query.agentsTable
@@ -109,7 +112,7 @@ export const changeAgentRepositories = async (
 			const removing = removals.has(repository.id);
 			const hasAccess = current.includes(agentId);
 			if (removing !== hasAccess) throw new ConflictError("Repository access changed. Reload and try again.");
-			if (removing && current.length === 1) throw lastMachineConflict();
+			if (removing && !current.some((id) => id !== agentId && supportsMachine(id))) throw lastMachineConflict();
 		}
 		return repositories;
 	};

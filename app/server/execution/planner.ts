@@ -66,7 +66,8 @@ export const createExecutionPlanner = ({ eligible, capabilities }: DeploymentPol
 			return server(repo.organizationId);
 		});
 
-	return { backup, restore, repository, mirror, serverOperation, filesystem, source, volumeHost };
+	const hasLocalAccess = (repo: ScopedRepository) => capabilities.builtInAgent && hasServerAccess(repo);
+	return { hasLocalAccess, backup, restore, repository, mirror, serverOperation, filesystem, source, volumeHost };
 };
 
 export class ExecutionPlanner extends Context.Service<ExecutionPlanner, ReturnType<typeof createExecutionPlanner>>()(

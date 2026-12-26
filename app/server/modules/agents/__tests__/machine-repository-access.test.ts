@@ -9,6 +9,7 @@ import { createTestRepository } from "~/test/helpers/repository";
 import { assertAgentAccess } from "../../repositories/repository-access";
 import * as tokens from "../helpers/tokens";
 import { agentsService } from "../agents.service";
+import { withControllerDeployment } from "~/test/helpers/deployment";
 
 const app = createApp();
 
@@ -35,7 +36,7 @@ const fixture = async () => {
 	const change = (agentId: string, grant: string[], revoke: string[]) =>
 		request("agents/" + agentId + "/repositories", "PATCH", { grant, revoke });
 	const enroll = (repositoryIds: string[]) => request("agents", "POST", { name: "Studio", repositoryIds });
-	return { organizationId, user, repository, grants, request, change, enroll };
+	return { organizationId, headers, user, repository, grants, request, change, enroll };
 };
 
 test("enrollment and both editors share grants, including before the new machine connects", async () => {
@@ -163,4 +164,51 @@ test.each(["machine", "repository"])("rechecks the administrator after a queued 
 
 	expect((await response).status).toBe(403);
 	expect(await grants(repo.shortId)).toEqual(["local"]);
+});
+
+test("controller edits preserve dormant server access and protect the last remote grant", async () => {
+	const { organizationId, headers, repository, grants, request, change } = await fixture();
+	const first = await agentsService.createRemoteAgent(organizationId, "NAS");
+	const second = await agentsService.createRemoteAgent(organizationId, "Studio");
+	const a = first.agent.id;
+	const b = second.agent.id;
+	await agentsService.exchangeEnrollmentToken(first.token);
+	await agentsService.exchangeEnrollmentToken(second.token);
+	const repo = await repository(["local", a]);
+	const edit = (expectedAgentIds: string[], allowedAgentIds: string[]) =>
+		request("repositories/" + repo.shortId, "PATCH", { expectedAgentIds, allowedAgentIds });
+
+	await withControllerDeployment(async () => {
+		const machines = await app.request("/api/v1/agents", { headers });
+		expect(machines.status).toBe(200);
+		expect((await machines.json()).map((machine: { id: string }) => machine.id).sort()).toEqual([a, b].sort());
+		expect(await grants(repo.shortId)).toEqual([a]);
+		expect((await change("local", [], [repo.id])).status).toBe(404);
+		expect((await change(a, [], [repo.id])).status).toBe(409);
+		expect((await edit([a], ["local"])).status).toBe(409);
+		expect(() => agentsService.deleteRemoteAgent(organizationId, a)).toThrow("Grant another machine");
+
+		expect((await edit([a], [b])).status).toBe(200);
+		expect((await edit([a], [a, b])).status).toBe(409);
+		expect(await grants(repo.shortId)).toEqual([b]);
+		expect((await change(a, [repo.id], [])).status).toBe(200);
+		agentsService.deleteRemoteAgent(organizationId, b);
+		expect(await grants(repo.shortId)).toEqual([a]);
+	});
+
+	expect(new Set(await grants(repo.shortId))).toEqual(new Set(["local", a]));
+});
+
+test("controller mode cannot grant a remote-only repository to the server", async () => {
+	const { organizationId, repository, grants, request, change } = await fixture();
+	const { agent } = await agentsService.createRemoteAgent(organizationId, "NAS");
+	const repo = await repository([agent.id]);
+	await withControllerDeployment(async () => {
+		expect((await change("local", [repo.id], [])).status).toBe(404);
+		const response = await request("repositories/" + repo.shortId, "PATCH", {
+			allowedAgentIds: ["local", agent.id],
+		});
+		expect(response.status).toBe(400);
+	});
+	expect(await grants(repo.shortId)).toEqual([agent.id]);
 });

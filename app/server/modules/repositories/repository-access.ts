@@ -7,6 +7,7 @@ import { repositoriesTable, repositoryAgentAccessTable as access, type Repositor
 import type { RepositoryBackend } from "@zerobyte/core/restic";
 import { can } from "~/server/core/request-context";
 import { db } from "~/server/db/db";
+import { getDeploymentPolicy } from "~/server/execution/deployment-policy";
 import { LOCAL_AGENT_ID } from "../agents/constants";
 
 export const initialRepositoryAccess = (
@@ -17,12 +18,16 @@ export const initialRepositoryAccess = (
 ) => {
 	if (requested) {
 		assertAccessPermission();
-		validateRepositoryAccess(organizationId, backend, requested);
-		return requested;
+		return validateRepositoryAccess(organizationId, backend, requested);
 	}
 
-	if (!isSharedRepositoryBackend(backend) || !can("agents.manage")) return [agentId];
-	return enrolledRepositoryAgents(organizationId);
+	if (!isSharedRepositoryBackend(backend)) return [agentId];
+	if (!can("agents.manage")) {
+		if (!getDeploymentPolicy().supportsMachine(agentId))
+			throw new ForbiddenError("Ask an administrator to grant repository access.");
+		return [agentId];
+	}
+	return defaultRepositoryAccess(organizationId);
 };
 
 export const enrolledRepositoryAgents = (organizationId: string, reader: Pick<typeof db, "query"> = db) => {
@@ -38,6 +43,12 @@ export const enrolledRepositoryAgents = (organizationId: string, reader: Pick<ty
 		})
 		.sync();
 	return [LOCAL_AGENT_ID, ...agents.map((agent) => agent.id)];
+};
+
+export const defaultRepositoryAccess = (organizationId: string) => {
+	const eligible = enrolledRepositoryAgents(organizationId).filter(getDeploymentPolicy().supportsMachine);
+	if (!eligible.length) throw new BadRequestError("Enroll a machine before creating a network repository.");
+	return eligible;
 };
 
 export const assertExpectedAccess = (current: readonly string[] | undefined, expected: readonly string[]) => {
@@ -89,7 +100,7 @@ export const validateRepositoryAccess = (
 	existing: readonly string[] = [],
 ) => {
 	assertSharedBackend(backend);
-	validateMachineIds(db, organizationId, ids, existing);
+	return validateMachineIds(db, organizationId, ids, existing);
 };
 
 const validateMachineIds = (
@@ -101,8 +112,17 @@ const validateMachineIds = (
 	if (!ids.length) throw new BadRequestError("Allow at least one machine to access this repository.");
 	if (new Set(ids).size !== ids.length) throw new BadRequestError("Duplicate machine in repository access.");
 
+	const { supportsMachine } = getDeploymentPolicy();
+	if (ids.some((id) => !supportsMachine(id) && !existing.includes(id))) {
+		throw new BadRequestError("This machine is unavailable in this deployment.");
+	}
+
+	if (!ids.some(supportsMachine)) throw lastMachineConflict();
+	const preserveServer =
+		!supportsMachine(LOCAL_AGENT_ID) && existing.includes(LOCAL_AGENT_ID) && !ids.includes(LOCAL_AGENT_ID);
+	const grants = preserveServer ? [...ids, LOCAL_AGENT_ID] : ids;
 	const remote = ids.filter((id) => id !== LOCAL_AGENT_ID);
-	if (!remote.length) return;
+	if (!remote.length) return grants;
 
 	const agents = reader.query.agentsTable
 		.findMany({
@@ -114,6 +134,7 @@ const validateMachineIds = (
 	if (agents.some((agent) => agent.revokedAt !== null && !existing.includes(agent.id))) {
 		throw new BadRequestError("Cannot grant access to a revoked machine.");
 	}
+	return grants;
 };
 
 export const assertAccessPermission = () => {
@@ -134,7 +155,7 @@ export const validateAccessUpdate = (reader: Pick<typeof db, "query">, repositor
 	assertEditableRepositoryAccess(repository);
 	const current = repository.allowedAgentIds;
 	if (!ids.length && current.length) throw lastMachineConflict();
-	validateMachineIds(reader, repository.organizationId, ids, current);
+	return validateMachineIds(reader, repository.organizationId, ids, current);
 };
 
 export const provisionedRepositoryAccess = (
@@ -145,9 +166,8 @@ export const provisionedRepositoryAccess = (
 ) => {
 	if (!isSharedRepositoryBackend(backend)) return [LOCAL_AGENT_ID];
 	if (requested) {
-		validateRepositoryAccess(organizationId, backend, requested, existing?.allowedAgentIds);
-		return requested;
+		return validateRepositoryAccess(organizationId, backend, requested, existing?.allowedAgentIds);
 	}
 	if (existing && isSharedRepositoryBackend(existing.type)) return existing.allowedAgentIds;
-	return enrolledRepositoryAgents(organizationId);
+	return defaultRepositoryAccess(organizationId);
 };

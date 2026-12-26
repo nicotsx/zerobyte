@@ -1,15 +1,8 @@
 import { Context } from "effect";
 import { aroundEach } from "vitest";
-import { ExecutionPlanner } from "~/server/execution/planner";
+import { ExecutionPlanner, createExecutionPlanner } from "~/server/execution/planner";
 import { DeploymentPolicy } from "~/server/execution/deployment-policy";
-import {
-	controllerPolicy,
-	testPolicy,
-	controllerPlanner,
-	testPlanner,
-	localOnlyPolicy,
-	localOnlyPlanner,
-} from "./execution-planner";
+import { controllerPolicy, testPolicy, controllerPlanner, testPlanner, localOnlyPolicy } from "./execution-planner";
 import { StorageDiscovery } from "~/server/modules/system/storage-discovery/service";
 import { getLocalFilesystemSource, getVolumePath } from "~/server/modules/volumes/volume-host/paths";
 import { restoreTarget } from "~/server/modules/volumes/volume-host/restore-target";
@@ -36,12 +29,15 @@ const standardDeployment = Context.make(StorageDiscovery, testStorageDiscovery).
 );
 
 export const withStandardDeployment = bindApplicationContext(standardDeployment);
-export const withLocalOnlyDeployment = bindApplicationContext(
-	standardDeployment.pipe(
-		Context.add(DeploymentPolicy, localOnlyPolicy),
-		Context.add(ExecutionPlanner, localOnlyPlanner),
-	),
-);
+export const bindStandardDeployment = (policy: DeploymentPolicy["Service"]) =>
+	bindApplicationContext(
+		standardDeployment.pipe(
+			Context.add(DeploymentPolicy, policy),
+			Context.add(ExecutionPlanner, createExecutionPlanner(policy)),
+		),
+	);
+
+export const withLocalOnlyDeployment = bindStandardDeployment(localOnlyPolicy);
 
 const controllerDeployment = Context.make(ExecutionPlanner, controllerPlanner).pipe(
 	Context.add(DeploymentPolicy, controllerPolicy),

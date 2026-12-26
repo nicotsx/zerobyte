@@ -240,6 +240,32 @@ describe("agent-owned repositories", () => {
 		return agent;
 	};
 
+	test("controller creation authorizes only enrolled machines and keeps the network placement", async () => {
+		const machine = await createNetworkAgent("Enrolled");
+		const pending = await agentsService.createRemoteAgent(session.organizationId, "Pending enrollment");
+		const dispatch = vi
+			.spyOn(agentManager, "runResticCommand")
+			.mockReturnValue(Effect.succeed({ success: true, error: null }));
+		const { repository } = await withControllerDeployment(() =>
+			asAdmin(() =>
+				repositoriesService.createRepository(
+					"Network",
+					networkConfig,
+					undefined,
+					undefined,
+					undefined,
+					adminRequest(),
+				),
+			),
+		);
+		expect(repository.agentId).toBe(LOCAL_AGENT_ID);
+		expect(repository.allowedAgentIds).toContain(machine.id);
+		expect(repository.allowedAgentIds).not.toContain(LOCAL_AGENT_ID);
+		expect(repository.allowedAgentIds).not.toContain(pending.agent.id);
+		expect(dispatch).toHaveBeenCalledOnce();
+		expect(repository.allowedAgentIds).toContain(dispatch.mock.calls[0]?.[0]);
+	});
+
 	test("selects a live authorized agent for every command, preferring the server and failing closed", async () => {
 		const a = await createNetworkAgent("First");
 		const b = await createNetworkAgent("Second");

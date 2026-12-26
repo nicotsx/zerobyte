@@ -2,6 +2,7 @@ import { repositoryAgentIds } from "@zerobyte/contracts/backup-context";
 import { getSafeMachinePresentationLabel } from "~/lib/safe-presentation-label";
 import { db } from "~/server/db/db";
 import type { Repository } from "~/server/db/schema";
+import { getDeploymentPolicy } from "~/server/execution/deployment-policy";
 import { LOCAL_AGENT_ID } from "../agents/constants";
 import type { GetRepositoryDto } from "./repositories.dto";
 import { redactRepositoryConfig } from "./repository-config-secrets";
@@ -22,6 +23,7 @@ export const presentRepositories = async (repositories: readonly Repository[]): 
 		agents.map((agent) => [agent.id, getSafeMachinePresentationLabel(agent.name).slice(0, 100)]),
 	);
 
+	const { supportsMachine } = getDeploymentPolicy();
 	return repositories.map((repository) => ({
 		id: repository.id,
 		shortId: repository.shortId,
@@ -29,7 +31,7 @@ export const presentRepositories = async (repositories: readonly Repository[]): 
 		name: repository.name,
 		type: repository.type,
 		agentId: repository.agentId,
-		allowedAgentIds: [...repositoryAgentIds(repository)],
+		allowedAgentIds: repositoryAgentIds(repository).filter(supportsMachine),
 		agentName: repository.agentId === LOCAL_AGENT_ID ? null : (agentNames.get(repository.agentId) ?? null),
 		config: redactRepositoryConfig(repository.config),
 		compressionMode: repository.compressionMode,

@@ -12,6 +12,7 @@ import { toAgentConnectionUrl } from "@zerobyte/contracts/agent-connection";
 import { db } from "../../db/db";
 import { agentsTable, volumesTable, type Agent, type AgentCapabilities } from "../../db/schema";
 import { config } from "../../core/config";
+import { deploymentPolicy } from "~/server/execution/deployment-policy";
 import { LOCAL_AGENT_CAPABILITIES, LOCAL_AGENT_ID, LOCAL_AGENT_KIND, LOCAL_AGENT_NAME } from "./constants";
 import { createAgentToken, hashAgentToken, parseAgentToken, type AgentIdentity } from "./helpers/tokens";
 import { publicAgentSchema } from "./agents.dto";
@@ -34,13 +35,15 @@ const presentAgent = (agent: Agent, release: Parameters<typeof agentUpdates.pres
 
 const listOrganizationAgents = (organizationId: string) =>
 	Effect.gen(function* () {
-		const rows = yield* Effect.promise(async () =>
+		const agents = yield* Effect.promise(async () =>
 			db.query.agentsTable.findMany({
 				where: { OR: [{ kind: "local" }, { AND: [{ organizationId }, { kind: "remote" }] }] },
 				orderBy: { createdAt: "asc" },
 			}),
 		);
 
+		const { supportsMachine } = yield* deploymentPolicy;
+		const rows = agents.filter(({ id }) => supportsMachine(id));
 		const release = yield* agentUpdates.getReleaseForAgents(rows);
 		return rows.map((agent) => presentAgent(agent, release));
 	});
