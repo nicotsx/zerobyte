@@ -14,9 +14,15 @@ import { makeLocalAgentSupervisor } from "../agents/local/supervisor";
 import { localStorageDiscoveryLayer } from "../system/storage-discovery/local";
 import { prepareLocalVolumes, unmountLocalVolumes } from "../volumes/volume-host/lifecycle";
 import { localVolumeHostLayer } from "../volumes/volume-host/local";
+import { runMigrations } from "./migrations";
 import { createHostCleanup } from "./host-cleanup";
 import { initializeDatabase, startBackgroundWork, startupTask } from "./shared";
 import { prepareStartup } from "./startup";
+
+const prepareStandardDatabase = async () => {
+	await agentsService.ensureLocalAgent();
+	await runMigrations("standard");
+};
 
 const createStandardApplication = () => {
 	const policy = createDeploymentPolicy(executionCapabilities(config));
@@ -29,7 +35,7 @@ const createStandardApplication = () => {
 	const applicationLayer = Layer.unwrap(
 		Effect.gen(function* () {
 			yield* host.waitForCleanup;
-			const startedAt = yield* initializeDatabase(startupTask(() => agentsService.ensureLocalAgent()));
+			const startedAt = yield* initializeDatabase(prepareStandardDatabase);
 			const hostScope = yield* Effect.scope;
 
 			const startup = Effect.gen(function* () {

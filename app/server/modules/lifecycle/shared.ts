@@ -5,17 +5,15 @@ import type { Repository } from "../../db/schema";
 import { agentsService } from "../agents/agents.service";
 import { AgentState } from "../agents/helpers/runtime-state";
 import { startRepositoryInitialization } from "../repositories/initialize-pending";
-import { runMigrations } from "./migrations";
 
 const startupError = (error: unknown) => (error instanceof Error ? error : new Error(String(error)));
 export const startupTask = <A>(run: () => Promise<A>) => Effect.tryPromise({ try: run, catch: startupError });
 
-export const initializeDatabase = (beforeMigrations: Effect.Effect<unknown, Error>) =>
+export const initializeDatabase = (prepare: () => Promise<void>) =>
 	Effect.gen(function* () {
 		const startedAt = Date.now();
 		yield* startupTask(runDbMigrations);
-		yield* beforeMigrations;
-		yield* startupTask(runMigrations);
+		yield* startupTask(prepare);
 		yield* startupTask(() => agentsService.markStaleRemoteAgentsOffline());
 		return startedAt;
 	});

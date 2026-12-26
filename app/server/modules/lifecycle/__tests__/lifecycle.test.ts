@@ -109,7 +109,7 @@ test("shared jobs run without a local host and drain tracked work after connecti
 		return yield* Effect.promise(() => tick.promise).pipe(Effect.timeout("2 seconds"));
 	});
 
-	await Effect.runPromise(initializeDatabase(Effect.void));
+	await Effect.runPromise(initializeDatabase(mocks.runMigrations));
 	const discovery = await Effect.runPromise(startup.pipe(Effect.scoped, Effect.provide(services)));
 	expect(discovery).toBe(testStorageDiscovery);
 	expect(aborted).toHaveBeenCalledBefore(mocks.stopAgentController);

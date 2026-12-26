@@ -14,6 +14,7 @@ import { v00010 } from "./migrations/00010-encrypt-oidc-configurations";
 import { v00012 } from "./migrations/00012-backfill-repository-access";
 import { appMetadataTable } from "../../db/schema";
 import { db } from "../../db/db";
+import type { config } from "../../core/config";
 
 const MIGRATION_KEY_PREFIX = "migration:";
 
@@ -35,12 +36,6 @@ const recordMigrationCheckpoint = async (version: string): Promise<void> => {
 		});
 
 	logger.info(`Recorded migration checkpoint for ${version}`);
-};
-
-const hasMigrationCheckpoint = async (id: string): Promise<boolean> => {
-	const key = `${MIGRATION_KEY_PREFIX}${id}`;
-	const result = await db.query.appMetadataTable.findFirst({ where: { key } });
-	return result !== undefined;
 };
 
 type MigrationEntity = {
@@ -78,38 +73,42 @@ const registry: MigrationEntity[] = [
 	v00012,
 ];
 
-export const runMigrations = async () => {
+const standardOnly = new Set<MigrationEntity>([v00001, v00002, v00011, v00012]);
+
+export const runMigrations = async (mode: typeof config.deploymentMode = "standard") => {
 	const [user, oidcProvider, repository] = await Promise.all([
 		db.query.usersTable.findFirst({ columns: { id: true } }),
 		db.query.ssoProvider.findFirst({ where: { oidcConfig: { isNotNull: true } }, columns: { id: true } }),
 		db.query.repositoriesTable.findFirst({ columns: { id: true } }),
 	]);
 
+	const checkpoints = await db.query.appMetadataTable.findMany({
+		columns: { key: true },
+		where: { key: { in: registry.map(({ id }) => MIGRATION_KEY_PREFIX + id) } },
+	});
+	const completed = new Set(checkpoints.map(({ key }) => key));
+	const pending = registry.filter(({ id }) => !completed.has(MIGRATION_KEY_PREFIX + id));
+
 	if (!user && !oidcProvider && !repository) {
 		logger.debug("Fresh installation detected, skipping migration checkpoint validation.");
-
-		for (const migration of registry) {
-			const hasCheckpoint = await hasMigrationCheckpoint(migration.id);
-			if (!hasCheckpoint) {
-				await recordMigrationCheckpoint(migration.id);
-			}
-		}
-
+		for (const migration of pending) await recordMigrationCheckpoint(migration.id);
 		return;
 	}
 
-	for (const migration of registry) {
-		const alreadyMigrated = await hasMigrationCheckpoint(migration.id);
-
-		if (alreadyMigrated) {
-			logger.debug(`Migration ${migration.id} already completed, skipping.`);
-			continue;
+	if (mode === "controller") {
+		const blocked = pending.filter((migration) => standardOnly.has(migration));
+		if (blocked.length) {
+			throw new Error(
+				"Complete the upgrade in standard mode before starting the controller. Pending migrations: " +
+					blocked.map(({ id }) => id).join(", "),
+			);
 		}
+	}
 
+	for (const migration of pending) {
 		if (migration.dependsOn) {
 			for (const dep of migration.dependsOn) {
-				const depCompleted = await hasMigrationCheckpoint(dep);
-				if (!depCompleted) {
+				if (!completed.has(MIGRATION_KEY_PREFIX + dep)) {
 					const err = [
 						"================================================================================",
 						`🚨 MIGRATION ERROR: Migration ${migration.id} depends on migration ${dep}.`,
@@ -130,6 +129,7 @@ export const runMigrations = async () => {
 		if (result.success) {
 			logger.info(`Migration ${migration.id} completed successfully.`);
 			await recordMigrationCheckpoint(migration.id);
+			completed.add(MIGRATION_KEY_PREFIX + migration.id);
 		} else {
 			logger.error(`Migration ${migration.id} completed with errors: ${result.errors.length} items failed.`);
 			for (const err of result.errors) {
