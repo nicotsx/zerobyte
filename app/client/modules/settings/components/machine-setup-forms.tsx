@@ -18,6 +18,7 @@ import {
 } from "~/lib/machine-name";
 import { createConnectionCommand } from "./connection-command";
 import { createDockerCompose } from "./connection-docker";
+import { RepositoryChoices, useEditableRepositories } from "./machine-repository-access";
 import { machinesLink } from "./machine-links";
 
 const installationGuide = "https://zerobyte.app/docs/guides/remote-agents";
@@ -264,9 +265,13 @@ export function CreateMachineForm({
 }: {
 	pending: boolean;
 	failed: boolean;
-	onCreate: (name: string) => void;
+	onCreate: (name: string, repositoryIds: string[]) => void;
 }) {
 	const [machineName, setMachineName] = useState("");
+	const repositories = useEditableRepositories();
+	const [selection, setSelection] = useState<string[]>();
+	const availableIds = repositories.data?.map((repo) => repo.id) ?? [];
+	const selected = selection ? selection.filter((id) => availableIds.includes(id)) : availableIds;
 
 	const isValid = isValidMachineName(machineName);
 	const hasError = machineName.length > 0 && !isValid;
@@ -276,7 +281,7 @@ export function CreateMachineForm({
 			className="space-y-6"
 			onSubmit={(event) => {
 				event.preventDefault();
-				if (isValid && !pending) onCreate(normalizeMachineName(machineName));
+				if (isValid && !pending && repositories.data) onCreate(normalizeMachineName(machineName), selected);
 			}}
 		>
 			<div className="space-y-2">
@@ -304,6 +309,22 @@ export function CreateMachineForm({
 				)}
 			</div>
 
+			{repositories.data && (
+				<RepositoryChoices
+					repositories={repositories.data}
+					selected={selected}
+					onChange={setSelection}
+					disabled={pending}
+				/>
+			)}
+			{repositories.isError && (
+				<p role="alert" className="text-sm text-destructive">
+					Could not load repository access.{" "}
+					<Button type="button" variant="link" onClick={() => void repositories.refetch()}>
+						Retry
+					</Button>
+				</p>
+			)}
 			<div className="space-y-2">
 				<p className="text-sm font-medium">The machine needs</p>
 				<ul className="list-disc space-y-1 pl-5 text-sm text-pretty text-muted-foreground marker:text-muted-foreground/50">
@@ -326,7 +347,12 @@ export function CreateMachineForm({
 				<Button asChild variant="secondary">
 					<Link {...machinesLink}>Cancel</Link>
 				</Button>
-				<Button type="submit" variant="primary" loading={pending} disabled={!isValid}>
+				<Button
+					type="submit"
+					variant="primary"
+					loading={pending || repositories.isPending}
+					disabled={!isValid || !repositories.data}
+				>
 					Continue
 					<ArrowRight className="ml-2 size-4" aria-hidden="true" />
 				</Button>

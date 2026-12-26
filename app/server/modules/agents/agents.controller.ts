@@ -10,6 +10,7 @@ import {
 } from "@zerobyte/contracts/agent-maintenance";
 import { validator } from "hono-openapi";
 import { requireAuth, requirePermission } from "../auth/auth.middleware";
+import { changeAgentRepositories } from "../repositories/machine-repository-access";
 import { agentsService } from "./agents.service";
 import { agentManager } from "./agents-manager";
 import { getAgentBearerToken, isAllowedAgentRequest, isSecureAgentRequest } from "./helpers/auth";
@@ -24,6 +25,8 @@ import {
 	requestAgentUpdateDto,
 	deleteAgentDto,
 	createAgentBody,
+	changeAgentRepositoriesBody,
+	changeAgentRepositoriesDto,
 	createAgentDto,
 	listAgentsDto,
 	listAgentsQuery,
@@ -124,10 +127,27 @@ export const agentsController = new Hono()
 		const organizationId = c.get("organizationId");
 		const body = c.req.valid("json");
 
-		const enrollment = await agentsService.createRemoteAgent(organizationId, body.name);
+		const enrollment = await agentsService.createRemoteAgent(organizationId, body.name, {
+			grant: c.get("authorizationGrant"),
+			repositoryIds: body.repositoryIds,
+		});
 
 		return c.json<CreateAgentDto>(enrollment, 201);
 	})
+	.patch(
+		"/:agentId/repositories",
+		changeAgentRepositoriesDto,
+		validator("json", changeAgentRepositoriesBody),
+		async (c) => {
+			await changeAgentRepositories(
+				c.get("authorizationGrant"),
+				c.req.param("agentId"),
+				c.req.valid("json"),
+				c.req.raw.signal,
+			);
+			return c.json({ success: true });
+		},
+	)
 	.post("/:agentId/token/rotate", rotateAgentTokenDto, async (c) => {
 		const organizationId = c.get("organizationId");
 		const agentId = c.req.param("agentId");

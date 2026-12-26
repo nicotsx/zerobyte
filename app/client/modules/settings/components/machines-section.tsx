@@ -12,6 +12,8 @@ import { Button } from "~/client/components/ui/button";
 import { cn } from "~/client/lib/utils";
 import { getMachineDisplayName } from "~/lib/machine-name";
 import { ConfirmActionDialog, type ConfirmActionDialogProps } from "./confirm-action-dialog";
+import type { ListAgentsResponse, ListRepositoriesResponse } from "~/client/api-client/types.gen";
+import { MachineRepositoryDialog, useEditableRepositories } from "./machine-repository-access";
 import { MachineRow, machineGridColumns, type MachineAction } from "./machine-row";
 import { connectionLink } from "./machine-links";
 import { SettingsPage, SettingsSection } from "./settings-layout";
@@ -37,6 +39,18 @@ function OrganizationMachines({ organizationId }: { organizationId: string }) {
 	const agents = agentsQuery.data ?? [];
 
 	const hasRemoteMachines = agents.some((agent) => agent.kind === "remote");
+	const repositoriesQuery = useEditableRepositories();
+	const repositories = repositoriesQuery.data;
+	const [access, setAccess] = useState<{
+		machine: ListAgentsResponse[number];
+		repositories: ListRepositoriesResponse;
+	} | null>(null);
+
+	const openAccess = (machine: ListAgentsResponse[number], trigger: HTMLButtonElement) => {
+		if (!repositories) return;
+		returnFocusRef.current = trigger;
+		setAccess({ machine, repositories });
+	};
 
 	const connectButtonRef = useRef<HTMLAnchorElement>(null);
 	const returnFocusRef = useRef<HTMLElement | null>(null);
@@ -127,6 +141,25 @@ function OrganizationMachines({ organizationId }: { organizationId: string }) {
 					</Alert>
 				)}
 
+				{hasRemoteMachines && repositoriesQuery.isError && (
+					<Alert variant="destructive">
+						<AlertContent>
+							<AlertTitle>Could not load repository access</AlertTitle>
+						</AlertContent>
+						<AlertAction>
+							<Button
+								type="button"
+								variant="outline"
+								size="sm"
+								loading={repositoriesQuery.isFetching}
+								onClick={() => void repositoriesQuery.refetch()}
+							>
+								Retry
+							</Button>
+						</AlertAction>
+					</Alert>
+				)}
+
 				<div className="min-w-0 rounded-md border">
 					<div
 						className={cn(
@@ -148,6 +181,7 @@ function OrganizationMachines({ organizationId }: { organizationId: string }) {
 								key={agent.id}
 								agent={agent}
 								onUpdate={update.open}
+								onRepositoryAccess={hasRemoteMachines && repositories?.length ? openAccess : undefined}
 								onAction={(action, target, trigger) => {
 									returnFocusRef.current = trigger;
 									confirm(action, target.id, getMachineDisplayName(target.name));
@@ -173,6 +207,14 @@ function OrganizationMachines({ organizationId }: { organizationId: string }) {
 				</div>
 			</SettingsSection>
 
+			{access && (
+				<MachineRepositoryDialog
+					{...access}
+					returnFocusRef={returnFocusRef}
+					getFallbackFocus={() => connectButtonRef.current}
+					onClose={() => setAccess(null)}
+				/>
+			)}
 			{update.dialog && <ConfirmActionDialog {...update.dialog} />}
 
 			{confirmation && (

@@ -78,14 +78,26 @@ export const assertAgentAccess = (repository: Repository, agentId: string) => {
 	if (!grant) throw new ConflictError("Repository access changed. Reload and try again.");
 };
 
+const assertSharedBackend = (backend: RepositoryBackend) => {
+	if (!isSharedRepositoryBackend(backend)) throw new BadRequestError("Only network repositories can share access.");
+};
+
 export const validateRepositoryAccess = (
 	organizationId: string,
 	backend: RepositoryBackend,
 	ids: string[],
 	existing: readonly string[] = [],
-	reader: Pick<typeof db, "query"> = db,
 ) => {
-	if (!isSharedRepositoryBackend(backend)) throw new BadRequestError("Only network repositories can share access.");
+	assertSharedBackend(backend);
+	validateMachineIds(db, organizationId, ids, existing);
+};
+
+const validateMachineIds = (
+	reader: Pick<typeof db, "query">,
+	organizationId: string,
+	ids: string[],
+	existing: readonly string[],
+) => {
 	if (!ids.length) throw new BadRequestError("Allow at least one machine to access this repository.");
 	if (new Set(ids).size !== ids.length) throw new BadRequestError("Duplicate machine in repository access.");
 
@@ -110,8 +122,17 @@ export const assertAccessPermission = () => {
 
 type AccessRepository = Pick<Repository, "id" | "organizationId" | "type" | "provisioningId" | "allowedAgentIds">;
 
-export const validateAccessUpdate = (reader: Pick<typeof db, "query">, repository: AccessRepository, ids: string[]) => {
+export const lastMachineConflict = () =>
+	new ConflictError("Grant another machine access before removing the last machine.");
+
+export const assertEditableRepositoryAccess = (repository: AccessRepository) => {
 	if (repository.provisioningId) throw new BadRequestError("Change repository access in provisioning.");
+	assertSharedBackend(repository.type);
+};
+
+export const validateAccessUpdate = (reader: Pick<typeof db, "query">, repository: AccessRepository, ids: string[]) => {
+	assertEditableRepositoryAccess(repository);
 	const current = repository.allowedAgentIds;
-	validateRepositoryAccess(repository.organizationId, repository.type, ids, current, reader);
+	if (!ids.length && current.length) throw lastMachineConflict();
+	validateMachineIds(reader, repository.organizationId, ids, current);
 };

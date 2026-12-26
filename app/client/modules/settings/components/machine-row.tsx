@@ -1,4 +1,14 @@
-import { Clock, FolderPlus, Lock, MoreHorizontal, RotateCw, ShieldOff, Trash2, TriangleAlert } from "lucide-react";
+import {
+	Database,
+	Clock,
+	FolderPlus,
+	Lock,
+	MoreHorizontal,
+	RotateCw,
+	ShieldOff,
+	Trash2,
+	TriangleAlert,
+} from "lucide-react";
 import { Link } from "@tanstack/react-router";
 import { useRef, type ReactNode } from "react";
 import type { ListAgentsResponse } from "~/client/api-client/types.gen";
@@ -63,10 +73,12 @@ export function AllowedLocations({ agent }: { agent: Agent }) {
 export function MachineRow({
 	agent,
 	onAction,
+	onRepositoryAccess,
 	onUpdate,
 }: {
 	agent: Agent;
 	onUpdate: (agent: Agent, tag: string, trigger: HTMLButtonElement) => void;
+	onRepositoryAccess?: (agent: Agent, trigger: HTMLButtonElement) => void;
 	onAction: (action: MachineAction, agent: Agent, trigger: HTMLElement) => void;
 }) {
 	const actionsTriggerRef = useRef<HTMLButtonElement>(null);
@@ -191,6 +203,16 @@ export function MachineRow({
 				</div>
 
 				<div className="flex justify-end lg:col-start-5 lg:row-start-1">
+					{isLocal && onRepositoryAccess && (
+						<Button
+							variant="ghost"
+							size="icon"
+							aria-label={`Repository access for ${machineName}`}
+							onClick={(event) => onRepositoryAccess(agent, event.currentTarget)}
+						>
+							<Database aria-hidden="true" />
+						</Button>
+					)}
 					{!isLocal && (
 						<DropdownMenu>
 							<DropdownMenuTrigger asChild>
@@ -205,6 +227,17 @@ export function MachineRow({
 								</Button>
 							</DropdownMenuTrigger>
 							<DropdownMenuContent align="end">
+								{onRepositoryAccess && (
+									<DropdownMenuItem
+										onSelect={() => {
+											if (actionsTriggerRef.current)
+												onRepositoryAccess(agent, actionsTriggerRef.current);
+										}}
+									>
+										<Database aria-hidden="true" />
+										Repository access
+									</DropdownMenuItem>
+								)}
 								<DropdownMenuItem asChild>
 									<Link {...connectionLink(agent.id)}>
 										<RotateCw aria-hidden="true" />

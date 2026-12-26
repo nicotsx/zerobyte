@@ -314,7 +314,7 @@ export function MachineSetupPage({ agentId, organizationId }: { agentId?: string
 						<CreateMachineForm
 							pending={createAgent.isPending}
 							failed={createAgent.isError}
-							onCreate={(name) => createAgent.mutate({ body: { name } })}
+							onCreate={(name, repositoryIds) => createAgent.mutate({ body: { name, repositoryIds } })}
 						/>
 					)}
 

@@ -140,9 +140,9 @@ Create an S3, R2, Google Cloud Storage, Azure, REST or SFTP repository once. Sel
 
 Under **Repository access**, organization owners and administrators can choose which machines may back up, restore, browse snapshots and run maintenance. The server and all enrolled machines in the organization start checked. Clear any machine you do not trust with the repository password and storage credentials. The form hides this section when there are no other machines to choose from.
 
-Upgrading gives existing network repositories access from the server and all currently enrolled machines in their organization.
+Upgrading gives existing network repositories access from the server and all currently enrolled machines in their organization. When you connect a machine, all manually configured network repositories start checked. Clear any repositories the machine should not use. You can also clear all of them and grant access later.
 
-To change access, edit the repository. Keep at least one machine selected for each repository.
+To change access, edit a repository or go to **Settings → Machines → ⋯ → Repository access**. Both views update the same permissions. Keep at least one machine selected for each repository.
 
 Removing access prevents future operations on that machine, including scheduled backups. Rotate credentials separately if the machine should no longer be able to use credentials it already received.
 

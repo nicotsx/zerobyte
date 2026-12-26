@@ -40,7 +40,15 @@ export const publicAgentSchema = z.object({
 	credentialVersion: z.number(),
 });
 
+const repositoryIds = z.array(z.string().min(1));
+
+export const changeAgentRepositoriesBody = z.strictObject({
+	grant: repositoryIds,
+	revoke: repositoryIds,
+});
+
 export const createAgentBody = z.object({
+	repositoryIds: repositoryIds.optional(),
 	name: z.string().refine(isValidMachineName).trim().min(1).max(MACHINE_NAME_MAX_LENGTH),
 });
 
@@ -80,6 +88,17 @@ export const createAgentDto = describeRoute({
 	operationId: "createRemoteAgent",
 	tags: ["Agents"],
 	responses: { 201: response(enrollmentResponseSchema, "Remote agent enrollment created") },
+});
+
+export const changeAgentRepositoriesDto = describeRoute({
+	operationId: "changeAgentRepositories",
+	tags: ["Agents"],
+	responses: {
+		200: response(z.object({ success: z.boolean() }), "Repository access updated"),
+		400: response(errorSchema, "Invalid repository selection"),
+		404: response(errorSchema, "Machine or repository not found"),
+		409: response(errorSchema, "Repository access conflict"),
+	},
 });
 
 export const rotateAgentTokenDto = describeRoute({

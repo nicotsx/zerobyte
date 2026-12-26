@@ -1,8 +1,13 @@
-import { assertMachineRemovableFromRepositories } from "../repositories/machine-repository-access";
+import type { AuthorizationGrant } from "../auth/authorization-grant";
+import { assertCanManageAgents } from "./agent-authorization";
+import {
+	assertMachineRemovableFromRepositories,
+	grantInitialRepositories,
+} from "../repositories/machine-repository-access";
 import { and, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SQLiteUpdateSetSource } from "drizzle-orm/sqlite-core";
-import { ConflictError, NotFoundError, UnauthorizedError } from "http-errors-enhanced";
+import { ConflictError, ForbiddenError, NotFoundError, UnauthorizedError } from "http-errors-enhanced";
 import { toAgentConnectionUrl } from "@zerobyte/contracts/agent-connection";
 import { db } from "../../db/db";
 import { agentsTable, volumesTable, type Agent, type AgentCapabilities } from "../../db/schema";
@@ -72,7 +77,11 @@ const ensureLocalAgent = async () => {
 
 const getControllerUrl = () => toAgentConnectionUrl(config.baseUrl).toString();
 
-const createRemoteAgent = async (organizationId: string, name: string) => {
+const createRemoteAgent = async (
+	organizationId: string,
+	name: string,
+	request?: { grant: AuthorizationGrant; repositoryIds?: string[] },
+) => {
 	const id = Bun.randomUUIDv7();
 	const credentialVersion = 1;
 	const credentials = await createAgentToken(id, credentialVersion);
@@ -80,24 +89,37 @@ const createRemoteAgent = async (organizationId: string, name: string) => {
 	const now = Date.now();
 	const expiresAt = now + ENROLLMENT_LIFETIME_MS;
 
-	const [agent] = await db
-		.insert(agentsTable)
-		.values({
-			id,
-			organizationId,
-			name: name.trim(),
-			kind: "remote",
-			status: "offline",
-			capabilities: {},
-			credentialHash: credentials.credentialHash,
-			enrollmentExpiresAt: expiresAt,
-			credentialVersion,
-			revokedAt: null,
-			updatedAt: now,
-		})
-		.returning();
+	const agent = db.transaction(
+		(tx) => {
+			if (request) {
+				if (request.grant.organizationId !== organizationId) throw new ForbiddenError("Forbidden");
+				assertCanManageAgents(request.grant, tx);
+			}
 
-	if (!agent) throw new Error("Failed to create remote agent");
+			const created = tx
+				.insert(agentsTable)
+				.values({
+					id,
+					organizationId,
+					name: name.trim(),
+					kind: "remote",
+					status: "offline",
+					capabilities: {},
+					credentialHash: credentials.credentialHash,
+					enrollmentExpiresAt: expiresAt,
+					credentialVersion,
+					revokedAt: null,
+					updatedAt: now,
+				})
+				.returning()
+				.get();
+
+			if (!created) throw new Error("Failed to create remote agent");
+			grantInitialRepositories(tx, organizationId, id, request?.repositoryIds ?? []);
+			return created;
+		},
+		{ behavior: "immediate" },
+	);
 
 	return { agent: presentAgent(agent), controllerUrl: getControllerUrl(), token: credentials.token, expiresAt };
 };
