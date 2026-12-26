@@ -1,10 +1,12 @@
-import { Job, type JobContext } from "../core/scheduler";
+import type { Job, JobContext } from "../core/scheduler";
 import { backupsService } from "../modules/backups/backups.service";
 import { logger } from "@zerobyte/core/node";
 import { db } from "../db/db";
 import { withContext } from "../core/request-context";
 
-export class BackupExecutionJob extends Job {
+export class BackupExecutionJob implements Job {
+	readonly cron = "* * * * *";
+
 	async run({ signal, track }: JobContext) {
 		logger.debug("Checking for backup schedules to execute...");
 

@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({
 	stopListener: vi.fn(async () => undefined),
 	prepareStartup: vi.fn(async () => undefined),
 	initializeRepositories: vi.fn(async () => undefined),
-	activateScheduledJobs: vi.fn(async () => undefined),
+	startScheduler: vi.fn(() => undefined),
 	stopScheduler: vi.fn(() => undefined),
 	drainScheduler: vi.fn(async () => undefined),
 	unmount: vi.fn(async () => undefined),
@@ -23,6 +23,7 @@ vi.mock("../../repositories/initialize-pending", () => ({
 vi.mock("node:child_process", () => ({ spawn: mocks.spawn }));
 vi.mock("../../../core/scheduler", () => ({
 	Scheduler: class {
+		start = mocks.startScheduler;
 		stop = mocks.stopScheduler;
 		drain = mocks.drainScheduler;
 	},
@@ -41,9 +42,9 @@ vi.mock("../../agents/controller/registry", () => ({
 		waitForReady: () => Effect.promise(mocks.waitForReady),
 	}),
 }));
+vi.mock("../../../jobs/standard", () => ({ standardJobs: () => [] }));
 vi.mock("../startup", () => ({
 	prepareStartup: mocks.prepareStartup,
-	activateScheduledJobs: mocks.activateScheduledJobs,
 }));
 vi.mock("../shutdown", () => ({ unmountLocalVolumes: mocks.unmount }));
 
@@ -93,13 +94,13 @@ test("reload during startup shares one worker and waits for readiness before sch
 	expect(state.getAgentRuntimeState().hasActiveBackup("local")).toBe(true);
 	expect(mocks.prepareStartup).toHaveBeenCalledBefore(mocks.spawn);
 	expect(mocks.initializeRepositories).not.toHaveBeenCalled();
-	expect(mocks.activateScheduledJobs).not.toHaveBeenCalled();
+	expect(mocks.startScheduler).not.toHaveBeenCalled();
 
 	ready.resolve(true);
 	await Promise.all([first, second]);
-	expect(mocks.initializeRepositories).toHaveBeenCalledBefore(mocks.activateScheduledJobs);
+	expect(mocks.initializeRepositories).toHaveBeenCalledBefore(mocks.startScheduler);
 	expect(mocks.spawn).toHaveBeenCalledOnce();
-	expect(mocks.activateScheduledJobs).toHaveBeenCalledOnce();
+	expect(mocks.startScheduler).toHaveBeenCalledOnce();
 	await firstHooks.mock.calls[0]![1]();
 	expect(kill).not.toHaveBeenCalled();
 	expect(state.getAgentRuntimeState()).toBe(original);
@@ -113,7 +114,7 @@ test("failed readiness releases the worker and controller before returning", asy
 	await expect(acquireApplication()).rejects.toThrow("did not become ready");
 	expect(mocks.prepareStartup).toHaveBeenCalledBefore(mocks.spawn);
 	expect(mocks.initializeRepositories).not.toHaveBeenCalled();
-	expect(mocks.activateScheduledJobs).not.toHaveBeenCalled();
+	expect(mocks.startScheduler).not.toHaveBeenCalled();
 	expect(kill).toHaveBeenCalledOnce();
 	expect(mocks.stopListener).toHaveBeenCalledOnce();
 	expect(mocks.stopController).toHaveBeenCalledOnce();
@@ -121,7 +122,9 @@ test("failed readiness releases the worker and controller before returning", asy
 });
 
 test("partially activated jobs unwind before the live worker and a retry starts fresh", async () => {
-	mocks.activateScheduledJobs.mockRejectedValueOnce(new Error("schedule failed"));
+	mocks.startScheduler.mockImplementationOnce(() => {
+		throw new Error("schedule failed");
+	});
 	await expect(acquireApplication()).rejects.toThrow("schedule failed");
 
 	expect(mocks.stopScheduler).toHaveBeenCalledBefore(kill);

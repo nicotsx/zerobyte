@@ -1,14 +1,8 @@
-import { CleanupDanglingVolumeMountsJob } from "../../jobs/cleanup-dangling";
-import type { Scheduler } from "../../core/scheduler";
 import { db } from "../../db/db";
 import { logger } from "@zerobyte/core/node";
 import { volumeService } from "../volumes/volume.service";
-import { VolumeHealthCheckJob } from "../../jobs/healthchecks";
-import { RepositoryHealthCheckJob } from "../../jobs/repository-healthchecks";
-import { BackupExecutionJob } from "../../jobs/backup-execution";
 import { repositoriesService } from "../repositories/repositories.service";
 import { notificationsService } from "../notifications/notifications.service";
-import { VolumeAutoRemountJob } from "~/server/jobs/auto-remount";
 import { cache } from "~/server/utils/cache";
 import { withContext } from "~/server/core/request-context";
 import { pruneExpiredMirrorStatus } from "../backups/commands/mirror-status-command";
@@ -122,14 +116,4 @@ export const prepareStartup = async (bootstrapStartedAt?: number) => {
 	}
 
 	return provisioned;
-};
-
-export const activateScheduledJobs = async (scheduler: Scheduler) => {
-	await scheduler.start();
-
-	scheduler.build(CleanupDanglingVolumeMountsJob).schedule("*/5 * * * *");
-	scheduler.build(VolumeHealthCheckJob).schedule("*/30 * * * *");
-	scheduler.build(RepositoryHealthCheckJob).schedule("50 12 * * *");
-	scheduler.build(BackupExecutionJob).schedule("* * * * *");
-	scheduler.build(VolumeAutoRemountJob).schedule("*/5 * * * *");
 };

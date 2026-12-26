@@ -1,8 +1,10 @@
 import { logger } from "@zerobyte/core/node";
-import { Job, type JobContext } from "../core/scheduler";
+import type { Job, JobContext } from "../core/scheduler";
 import { cleanupDanglingVolumeMountDirectories } from "../modules/volumes/volume-host/cleanup";
 
-export class CleanupDanglingVolumeMountsJob extends Job {
+export class CleanupDanglingVolumeMountsJob implements Job {
+	readonly cron = "*/5 * * * *";
+
 	async run({ signal }: JobContext) {
 		try {
 			await cleanupDanglingVolumeMountDirectories(signal);

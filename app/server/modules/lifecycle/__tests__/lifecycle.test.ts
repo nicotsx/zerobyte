@@ -1,6 +1,7 @@
 import { Effect } from "effect";
-import { beforeEach, expect, test, vi } from "vitest";
+import { afterAll, beforeEach, expect, test, vi } from "vitest";
 import { fromPartial } from "@total-typescript/shoehorn";
+import { Scheduler, type Job } from "../../../core/scheduler";
 import { acquireApplication } from "../bootstrap";
 
 const mocks = vi.hoisted(() => ({
@@ -13,9 +14,7 @@ const mocks = vi.hoisted(() => ({
 	stopAgentController: vi.fn(async () => undefined),
 	startup: vi.fn(async () => undefined),
 	initializeRepositories: vi.fn(async () => undefined),
-	activateScheduledJobs: vi.fn(async () => undefined),
-	stopScheduler: vi.fn(() => undefined),
-	drainScheduler: vi.fn(async () => undefined),
+	standardJobs: vi.fn((): Job[] => []),
 	findVolumes: vi.fn(async () => [{ shortId: "local-volume", organizationId: "org-1", name: "Local volume" }]),
 	unmountVolume: vi.fn(async () => ({ status: "unmounted", error: undefined })),
 }));
@@ -28,12 +27,6 @@ vi.mock("../../../db/db", () => ({
 	db: { query: { volumesTable: { findMany: mocks.findVolumes } } },
 }));
 
-vi.mock("../../../core/scheduler", () => ({
-	Scheduler: class {
-		stop = mocks.stopScheduler;
-		drain = mocks.drainScheduler;
-	},
-}));
 vi.mock("../../volumes/volume.service", () => ({ volumeService: { unmountVolume: mocks.unmountVolume } }));
 
 vi.mock("../../agents/controller/registry", () => ({
@@ -54,12 +47,17 @@ vi.mock("../../agents/agents.service", () => ({
 }));
 
 vi.mock("../migrations", () => ({ runMigrations: mocks.runMigrations }));
+vi.mock("../../../jobs/standard", () => ({ standardJobs: mocks.standardJobs }));
 vi.mock("../startup", () => ({
 	prepareStartup: mocks.startup,
-	activateScheduledJobs: mocks.activateScheduledJobs,
 }));
 
+const stopScheduler = vi.spyOn(Scheduler.prototype, "stop");
+
+afterAll(() => stopScheduler.mockRestore());
+
 beforeEach(() => {
+	stopScheduler.mockClear();
 	for (const mock of Object.values(mocks)) {
 		mock.mockClear();
 	}
@@ -80,15 +78,13 @@ test("the Nitro plugin bootstraps once and shuts down on close", async () => {
 
 	await close();
 
-	expect(mocks.stopScheduler.mock.invocationCallOrder[0]).toBeLessThan(
-		mocks.stopAgentController.mock.invocationCallOrder[0]!,
-	);
+	expect(stopScheduler).toHaveBeenCalledBefore(mocks.stopAgentController);
 	expect(mocks.stopAgentController.mock.invocationCallOrder[0]).toBeLessThan(
 		mocks.unmountVolume.mock.invocationCallOrder[0]!,
 	);
 });
 
-test.each(["startup", "startLocalAgent", "initializeRepositories", "activateScheduledJobs"] as const)(
+test.each(["startup", "startLocalAgent", "initializeRepositories"] as const)(
 	"requests wait for %s before reaching the application",
 	async (phase) => {
 		const startup = Promise.withResolvers<undefined>();
@@ -116,10 +112,33 @@ test.each(["startup", "startLocalAgent", "initializeRepositories", "activateSche
 	},
 );
 
+test("failed registration releases earlier timers before another application starts", async () => {
+	vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+	const run = vi.fn(async () => undefined);
+	const job = { cron: "* * * * *", run };
+	mocks.standardJobs.mockReturnValueOnce([job, { cron: "invalid", run }]).mockReturnValueOnce([job]);
+
+	try {
+		await expect(acquireApplication()).rejects.toThrow();
+		expect(vi.getTimerCount()).toBe(0);
+
+		const retry = await acquireApplication();
+		try {
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(run).toHaveBeenCalledOnce();
+		} finally {
+			await retry.release();
+		}
+		expect(vi.getTimerCount()).toBe(0);
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
 test("scheduler failure still stops the agent before failing shutdown", async () => {
 	const schedulerError = new Error("scheduler stop failed");
 
-	mocks.stopScheduler.mockImplementationOnce(() => {
+	stopScheduler.mockImplementationOnce(() => {
 		throw schedulerError;
 	});
 
@@ -156,7 +175,7 @@ test("concurrent close requests share one application cleanup", async () => {
 
 	await Promise.all([close(), close()]);
 
-	expect(mocks.stopScheduler).toHaveBeenCalledOnce();
+	expect(stopScheduler).toHaveBeenCalledOnce();
 	expect(mocks.stopAgentController).toHaveBeenCalledOnce();
 	expect(mocks.unmountVolume).toHaveBeenCalledOnce();
 });
@@ -175,16 +194,14 @@ test("close during startup waits until scheduled work has been activated before 
 
 	try {
 		await Promise.resolve();
-		expect(mocks.stopScheduler).not.toHaveBeenCalled();
+		expect(stopScheduler).not.toHaveBeenCalled();
 	} finally {
 		startup.resolve(undefined);
 		await starting;
 		await closing;
 	}
 
-	expect(mocks.activateScheduledJobs.mock.invocationCallOrder[0]).toBeLessThan(
-		mocks.stopScheduler.mock.invocationCallOrder[0]!,
-	);
+	expect(mocks.standardJobs).toHaveBeenCalledBefore(stopScheduler);
 });
 
 test("a failed connection layer leaves host volumes untouched", async () => {
