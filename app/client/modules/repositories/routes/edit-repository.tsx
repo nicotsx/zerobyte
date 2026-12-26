@@ -72,17 +72,18 @@ export function EditRepositoryPage({ repositoryId }: { repositoryId: string }) {
 		},
 	});
 
-	const [initialAccess] = useState(repository.allowedAgentIds);
-	const initialConfig = repository.config as RepositoryConfig;
-	const initialCompressionMode = repository.compressionMode ?? "auto";
-	const initialAutoCheckEnabled = repository.autoCheckEnabled;
+	const [initial] = useState(repository);
+	const initialAccess = initial.allowedAgentIds;
+	const initialConfig = initial.config as RepositoryConfig;
+	const initialCompressionMode = initial.compressionMode ?? "auto";
+	const initialAutoCheckEnabled = initial.autoCheckEnabled;
 	const initialValues: RepositoryFormValues = {
 		...initialConfig,
-		name: repository.name,
+		name: initial.name,
 		compressionMode: initialCompressionMode,
 		autoCheckEnabled: initialAutoCheckEnabled,
-		agentId: repository.agentId,
-		allowedAgentIds: repository.allowedAgentIds,
+		agentId: initial.agentId,
+		allowedAgentIds: initialAccess,
 	};
 
 	const handleSubmit = (values: RepositoryFormValues) => {
@@ -101,6 +102,7 @@ export function EditRepositoryPage({ repositoryId }: { repositoryId: string }) {
 				allowedAgentIds.some((id) => !initialAccess.includes(id)));
 		const locationChanged = hasRiskyLocationChange(initialConfig, config);
 		const body = {
+			expectedUpdatedAt: initial.updatedAt,
 			name,
 			compressionMode,
 			autoCheckEnabled,

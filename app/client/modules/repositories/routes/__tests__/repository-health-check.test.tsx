@@ -239,6 +239,7 @@ test("new agents start unchecked on edit and changing access requires confirmati
 		.toMatchObject({
 			allowedAgentIds: ["local", "nas"],
 			expectedAgentIds: ["local"],
+			expectedUpdatedAt: repository.updatedAt,
 			config: { ...config, bucket: "backups-new", accessKeyId: "new-access", secretAccessKey: "new-secret" },
 		});
 });
@@ -269,7 +270,12 @@ test("saves repository edits while preserving stored credentials", async () => {
 	await userEvent.click(screen.getByRole("button", { name: "Save Changes" }));
 	await expect
 		.poll(() => submittedBody)
-		.toMatchObject({ name: "Renamed repository", config, expectedAgentIds: ["local"] });
+		.toMatchObject({
+			name: "Renamed repository",
+			config,
+			expectedUpdatedAt: repository.updatedAt,
+			expectedAgentIds: ["local"],
+		});
 });
 
 test("clears an optional stored credential through repository form validation", async () => {

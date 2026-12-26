@@ -280,14 +280,16 @@ describe("agent-owned repositories", () => {
 			.spyOn(agentManager, "runResticCommand")
 			.mockReturnValue(Effect.succeed({ success: true, error: null }));
 		const { repository } = await asAdmin(() => repositoriesService.createRepository("Network", networkConfig));
-		const original = await db.query.repositoriesTable.findFirst({
-			...repositoryWithAccess,
-			where: { id: repository.id },
-		});
+		const readRepository = () =>
+			db.query.repositoriesTable.findFirst({
+				...repositoryWithAccess,
+				where: { id: repository.id },
+			});
+		const original = await readRepository();
 		if (!original) throw new Error("Missing repository");
 		const second = await createNetworkAgent("Later");
 		expect(original.allowedAgentIds).toContain(first.id);
-		expect(original.allowedAgentIds).not.toContain(second.id);
+		expect((await readRepository())?.allowedAgentIds).toEqual(original.allowedAgentIds);
 		await asAdmin(() =>
 			repositoriesService.updateRepository(original.shortId, { allowedAgentIds: [second.id] }, adminRequest()),
 		);
@@ -299,6 +301,69 @@ describe("agent-owned repositories", () => {
 			"without server access",
 		);
 		expect(dispatch).not.toHaveBeenCalled();
+	});
+
+	test("rejects a pending grant after credentials rotate without changing access", async () => {
+		const machine = await createNetworkAgent("NAS");
+		const repository = await createTestRepository({
+			organizationId: session.organizationId,
+			type: "rest",
+			config: networkConfig,
+		});
+		const expected = { expectedUpdatedAt: repository.updatedAt, expectedAgentIds: [LOCAL_AGENT_ID] };
+		await asAdmin(() =>
+			repositoriesService.updateRepository(repository.shortId, {
+				...expected,
+				config: { ...networkConfig, username: "backup", password: "replacement" },
+			}),
+		);
+
+		await expect(
+			asAdmin(() =>
+				repositoriesService.updateRepository(
+					repository.shortId,
+					{
+						...expected,
+						allowedAgentIds: [LOCAL_AGENT_ID, machine.id],
+					},
+					adminRequest(),
+				),
+			),
+		).rejects.toThrow("The repository changed");
+		const saved = await db.query.repositoriesTable.findFirst({
+			...repositoryWithAccess,
+			where: { id: repository.id },
+		});
+		expect(saved?.allowedAgentIds).toEqual([LOCAL_AGENT_ID]);
+	});
+
+	test("access-only updates preserve stored settings without normalizing them", async () => {
+		const machine = await createNetworkAgent("NAS");
+		const repository = await createTestRepository({
+			organizationId: session.organizationId,
+			type: "rest",
+			config: networkConfig,
+			uploadLimitValue: 12,
+			autoCheckEnabled: false,
+			compressionMode: null,
+		});
+		await asAdmin(() =>
+			repositoriesService.updateRepository(
+				repository.shortId,
+				{
+					expectedUpdatedAt: repository.updatedAt,
+					allowedAgentIds: [machine.id],
+				},
+				adminRequest(),
+			),
+		);
+
+		const saved = await db.query.repositoriesTable.findFirst({
+			...repositoryWithAccess,
+			where: { id: repository.id },
+		});
+		expect(saved).toMatchObject({ ...repository, allowedAgentIds: [machine.id], updatedAt: expect.any(Number) });
+		expect(saved?.updatedAt).toBeGreaterThan(repository.updatedAt);
 	});
 
 	test("rejects new credentials if another editor changed who can receive them", async () => {

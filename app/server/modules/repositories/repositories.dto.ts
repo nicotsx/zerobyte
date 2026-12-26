@@ -166,6 +166,7 @@ export const deleteRepositoryDto = describeRoute({
 });
 
 export const updateRepositoryBody = z.object({
+	expectedUpdatedAt: z.number().int().nonnegative().optional(),
 	expectedAgentIds: z.array(z.string().min(1)).optional(),
 	allowedAgentIds: z.array(z.string().min(1)).min(1).optional(),
 	name: z.string().optional(),

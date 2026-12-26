@@ -2267,6 +2267,7 @@ export type GetRepositoryResponse = GetRepositoryResponses[keyof GetRepositoryRe
 
 export type UpdateRepositoryData = {
     body?: {
+        expectedUpdatedAt?: number;
         expectedAgentIds?: Array<string>;
         allowedAgentIds?: Array<string>;
         name?: string;
