@@ -11,8 +11,11 @@ import { toMessage } from "~/server/utils/errors";
 import type { AgentController } from "../agents/controller/registry";
 import { withRepositoryRestic } from "./repository-restic";
 
-const needsInitialization = (repository: Repository) =>
-	!repository.config.isExistingRepository && repository.status === "unknown" && repository.lastChecked === null;
+export const needsInitialization = (repository: Repository) =>
+	repository.provisioningId !== null &&
+	!repository.config.isExistingRepository &&
+	repository.status === "unknown" &&
+	repository.lastChecked === null;
 
 const recordInitialization = (repository: Repository, error: string | null) =>
 	Effect.gen(function* () {

@@ -11,7 +11,7 @@ import { agentManager } from "~/server/modules/agents/agents-manager";
 import { agentsService } from "~/server/modules/agents/agents.service";
 import { startRepositoryInitialization } from "../../repositories/initialize-pending";
 import { createTestSession } from "~/test/helpers/auth";
-import { syncProvisionedResources, syncStartupResources } from "../provisioning";
+import { provisionedResourcesSchema, syncProvisionedResources, syncStartupResources } from "../provisioning";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -39,9 +39,24 @@ const createProvisioningFile = async (organizationId: string, agentId?: string) 
 		backend: "rest",
 		config: { backend: "rest", url: "https://repo.test" },
 	};
-	await writeFile(path, JSON.stringify({ repositories: [repository] }));
+	await writeFile(path, JSON.stringify({ version: agentId ? 2 : 1, repositories: [repository] }));
 	return path;
 };
+
+test.each([undefined, 1])("rejects explicit access with provisioning version %s", (version) => {
+	const repository = {
+		id: "archive",
+		organizationId: "org",
+		name: "Archive",
+		backend: "rest",
+		config: { backend: "rest", url: "https://repo.test" },
+	};
+	const file = { version, repositories: [repository] };
+	expect(provisionedResourcesSchema.parse(file).version).toBe(1);
+	expect(() =>
+		provisionedResourcesSchema.parse({ version, repositories: [{ ...repository, allowedAgentIds: ["local"] }] }),
+	).toThrow("allowedAgentIds requires provisioning file version 2");
+});
 
 test("remote initialization waits for an authorized machine without blocking startup and survives an offline restart", async () => {
 	const { organizationId } = await createTestSession();
@@ -159,7 +174,7 @@ test("revocation preserves explicit grants and unrelated syncs until provisionin
 			{ ...repo, allowedAgentIds },
 			{ ...repo, name, id: "other", allowedAgentIds: ["local"] },
 		];
-		await writeFile(path, JSON.stringify({ repositories }));
+		await writeFile(path, JSON.stringify({ version: 2, repositories }));
 		await syncProvisionedResources(path);
 	};
 	const explicit = ["local", agent.id];

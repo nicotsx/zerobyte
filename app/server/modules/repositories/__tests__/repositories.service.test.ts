@@ -1,3 +1,4 @@
+import { eq } from "drizzle-orm";
 import { useBuiltinRepositoryAgent } from "~/test/helpers/repository-agent";
 import waitForExpect from "wait-for-expect";
 import * as fs from "node:fs/promises";
@@ -234,7 +235,53 @@ describe("repositoriesService.createRepository", () => {
 	});
 });
 
+test("Doctor leaves a pending provisioned repository available for initialization", async () => {
+	const repository = await createTestRepository(session.organizationId, {
+		provisioningId: randomUUID(),
+		status: "unknown",
+	});
+	await expect(
+		withContext({ organizationId: session.organizationId, userId: session.user.id }, () =>
+			repositoriesService.startDoctor(repository.shortId),
+		),
+	).rejects.toThrow("Wait for repository initialization");
+	expect(await db.query.repositoriesTable.findFirst({ where: { id: repository.id } })).toEqual(repository);
+});
+
 describe("repositoriesService.updateRepository", () => {
+	test("a configuration edit waits for initialization and rejects a stale update", async () => {
+		const repository = await createTestRepository(session.organizationId, {
+			provisioningId: randomUUID(),
+			status: "unknown",
+			type: "rest",
+			config: { backend: "rest", url: "https://old.test" },
+		});
+		const release = await repoMutex.acquireExclusive(repository.id, "provision");
+		const edit = withContext({ organizationId: session.organizationId, userId: session.user.id }, () =>
+			repositoriesService.updateRepository(repository.shortId, {
+				config: { backend: "rest", url: "https://new.test" },
+			}),
+		);
+		try {
+			await vi.waitFor(async () =>
+				expect(
+					await db.query.repositoryLockWaitersTable.findFirst({ where: { repositoryId: repository.id } }),
+				).toBeDefined(),
+			);
+			await db
+				.update(repositoriesTable)
+				.set({ status: "healthy", updatedAt: repository.updatedAt + 1 })
+				.where(eq(repositoriesTable.id, repository.id));
+		} finally {
+			release();
+		}
+		await expect(edit).rejects.toThrow("The repository changed");
+		expect(await db.query.repositoriesTable.findFirst({ where: { id: repository.id } })).toMatchObject({
+			status: "healthy",
+			config: repository.config,
+		});
+	});
+
 	test("normalizes repository names and rejects explicit empty updates", async () => {
 		const repository = await createTestRepository(session.organizationId);
 

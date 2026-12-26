@@ -67,13 +67,13 @@ type ProvisionedVolume = z.infer<typeof provisionedVolumeSchema>;
 
 export const provisionedResourcesSchema = z
 	.object({
-		version: z.literal(1).default(1),
+		version: z.literal([1, 2]).default(1),
 		repositories: z.array(provisionedRepositorySchema).default([]),
 		volumes: z.array(provisionedVolumeSchema).default([]),
 	})
 	.superRefine((value, ctx) => {
 		const repositoryIds = new Set<string>();
-		for (const repository of value.repositories) {
+		for (const [index, repository] of value.repositories.entries()) {
 			const key = `${repository.organizationId}:${repository.id}`;
 			if (repositoryIds.has(key)) {
 				ctx.addIssue({
@@ -83,6 +83,13 @@ export const provisionedResourcesSchema = z
 				});
 			}
 			repositoryIds.add(key);
+			if (repository.allowedAgentIds && value.version === 1) {
+				ctx.addIssue({
+					code: "custom",
+					message: "allowedAgentIds requires provisioning file version 2",
+					path: ["repositories", index, "allowedAgentIds"],
+				});
+			}
 			if (repository.delete) continue;
 			if (repository.backend !== repository.config.backend) {
 				ctx.addIssue({
