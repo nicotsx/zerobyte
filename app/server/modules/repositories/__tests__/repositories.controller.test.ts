@@ -16,6 +16,8 @@ import { repositoriesService } from "../repositories.service";
 import { eq } from "drizzle-orm";
 import { config } from "~/server/core/config";
 import { ResticError } from "@zerobyte/core/restic/server";
+import { withTestService } from "~/test/helpers/application-context";
+import { StorageDiscovery } from "../../system/storage-discovery/service";
 import { STORED_SECRET } from "~/server/utils/stored-secret";
 
 useBuiltinRepositoryAgent();
@@ -35,6 +37,17 @@ beforeEach(() => {
 afterEach(() => {
 	config.runtime = "server";
 	vi.restoreAllMocks();
+});
+
+test("rclone discovery returns the installed provider's remotes without a volume host", async () => {
+	const remotes = [{ name: "archive", type: "s3" }];
+	const response = await withTestService(
+		StorageDiscovery,
+		{ capabilities: Effect.die("unexpected capability probe"), rcloneRemotes: Effect.succeed(remotes) },
+		() => app.request("/api/v1/repositories/rclone-remotes", { headers: session.headers }),
+	);
+	expect(response.status).toBe(200);
+	expect(await response.json()).toEqual(remotes);
 });
 
 const createRepositoryRecord = async (organizationId: string) => {

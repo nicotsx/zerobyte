@@ -13,6 +13,9 @@ import {
 	createTestSessionWithOrgAdmin,
 } from "~/test/helpers/auth";
 import { randomId, randomSlug } from "~/test/helpers/user-org";
+import { useTestStorageDiscovery } from "~/test/helpers/storage-discovery";
+
+useTestStorageDiscovery();
 
 const app = createApp();
 

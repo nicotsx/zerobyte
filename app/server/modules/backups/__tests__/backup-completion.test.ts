@@ -4,6 +4,9 @@ import { createTestBackupSchedule } from "~/test/helpers/backup";
 import { notificationsService } from "~/server/modules/notifications/notifications.service";
 import { getScheduleByIdOrShortId } from "../helpers/backup-schedule-lookups";
 import { getBackupTaskForSchedule, setupBackupExecution, waitForBackupTaskStatus } from "./backup-execution-setup";
+import { useLocalVolumeHost } from "~/test/helpers/volume-host";
+
+useLocalVolumeHost();
 
 afterEach(() => {
 	vi.restoreAllMocks();

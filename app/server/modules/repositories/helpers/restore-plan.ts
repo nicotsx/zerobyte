@@ -1,6 +1,5 @@
 import { BadRequestError, ServiceUnavailableError } from "http-errors-enhanced";
 import { normalizeTrustedSourceRelativePath } from "@zerobyte/contracts/volumes";
-import nodePath from "node:path";
 import { isAgentDisk, hasServerAccess } from "@zerobyte/contracts/backup-context";
 import { Result } from "effect";
 import { allowsRestore, restoreRoots } from "~/server/execution/machine-permissions";
@@ -15,7 +14,7 @@ import { serverHasRuntimeFeature } from "~/server/lib/permission-service";
 import { asShortId } from "~/server/utils/branded";
 import { agentManager } from "../../agents/agents-manager";
 import { LOCAL_AGENT_ID } from "../../agents/constants";
-import { getVolumePath } from "../../volumes/helpers";
+import { getVolumeHost } from "../../volumes/volume-host/service";
 import { taskStore } from "../../tasks/tasks.store";
 import { runEffectPromise, toMessage } from "~/server/utils/errors";
 import type { Snapshot } from "@zerobyte/core/restic";
@@ -35,7 +34,7 @@ export type RestoreDestination = RestoreLocation & { agent: AgentTarget };
 const readRestoreLocation = (agentId: string, { targetPath, targetFolder }: DestinationInput): RestoreLocation => {
 	if (agentId === LOCAL_AGENT_ID) {
 		if (targetFolder) throw new BadRequestError("Choose a server folder for this restore");
-		const target = !targetPath || nodePath.resolve(targetPath) === "/" ? "/" : targetPath;
+		const target = getVolumeHost().restoreTarget(targetPath);
 		return { kind: "server", target, displayTarget: target };
 	}
 
@@ -58,8 +57,8 @@ const readRestoreLocation = (agentId: string, { targetPath, targetFolder }: Dest
 
 export const planRestoreDestination = (repository: RestoreRepository, input: DestinationInput): RestoreDestination => {
 	const agentId = input.targetAgentId ?? LOCAL_AGENT_ID;
-	const location = readRestoreLocation(agentId, input);
 	const agent = requirePlan(executionPlanner.restore(repository, agentId));
+	const location = readRestoreLocation(agentId, input);
 	return { ...location, agent };
 };
 
@@ -161,21 +160,25 @@ export const sourceOriginalReason = async ({ agentId, organizationId }: AgentTar
 
 const serverLocations = (schedules: LinkedSchedules, paths: string[]) => {
 	const volumes = schedules.map((schedule) => schedule.volume);
-	const managedPaths = [...new Set(volumes.filter((volume) => volume.config).map(getVolumePath))];
+	const managedPaths = volumes.flatMap(({ agentId, config, shortId }) =>
+		agentId === LOCAL_AGENT_ID && config ? [getVolumeHost().volumePath({ config, shortId })] : [],
+	);
+	const uniquePaths = [...new Set(managedPaths)];
+
 	let reason = paths.some((path) => !path.startsWith("/")) ? nonPosixRestoreReason : null;
 	if (volumes.some((volume) => volume.config?.readOnly)) {
 		reason =
 			"Original location restore is unavailable because the source volume is read-only. Restore to a custom location instead.";
 	} else if (volumes.some((volume) => volume.agentId !== LOCAL_AGENT_ID)) {
 		reason = unknownRestoreSourceReason;
-	} else if (managedPaths.some((root) => paths.some((path) => !isPathWithin(root, path)))) {
+	} else if (uniquePaths.some((root) => paths.some((path) => !isPathWithin(root, path)))) {
 		reason =
 			"This snapshot was created from paths that do not match its current linked volume. Restore it to a custom location instead.";
 	} else if (!volumes.length) {
 		reason ??= unknownRestoreSourceReason;
 	}
 	return {
-		displayBasePath: managedPaths.length === 1 ? (managedPaths[0] ?? null) : null,
+		displayBasePath: uniquePaths.length === 1 ? (uniquePaths[0] ?? null) : null,
 		serverOriginalLocationUnavailableReason: reason,
 	};
 };

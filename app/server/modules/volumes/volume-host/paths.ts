@@ -1,4 +1,4 @@
-import { VOLUME_MOUNT_BASE } from "../../core/constants";
+import { VOLUME_MOUNT_BASE } from "./constants";
 import * as path from "node:path";
 import {
 	normalizeTrustedSourceRelativePath,

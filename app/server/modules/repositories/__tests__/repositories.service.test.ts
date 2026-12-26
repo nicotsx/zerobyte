@@ -27,6 +27,9 @@ import { repoMutex } from "~/server/core/repository-mutex";
 import { taskStore } from "~/server/modules/tasks/tasks.store";
 import { commands } from "../commands";
 import { repositoriesService } from "../repositories.service";
+import { useLocalVolumeHost } from "~/test/helpers/volume-host";
+
+useLocalVolumeHost();
 
 useBuiltinRepositoryAgent();
 

@@ -12,7 +12,7 @@ import { withContext } from "~/server/core/request-context";
 import { createTestVolume } from "~/test/helpers/volume";
 import { ManagedVolumeHealthCheckJob, VolumeAutoRemountJob } from "~/server/jobs/source-health";
 import { findVolume } from "../volume-queries";
-import { getVolumePath } from "../helpers";
+import { getVolumePath } from "../volume-host/paths";
 import { OPERATION_TIMEOUT } from "../volume-host/constants";
 import { BadRequestError, ConflictError } from "http-errors-enhanced";
 import { useLocalVolumeHost } from "~/test/helpers/volume-host";

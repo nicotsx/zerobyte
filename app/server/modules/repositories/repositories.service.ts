@@ -20,7 +20,6 @@ import {
 	snapshotDownload,
 	runRepositoryConsole,
 } from "~/server/modules/repositories/repository-restic";
-import * as os from "node:os";
 import nodePath from "node:path";
 import { and, eq } from "drizzle-orm";
 import {
@@ -37,9 +36,6 @@ import {
 	type ResticLsResult,
 	repositoryConfigSchema,
 } from "@zerobyte/core/restic";
-import { isPathWithin } from "@zerobyte/core/utils";
-import { config as appConfig } from "~/server/core/config";
-import { DATABASE_URL, RESTORE_BLOCKED_ROOTS, RESTIC_PASS_FILE } from "~/server/core/constants";
 import { serverEvents } from "~/server/core/events";
 import { getOrganizationId } from "~/server/core/request-context";
 import { logger } from "@zerobyte/core/node";
@@ -72,28 +68,6 @@ import {
 
 const lsLimiters = new Map<string, Semaphore.Semaphore>();
 const RESTORE_TASK_RESOURCE_TYPE = "repository";
-
-const getBlockedRestoreTargets = () => {
-	return [
-		...RESTORE_BLOCKED_ROOTS,
-		DATABASE_URL === ":memory:" ? undefined : nodePath.dirname(nodePath.resolve(DATABASE_URL)),
-		nodePath.dirname(nodePath.resolve(RESTIC_PASS_FILE)),
-		nodePath.resolve(os.tmpdir()),
-		appConfig.provisioningPath ? nodePath.dirname(nodePath.resolve(appConfig.provisioningPath)) : undefined,
-	].filter((e) => e !== undefined);
-};
-
-const assertAllowedControllerLocalRestoreTarget = (target: string) => {
-	const resolvedTarget = nodePath.resolve(target);
-
-	for (const blockedTarget of getBlockedRestoreTargets()) {
-		if (isPathWithin(blockedTarget, resolvedTarget)) {
-			throw new BadRequestError(
-				"Restore target path is not allowed. Restoring to this path could overwrite critical system files or application data.",
-			);
-		}
-	}
-};
 
 const getLsLimiter = (repositoryId: string) => {
 	let limiter = lsLimiters.get(repositoryId);
@@ -393,7 +367,6 @@ const restoreSnapshot = async (
 	const snapshot = await getRepositorySnapshot(repository, snapshotId);
 
 	if (destination.kind === "server") {
-		assertAllowedControllerLocalRestoreTarget(destination.target);
 		if (destination.target === "/") await assertServerOriginalRestoreAllowed(repository, snapshot);
 	} else {
 		await assertSourceRestoreAccess(repository, snapshot, destination);

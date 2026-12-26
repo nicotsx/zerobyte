@@ -1,6 +1,6 @@
 import type * as path from "node:path";
 import { expect, test, vi } from "vitest";
-import { getLocalFilesystemSource } from "../helpers";
+import { getLocalFilesystemSource } from "../paths";
 
 vi.mock("node:path", async (original) => {
 	const actual = await original<typeof path>();

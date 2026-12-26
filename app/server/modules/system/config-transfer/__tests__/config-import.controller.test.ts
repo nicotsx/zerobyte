@@ -6,6 +6,7 @@ import { repositoriesTable, sessionsTable, usersTable } from "~/server/db/schema
 import { cryptoUtils } from "~/server/utils/crypto";
 import { generateShortId } from "~/server/utils/id";
 import { createTestSession } from "~/test/helpers/auth";
+import { useTestStorageDiscovery } from "~/test/helpers/storage-discovery";
 import { decryptConfigTransferPayload } from "../envelope";
 import {
 	allowConfigExportPassword,
@@ -18,6 +19,8 @@ import {
 } from "./config-transfer-test-helpers";
 import { loadConfigState } from "./config-transfer-state-test-helpers";
 import { seedConfig } from "./config-transfer-fixture-test-helpers";
+
+useTestStorageDiscovery();
 
 beforeEach(() => {
 	config.webhookAllowedOrigins = ["https://example.com", "https://hooks.slack.example.test"];

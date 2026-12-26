@@ -32,7 +32,7 @@ import { restic } from "~/server/core/restic";
 import { agentManager } from "~/server/modules/agents/agents-manager";
 import { cache, cacheKeys } from "~/server/utils/cache";
 import { repoMutex } from "~/server/core/repository-mutex";
-import { getVolumePath } from "~/server/modules/volumes/helpers";
+import { getVolumePath } from "~/server/modules/volumes/volume-host/paths";
 import { volumeService } from "~/server/modules/volumes/volume.service";
 import { withVolumeOperation } from "~/server/modules/volumes/volume-activity";
 import {
@@ -46,6 +46,9 @@ import {
 import { seedConfig } from "./config-transfer-fixture-test-helpers";
 import { loadConfigState } from "./config-transfer-state-test-helpers";
 import { useLocalVolumeHost } from "~/test/helpers/volume-host";
+import { useTestStorageDiscovery } from "~/test/helpers/storage-discovery";
+
+useTestStorageDiscovery();
 
 useLocalVolumeHost();
 

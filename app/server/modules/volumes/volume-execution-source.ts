@@ -7,7 +7,7 @@ import { toMessage } from "../../utils/errors";
 import { agentManager } from "../agents/agents-manager";
 import { executionPlanner } from "~/server/execution/planner";
 import { requirePlan } from "~/server/execution/require-plan";
-import { getLocalFilesystemSource, getVolumePath } from "./helpers";
+import { getVolumeHost } from "./volume-host/service";
 
 export const assembleVolumeExecutionSource = (volume: Volume): FilesystemSource => {
 	if (volume.sourceKind === "filesystem") {
@@ -15,7 +15,7 @@ export const assembleVolumeExecutionSource = (volume: Volume): FilesystemSource 
 	}
 	requirePlan(executionPlanner.source(volume));
 
-	return getLocalFilesystemSource(getVolumePath(volume));
+	return getVolumeHost().executionSource(volume);
 };
 
 export const runFilesystemCommand = <TCommand extends FilesystemCommand>(

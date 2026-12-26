@@ -16,6 +16,9 @@ import { cryptoUtils } from "~/server/utils/crypto";
 import { config } from "~/server/core/config";
 import { PASSWORD_LOGIN_DISABLED_KEY } from "~/server/core/constants";
 import { dropTrigger, escapeSqlLiteral } from "~/test/helpers/user-org";
+import { useTestStorageDiscovery } from "~/test/helpers/storage-discovery";
+
+useTestStorageDiscovery();
 
 const app = createApp();
 const RECOVERY_KEY_DOWNLOAD_ROLLBACK_TRIGGER = "recovery_key_download_user_abort";

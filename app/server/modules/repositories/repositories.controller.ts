@@ -51,9 +51,9 @@ import {
 	type UnlockRepositoryDto,
 } from "./repositories.dto";
 import { repositoriesService } from "./repositories.service";
-import { getRcloneRemoteInfo, listRcloneRemotes } from "../../utils/rclone";
+import { getStorageDiscovery } from "../system/storage-discovery/service";
 import { requireAuth, requireOrgAdmin, requireUserSession } from "../auth/auth.middleware";
-import { toMessage } from "~/server/utils/errors";
+import { runEffectPromise, toMessage } from "~/server/utils/errors";
 import { requireDevPanel } from "../auth/dev-panel.middleware";
 import { getSnapshotDuration } from "../../utils/snapshots";
 import { asShortId } from "~/server/utils/branded";
@@ -79,18 +79,7 @@ export const repositoriesController = new Hono()
 		return c.json({ message: "Repository created", repository: res.repository }, 201);
 	})
 	.get("/rclone-remotes", listRcloneRemotesDto, async (c) => {
-		const remoteNames = await listRcloneRemotes();
-
-		const remotes = await Promise.all(
-			remoteNames.map(async (name) => {
-				const info = await getRcloneRemoteInfo(name);
-				return {
-					name,
-					type: info?.type ?? "unknown",
-				};
-			}),
-		);
-
+		const remotes = await runEffectPromise(getStorageDiscovery().rcloneRemotes, { signal: c.req.raw.signal });
 		return c.json(remotes);
 	})
 	.get("/:shortId", getRepositoryDto, async (c) => {
