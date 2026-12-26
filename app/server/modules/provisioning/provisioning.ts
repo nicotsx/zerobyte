@@ -196,11 +196,7 @@ const resolveProvisionedAccess = (repository: ProvisionedRepository, existing?: 
 	return enrolledRepositoryAgents(repository.organizationId);
 };
 
-const syncProvisionedRepositories = async (
-	repositories: ProvisionedRepository[],
-	sources: SourcePlacement[],
-	pending: Repository[],
-) => {
+const planProvisionedRepositories = async (repositories: ProvisionedRepository[], sources: SourcePlacement[]) => {
 	const existingRepositories = await db.query.repositoriesTable.findMany({
 		...repositoryWithAccess,
 		where: { provisioningId: { isNotNull: true } },
@@ -222,7 +218,13 @@ const syncProvisionedRepositories = async (
 		}));
 	const plan = executionPlanner.preflight(sources, placements);
 	if (Result.isFailure(plan)) throw plan.failure;
+	return changes;
+};
 
+const syncProvisionedRepositories = async (
+	changes: Awaited<ReturnType<typeof planProvisionedRepositories>>,
+	pending: Repository[],
+) => {
 	for (const { repository, provisioningId, existing, allowedAgentIds } of changes) {
 		if (repository.delete) {
 			await db.delete(repositoriesTable).where(eq(repositoriesTable.provisioningId, provisioningId));
@@ -355,8 +357,17 @@ export const syncProvisionedResources = async (filePath?: string, pending: Repos
 		}
 	}
 
-	await syncProvisionedRepositories(resources.repositories, sources, pending);
-	await syncProvisionedVolumes(resources.volumes);
+	const changes = await planProvisionedRepositories(resources.repositories, sources);
+	const results = await Promise.allSettled([
+		syncProvisionedVolumes(resources.volumes),
+		syncProvisionedRepositories(changes, pending),
+	]);
+	const failures = results.filter((result) => result.status === "rejected");
+	if (failures.length === 1) throw failures[0]!.reason;
+	if (failures.length > 1) {
+		const errors = failures.map((failure) => failure.reason);
+		throw new AggregateError(errors, errors.map(toMessage).join("; "));
+	}
 
 	logger.info(
 		`Synchronized ${resources.repositories.length} provisioned repositor${resources.repositories.length === 1 ? "y" : "ies"} and ${resources.volumes.length} provisioned volume${resources.volumes.length === 1 ? "" : "s"}`,

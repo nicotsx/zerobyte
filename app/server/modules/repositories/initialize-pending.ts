@@ -1,7 +1,7 @@
 import { logger } from "@zerobyte/core/node";
 import { hasServerAccess } from "@zerobyte/contracts/backup-context";
 import { eq } from "drizzle-orm";
-import { Effect, Predicate, Result } from "effect";
+import { Effect, Predicate, Result, Schedule } from "effect";
 import { executionPlanner } from "~/server/execution/planner";
 import { repoMutex } from "~/server/core/repository-mutex";
 import { db } from "~/server/db/db";
@@ -34,7 +34,7 @@ const recordInitialization = (repository: Repository, error: string | null) =>
 const initializeRepository = (candidate: Repository) =>
 	Effect.gen(function* () {
 		yield* repoMutex.acquireExclusiveScoped(candidate.id, "provision");
-		const repository = yield* Effect.try(() =>
+		const lookup = yield* Effect.try(() =>
 			db.query.repositoriesTable
 				.findFirst({
 					...repositoryWithAccess,
@@ -46,7 +46,14 @@ const initializeRepository = (candidate: Repository) =>
 					},
 				})
 				.sync(),
-		);
+		).pipe(Effect.result);
+		if (Result.isFailure(lookup)) {
+			yield* logger.effect.error(
+				`Failed to load ${candidate.name} for initialization: ${toMessage(lookup.failure)}`,
+			);
+			return "retry" as const;
+		}
+		const repository = lookup.success;
 		if (repository?.status !== "pendingInitialization") return "done";
 
 		return yield* withRepositoryRestic(repository, (ops) => ops.init()).pipe(
@@ -92,9 +99,12 @@ export const startRepositoryInitialization = (
 				yield* logger.effect.error(`Cannot initialize ${repository.name}: ${plan.failure.message}`);
 				continue;
 			}
+			const attempt = initialize.pipe(
+				Effect.repeat({ schedule: Schedule.spaced("5 seconds"), while: (result) => result === "retry" }),
+			);
 			const run = Effect.gen(function* () {
 				while (yield* controller.waitForRepositoryAgent(plan.success, repository.type)) {
-					if ((yield* initialize) !== "wait") return;
+					if ((yield* attempt) !== "wait") return;
 				}
 			});
 			yield* Effect.forkScoped(run);

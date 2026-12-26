@@ -109,6 +109,36 @@ test("a failed provisioning read leaves earlier pending repositories untouched",
 	});
 });
 
+test("a repository write failure does not skip valid volume changes", async () => {
+	const { organizationId } = await createTestSession();
+	const path = await createProvisioningFile(organizationId);
+	await writeFile(
+		path,
+		JSON.stringify({
+			repositories: [
+				{
+					id: "missing",
+					organizationId: "deleted-org",
+					name: "Missing",
+					backend: "local",
+					config: { backend: "local", path: tmpdir() },
+				},
+			],
+			volumes: [
+				{
+					id: "source",
+					organizationId,
+					name: "Source",
+					backend: "directory",
+					config: { backend: "directory", path: tmpdir() },
+				},
+			],
+		}),
+	);
+	await expect(syncProvisionedResources(path)).rejects.toThrow();
+	expect(await db.query.volumesTable.findFirst({ where: { organizationId } })).toMatchObject({ name: "Source" });
+});
+
 test("a failed volume sync does not lose a committed repository initialization", async () => {
 	const { organizationId } = await createTestSession();
 	const { agent } = await agentsService.createRemoteAgent(organizationId, "Archive");
@@ -203,6 +233,41 @@ test("provisioning cannot add a revoked machine to a repository", async () => {
 	const path = await createProvisioningFile(organizationId, agent.id);
 	await expect(syncProvisionedResources(path)).rejects.toThrow("revoked machine");
 	expect(await db.query.repositoriesTable.findFirst({ where: { organizationId } })).toBeUndefined();
+});
+
+test("a transient lookup failure releases the lock and retries without a reconnect", async () => {
+	const { organizationId } = await createTestSession();
+	const { agent } = await agentsService.createRemoteAgent(organizationId, "Archive");
+	const path = await createProvisioningFile(organizationId, agent.id);
+	vi.spyOn(agentManager, "findRepositoryAgent").mockImplementation((targets) => targets[0]);
+	const dispatch = vi
+		.spyOn(agentManager, "runResticCommand")
+		.mockReturnValue(Effect.succeed({ success: true, error: null }));
+	const ready = Effect.runSync(Deferred.make<boolean>());
+	await startInitialization(
+		path,
+		vi.fn(() => Deferred.await(ready)),
+	);
+	const repository = await db.query.repositoriesTable.findFirst({ where: { organizationId } });
+	if (!repository) throw new Error("Missing repository");
+	const lookup = vi.spyOn(db.query.repositoriesTable, "findFirst").mockImplementationOnce(() => {
+		throw new Error("database busy");
+	});
+	vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+	try {
+		await Effect.runPromise(Deferred.succeed(ready, true));
+		await vi.advanceTimersByTimeAsync(0);
+		expect(lookup).toHaveBeenCalledOnce();
+		expect(repoMutex.isLocked(repository.id)).toBe(false);
+		expect(dispatch).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(5001);
+		expect(dispatch).toHaveBeenCalledOnce();
+		expect(await db.query.repositoriesTable.findFirst({ where: { organizationId } })).toMatchObject({
+			status: "healthy",
+		});
+	} finally {
+		vi.useRealTimers();
+	}
 });
 
 test("losing readiness before selection releases the lock and waits for another connection", async () => {
