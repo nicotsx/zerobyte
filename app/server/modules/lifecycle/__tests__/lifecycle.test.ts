@@ -1,8 +1,13 @@
-import { Effect } from "effect";
+import { Effect, Layer } from "effect";
 import { afterAll, beforeEach, expect, test, vi } from "vitest";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { Scheduler, type Job } from "../../../core/scheduler";
 import { VolumeHost, getVolumeHost } from "../../volumes/volume-host/service";
+import { agentConnectionsLayer } from "../../agents/controller/layer";
+import { getStorageDiscovery, StorageDiscovery } from "../../system/storage-discovery/service";
+import { testStorageDiscovery } from "~/test/helpers/storage-discovery";
+import { bindApplicationContext } from "../../../runtime/application-context";
+import { initializeDatabase, startBackgroundWork } from "../shared";
 import { acquireApplication } from "../bootstrap";
 
 const mocks = vi.hoisted(() => ({
@@ -14,21 +19,20 @@ const mocks = vi.hoisted(() => ({
 	startLocalAgent: vi.fn(async () => undefined),
 	stopAgentController: vi.fn(async () => undefined),
 	startup: vi.fn(async () => undefined),
+	prepareLocalVolumes: vi.fn(async () => undefined),
 	initializeRepositories: vi.fn(async () => undefined),
 	standardJobs: vi.fn((): Job[] => []),
-	findVolumes: vi.fn(async () => [{ shortId: "local-volume", organizationId: "org-1", name: "Local volume" }]),
-	unmountVolume: vi.fn(async () => ({ status: "unmounted", error: undefined })),
+	unmountLocalVolumes: vi.fn(async () => undefined),
 }));
 
 vi.mock("../../repositories/initialize-pending", () => ({
 	startRepositoryInitialization: () => Effect.promise(mocks.initializeRepositories),
 }));
-vi.mock("../../../db/db", () => ({
-	runDbMigrations: mocks.runDbMigrations,
-	db: { query: { volumesTable: { findMany: mocks.findVolumes } } },
+vi.mock("../../../db/db", () => ({ runDbMigrations: mocks.runDbMigrations }));
+vi.mock("../../volumes/volume-host/lifecycle", () => ({
+	prepareLocalVolumes: mocks.prepareLocalVolumes,
+	unmountLocalVolumes: mocks.unmountLocalVolumes,
 }));
-
-vi.mock("../../volumes/volume.service", () => ({ volumeService: { unmountVolume: mocks.unmountVolume } }));
 
 vi.mock("../../agents/controller/registry", () => ({
 	createAgentController: () => ({
@@ -64,11 +68,54 @@ beforeEach(() => {
 	}
 });
 
+test("shared jobs run without a local host and drain tracked work after connections close", async () => {
+	const services = Layer.merge(agentConnectionsLayer, Layer.succeed(StorageDiscovery, testStorageDiscovery));
+	const scheduler = new Scheduler();
+	const pending = Promise.withResolvers<void>();
+	const tick = Promise.withResolvers<StorageDiscovery["Service"]>();
+	const aborted = vi.fn();
+	const job: Job = {
+		cron: "* * * * * *",
+		async run({ track, signal }) {
+			signal.addEventListener("abort", aborted, { once: true });
+			track(pending.promise);
+			tick.resolve(getStorageDiscovery());
+		},
+	};
+	const startup = Effect.gen(function* () {
+		const run = bindApplicationContext(yield* Effect.context<Layer.Success<typeof services>>());
+		expect(() => run(getVolumeHost)).toThrow("Volume host is unavailable");
+		yield* startBackgroundWork([], scheduler, run, () => [job]);
+		return yield* Effect.promise(() => tick.promise).pipe(Effect.timeout("2 seconds"));
+	});
+
+	await Effect.runPromise(initializeDatabase(Effect.void));
+	const discovery = await Effect.runPromise(startup.pipe(Effect.scoped, Effect.provide(services)));
+	expect(discovery).toBe(testStorageDiscovery);
+	expect(aborted).toHaveBeenCalledBefore(mocks.stopAgentController);
+
+	const drained = vi.fn();
+	const draining = scheduler.drain().then(drained);
+	await Bun.sleep(0);
+	expect(drained).not.toHaveBeenCalled();
+	pending.resolve();
+	await draining;
+	expect(drained).toHaveBeenCalledOnce();
+
+	expect(mocks.runMigrations).toHaveBeenCalledOnce();
+	expect(mocks.markStaleRemoteAgentsOffline).toHaveBeenCalledOnce();
+	expect(mocks.initializeRepositories).toHaveBeenCalledOnce();
+	expect(mocks.ensureLocalAgent).not.toHaveBeenCalled();
+	expect(mocks.startLocalAgent).not.toHaveBeenCalled();
+	expect(mocks.prepareLocalVolumes).not.toHaveBeenCalled();
+	expect(mocks.unmountLocalVolumes).not.toHaveBeenCalled();
+});
+
 test("requests, startup, scheduled work and shutdown share the installed volume host", async () => {
 	let startup: VolumeHost["Service"] | undefined;
 	let scheduled: VolumeHost["Service"] | undefined;
 	let shutdown: VolumeHost["Service"] | undefined;
-	mocks.startup.mockImplementationOnce(async () => {
+	mocks.prepareLocalVolumes.mockImplementationOnce(async () => {
 		startup = getVolumeHost();
 		return undefined;
 	});
@@ -80,9 +127,9 @@ test("requests, startup, scheduled work and shutdown share the installed volume 
 			},
 		},
 	]);
-	mocks.unmountVolume.mockImplementationOnce(async () => {
+	mocks.unmountLocalVolumes.mockImplementationOnce(async () => {
 		shutdown = getVolumeHost();
-		return { status: "unmounted", error: undefined };
+		return undefined;
 	});
 
 	const app = await acquireApplication();
@@ -106,7 +153,12 @@ test("the Nitro plugin bootstraps once and shuts down on close", async () => {
 
 	expect(mocks.startAgentController).toHaveBeenCalledOnce();
 	expect(mocks.startLocalAgent).toHaveBeenCalledOnce();
-	expect(mocks.startup).toHaveBeenCalledBefore(mocks.startLocalAgent);
+	expect(mocks.runDbMigrations).toHaveBeenCalledBefore(mocks.ensureLocalAgent);
+	expect(mocks.ensureLocalAgent).toHaveBeenCalledBefore(mocks.runMigrations);
+	expect(mocks.runMigrations).toHaveBeenCalledBefore(mocks.markStaleRemoteAgentsOffline);
+	expect(mocks.markStaleRemoteAgentsOffline).toHaveBeenCalledBefore(mocks.startAgentController);
+	expect(mocks.startup).toHaveBeenCalledBefore(mocks.prepareLocalVolumes);
+	expect(mocks.prepareLocalVolumes).toHaveBeenCalledBefore(mocks.startLocalAgent);
 	expect(mocks.startLocalAgent).toHaveBeenCalledBefore(mocks.initializeRepositories);
 
 	const close = hook.mock.calls.find(([name]) => name === "close")?.[1] as () => Promise<void>;
@@ -115,11 +167,11 @@ test("the Nitro plugin bootstraps once and shuts down on close", async () => {
 
 	expect(stopScheduler).toHaveBeenCalledBefore(mocks.stopAgentController);
 	expect(mocks.stopAgentController.mock.invocationCallOrder[0]).toBeLessThan(
-		mocks.unmountVolume.mock.invocationCallOrder[0]!,
+		mocks.unmountLocalVolumes.mock.invocationCallOrder[0]!,
 	);
 });
 
-test.each(["startup", "startLocalAgent", "initializeRepositories"] as const)(
+test.each(["startup", "prepareLocalVolumes", "startLocalAgent", "initializeRepositories"] as const)(
 	"requests wait for %s before reaching the application",
 	async (phase) => {
 		const startup = Promise.withResolvers<undefined>();
@@ -182,22 +234,7 @@ test("scheduler failure still stops the agent before failing shutdown", async ()
 	await expect(app.release()).rejects.toBe(schedulerError);
 
 	expect(mocks.stopAgentController).toHaveBeenCalledOnce();
-	expect(mocks.unmountVolume).toHaveBeenCalledOnce();
-});
-
-test("a failed volume unmount does not prevent the remaining volumes from unmounting", async () => {
-	mocks.findVolumes.mockResolvedValueOnce([
-		{ shortId: "first-volume", organizationId: "org-1", name: "First volume" },
-		{ shortId: "second-volume", organizationId: "org-1", name: "Second volume" },
-	]);
-	mocks.unmountVolume.mockRejectedValueOnce(new Error("unmount failed"));
-
-	const { unmountLocalVolumes } = await import("../shutdown");
-	const { withLocalVolumeHost } = await import("~/test/helpers/volume-host");
-	await expect(withLocalVolumeHost(unmountLocalVolumes)).rejects.toThrow("Failed to unmount local volumes");
-
-	expect(mocks.unmountVolume).toHaveBeenNthCalledWith(1, "first-volume", { persistStatus: false });
-	expect(mocks.unmountVolume).toHaveBeenNthCalledWith(2, "second-volume", { persistStatus: false });
+	expect(mocks.unmountLocalVolumes).toHaveBeenCalledOnce();
 });
 
 test("concurrent close requests share one application cleanup", async () => {
@@ -212,7 +249,7 @@ test("concurrent close requests share one application cleanup", async () => {
 
 	expect(stopScheduler).toHaveBeenCalledOnce();
 	expect(mocks.stopAgentController).toHaveBeenCalledOnce();
-	expect(mocks.unmountVolume).toHaveBeenCalledOnce();
+	expect(mocks.unmountLocalVolumes).toHaveBeenCalledOnce();
 });
 
 test("close during startup waits until scheduled work has been activated before stopping it", async () => {
@@ -244,13 +281,16 @@ test("a failed connection layer leaves host volumes untouched", async () => {
 
 	await expect(acquireApplication()).rejects.toThrow("controller failed");
 	expect(mocks.startup).not.toHaveBeenCalled();
-	expect(mocks.unmountVolume).not.toHaveBeenCalled();
+	expect(mocks.unmountLocalVolumes).not.toHaveBeenCalled();
 });
 
-test("failed startup preparation drains connections before cleaning up mounts", async () => {
-	mocks.startup.mockRejectedValueOnce(new Error("preparation failed"));
+test.each(["startup", "prepareLocalVolumes"] as const)(
+	"failed %s drains connections before cleaning up mounts",
+	async (phase) => {
+		mocks[phase].mockRejectedValueOnce(new Error("preparation failed"));
 
-	await expect(acquireApplication()).rejects.toThrow("preparation failed");
-	expect(mocks.startLocalAgent).not.toHaveBeenCalled();
-	expect(mocks.stopAgentController).toHaveBeenCalledBefore(mocks.unmountVolume);
-});
+		await expect(acquireApplication()).rejects.toThrow("preparation failed");
+		expect(mocks.startLocalAgent).not.toHaveBeenCalled();
+		expect(mocks.stopAgentController).toHaveBeenCalledBefore(mocks.unmountLocalVolumes);
+	},
+);

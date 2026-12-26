@@ -4,22 +4,15 @@ import { withContext } from "~/server/core/request-context";
 import { createApplicationHost } from "~/server/runtime/application";
 import { testStorageDiscovery } from "~/test/helpers/storage-discovery";
 import { StorageDiscovery } from "~/server/modules/system/storage-discovery/service";
+import { createTestVolumeHost } from "~/test/helpers/volume-host";
 import { createTestVolume } from "~/test/helpers/volume";
 import { volumeService } from "../../volume.service";
 import { getVolumeHost, VolumeHost } from "../service";
 
 test("managed operations use the injected host across module reloads and retain placement checks", async () => {
 	const volume = await createTestVolume();
-	const run = vi.fn<VolumeHost["Service"]["run"]>().mockResolvedValue({ status: "mounted" });
-	const host = VolumeHost.of({
-		volumePath: vi.fn(),
-		executionSource: vi.fn(),
-		restoreTarget: vi.fn(),
-		run,
-		testConnection: vi.fn(),
-		cleanupDanglingMounts: vi.fn(),
-		drainMountChanges: vi.fn(),
-	});
+	const host = createTestVolumeHost();
+	host.run.mockResolvedValue({ status: "mounted" });
 	const layer = Layer.merge(Layer.succeed(VolumeHost, host), Layer.succeed(StorageDiscovery, testStorageDiscovery));
 	const app = await createApplicationHost(layer).acquire();
 	try {
@@ -39,7 +32,7 @@ test("managed operations use the injected host across module reloads and retain 
 				);
 			}),
 		);
-		expect(run).toHaveBeenCalledExactlyOnceWith(volume, "checkHealth");
+		expect(host.run).toHaveBeenCalledExactlyOnceWith(volume, "checkHealth");
 	} finally {
 		await app.release();
 	}

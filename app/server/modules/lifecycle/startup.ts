@@ -10,23 +10,16 @@ import { backupsService } from "../backups/backups.service";
 import { config } from "~/server/core/config";
 import { syncStartupResources } from "../provisioning/provisioning";
 import { toMessage } from "~/server/utils/errors";
-import { LOCAL_AGENT_ID } from "../agents/constants";
 import { RESTART_TASK_ERROR, taskStore } from "../tasks/tasks.store";
 import { decryptNotificationConfig } from "../notifications/notification-config-secrets";
-import { decryptVolumeConfig } from "../volumes/volume-config-secrets";
 
 const ensureLatestConfigurationSchema = async () => {
-	const volumes = await db.query.volumesTable.findMany({});
+	const volumes = await db.query.volumesTable.findMany({ where: { sourceKind: "filesystem" } });
 
 	for (const volume of volumes) {
 		await withContext({ organizationId: volume.organizationId }, async () => {
 			try {
-				let update: Parameters<typeof volumeService.updateVolume>[1] = {};
-				if (volume.sourceKind !== "filesystem" && volume.config) {
-					update = { config: await decryptVolumeConfig(volume.config) };
-				}
-
-				await volumeService.updateVolume(volume.shortId, update);
+				await volumeService.updateVolume(volume.shortId, {});
 			} catch (err) {
 				logger.error(`Failed to update volume ${volume.name}: ${String(err)}`);
 			}
@@ -81,30 +74,6 @@ export const prepareStartup = async (bootstrapStartedAt?: number) => {
 	const provisioned = await syncStartupResources(config.provisioningPath);
 
 	await ensureLatestConfigurationSchema();
-
-	const volumes = await db.query.volumesTable.findMany({
-		where: {
-			AND: [
-				{ agentId: LOCAL_AGENT_ID },
-				{ sourceKind: "managed" },
-				{
-					OR: [
-						{ type: "directory" },
-						{ status: "mounted" },
-						{ AND: [{ autoRemount: true }, { status: "error" }] },
-					],
-				},
-			],
-		},
-	});
-
-	for (const volume of volumes) {
-		await withContext({ organizationId: volume.organizationId }, async () => {
-			await volumeService.mountVolume(volume.shortId).catch((error) => {
-				logger.error(`Error auto-remounting volume ${volume.name} on startup: ${toMessage(error)}`);
-			});
-		});
-	}
 
 	const { deletedSchedules } = await backupsService.cleanupOrphanedSchedules().catch((err) => {
 		logger.error(`Failed to cleanup orphaned backup schedules on startup: ${err.message}`);

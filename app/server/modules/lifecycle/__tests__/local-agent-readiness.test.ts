@@ -48,7 +48,10 @@ vi.mock("../../../jobs/standard", () => ({ standardJobs: () => [] }));
 vi.mock("../startup", () => ({
 	prepareStartup: mocks.prepareStartup,
 }));
-vi.mock("../shutdown", () => ({ unmountLocalVolumes: mocks.unmount }));
+vi.mock("../../volumes/volume-host/lifecycle", () => ({
+	prepareLocalVolumes: async () => undefined,
+	unmountLocalVolumes: mocks.unmount,
+}));
 
 const kill = vi.fn();
 beforeEach(() => {
