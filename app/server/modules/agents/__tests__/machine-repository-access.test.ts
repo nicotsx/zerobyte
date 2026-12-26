@@ -7,6 +7,7 @@ import { member, repositoriesTable, repositoryAgentAccessTable } from "~/server/
 import { createTestSession, createTestSessionWithRegularMember } from "~/test/helpers/auth";
 import { createTestRepository } from "~/test/helpers/repository";
 import { assertAgentAccess } from "../../repositories/repository-access";
+import * as tokens from "../helpers/tokens";
 import { agentsService } from "../agents.service";
 
 const app = createApp();
@@ -64,6 +65,26 @@ test("enrollment and both editors share grants, including before the new machine
 	expect((await change("local", [b.id], [])).status).toBe(200);
 	expect((await change(agent.id, [], [b.id])).status).toBe(200);
 	expect(await grants(b.shortId)).toEqual(["local"]);
+});
+
+test("losing administrator access during token creation prevents enrollment and grants", async ({ onTestFinished }) => {
+	const { organizationId, user, repository, enroll } = await fixture();
+	const repo = await repository();
+	const createToken = tokens.createAgentToken;
+	const token = vi.spyOn(tokens, "createAgentToken").mockImplementationOnce(async (...args) => {
+		const credentials = await createToken(...args);
+		await db.update(member).set({ role: "member" }).where(eq(member.userId, user.id));
+		return credentials;
+	});
+	onTestFinished(() => token.mockRestore());
+
+	expect((await enroll([repo.id])).status).toBe(403);
+	expect(await db.query.agentsTable.findMany({ where: { organizationId } })).toEqual([]);
+	const grants = await db
+		.select()
+		.from(repositoryAgentAccessTable)
+		.where(eq(repositoryAgentAccessTable.repositoryId, repo.id));
+	expect(grants.map((row) => row.agentId)).toEqual(["local"]);
 });
 
 test("invalid selections roll back machine creation and all grants", async () => {

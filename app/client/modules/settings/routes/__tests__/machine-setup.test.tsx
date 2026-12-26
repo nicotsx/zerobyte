@@ -1,5 +1,5 @@
 import { beforeEach, afterEach, expect, test, vi } from "vitest";
-import { listAgentsOptions } from "~/client/api-client/@tanstack/react-query.gen";
+import { listAgentsOptions, listRepositoriesQueryKey } from "~/client/api-client/@tanstack/react-query.gen";
 import type { ListAgentsResponse } from "~/client/api-client/types.gen";
 import { HttpResponse, http, server } from "~/test/msw/server";
 import { act, cleanup, fireEvent, render, screen, userEvent, waitFor } from "~/test/test-utils";
@@ -386,3 +386,23 @@ test.each([true, false])(
 		expect(submitted).toEqual({ name: "Archive node", repositoryIds: keepOne ? ["a"] : [] });
 	},
 );
+
+test("enrollment submits only visible selections after repositories refresh", async () => {
+	let submitted: unknown;
+	const archive = { id: "b", name: "Archive", type: "rest" };
+	server.use(
+		http.get("/api/v1/agents", () => HttpResponse.json(submitted ? [localAgent, createAgent()] : [localAgent])),
+		http.get("/api/v1/repositories", () => HttpResponse.json([{ id: "a", name: "Offsite", type: "s3" }, archive])),
+		http.post("/api/v1/agents", async ({ request }) => {
+			submitted = await request.json();
+			return HttpResponse.json(credential(), { status: 201 });
+		}),
+	);
+	const { queryClient } = render(<MachineSetupPage organizationId="org-one" />);
+	await userEvent.click(await screen.findByRole("checkbox", { name: /Archive/, checked: true }));
+	queryClient.setQueryData(listRepositoriesQueryKey(), [archive, { id: "c", name: "New", type: "rest" }]);
+	await screen.findByRole("checkbox", { name: /New/, checked: false });
+	expect(screen.queryByRole("checkbox", { name: /Offsite/ })).toBeNull();
+	await startNewMachine();
+	expect(submitted).toEqual({ name: "Archive node", repositoryIds: [] });
+});

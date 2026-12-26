@@ -106,13 +106,10 @@ export const changeAgentRepositories = async (
 		const repositories = loadRepositories(reader, organizationId, ids);
 		for (const repository of repositories) {
 			const current = repository.allowedAgentIds;
-			if (removals.has(repository.id)) {
-				if (!current.includes(agentId))
-					throw new ConflictError("Repository access changed. Reload and try again.");
-				if (current.length === 1) throw lastMachineConflict();
-			} else if (current.includes(agentId)) {
-				throw new ConflictError("Repository access changed. Reload and try again.");
-			}
+			const removing = removals.has(repository.id);
+			const hasAccess = current.includes(agentId);
+			if (removing !== hasAccess) throw new ConflictError("Repository access changed. Reload and try again.");
+			if (removing && current.length === 1) throw lastMachineConflict();
 		}
 		return repositories;
 	};

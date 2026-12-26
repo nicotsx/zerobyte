@@ -1,3 +1,5 @@
+import type { AuthorizationGrant } from "../auth/authorization-grant";
+import { assertCanManageAgents } from "./agent-authorization";
 import {
 	assertMachineRemovableFromRepositories,
 	grantInitialRepositories,
@@ -5,7 +7,7 @@ import {
 import { and, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SQLiteUpdateSetSource } from "drizzle-orm/sqlite-core";
-import { ConflictError, NotFoundError, UnauthorizedError } from "http-errors-enhanced";
+import { ConflictError, ForbiddenError, NotFoundError, UnauthorizedError } from "http-errors-enhanced";
 import { toAgentConnectionUrl } from "@zerobyte/contracts/agent-connection";
 import { db } from "../../db/db";
 import { agentsTable, volumesTable, type Agent, type AgentCapabilities } from "../../db/schema";
@@ -75,7 +77,11 @@ const ensureLocalAgent = async () => {
 
 const getControllerUrl = () => toAgentConnectionUrl(config.baseUrl).toString();
 
-const createRemoteAgent = async (organizationId: string, name: string, repositoryIds: string[] = []) => {
+const createRemoteAgent = async (
+	organizationId: string,
+	name: string,
+	request?: { grant: AuthorizationGrant; repositoryIds?: string[] },
+) => {
 	const id = Bun.randomUUIDv7();
 	const credentialVersion = 1;
 	const credentials = await createAgentToken(id, credentialVersion);
@@ -85,6 +91,11 @@ const createRemoteAgent = async (organizationId: string, name: string, repositor
 
 	const agent = db.transaction(
 		(tx) => {
+			if (request) {
+				if (request.grant.organizationId !== organizationId) throw new ForbiddenError("Forbidden");
+				assertCanManageAgents(request.grant, tx);
+			}
+
 			const created = tx
 				.insert(agentsTable)
 				.values({
@@ -104,7 +115,7 @@ const createRemoteAgent = async (organizationId: string, name: string, repositor
 				.get();
 
 			if (!created) throw new Error("Failed to create remote agent");
-			grantInitialRepositories(tx, organizationId, id, repositoryIds);
+			grantInitialRepositories(tx, organizationId, id, request?.repositoryIds ?? []);
 			return created;
 		},
 		{ behavior: "immediate" },

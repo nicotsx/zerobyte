@@ -270,7 +270,8 @@ export function CreateMachineForm({
 	const [machineName, setMachineName] = useState("");
 	const repositories = useEditableRepositories();
 	const [selection, setSelection] = useState<string[]>();
-	const selected = selection ?? repositories.data?.map((repo) => repo.id) ?? [];
+	const availableIds = repositories.data?.map((repo) => repo.id) ?? [];
+	const selected = selection ? selection.filter((id) => availableIds.includes(id)) : availableIds;
 
 	const isValid = isValidMachineName(machineName);
 	const hasError = machineName.length > 0 && !isValid;

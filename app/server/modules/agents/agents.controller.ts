@@ -127,7 +127,10 @@ export const agentsController = new Hono()
 		const organizationId = c.get("organizationId");
 		const body = c.req.valid("json");
 
-		const enrollment = await agentsService.createRemoteAgent(organizationId, body.name, body.repositoryIds);
+		const enrollment = await agentsService.createRemoteAgent(organizationId, body.name, {
+			grant: c.get("authorizationGrant"),
+			repositoryIds: body.repositoryIds,
+		});
 
 		return c.json<CreateAgentDto>(enrollment, 201);
 	})
