@@ -45,6 +45,9 @@ import {
 } from "./config-transfer-test-helpers";
 import { seedConfig } from "./config-transfer-fixture-test-helpers";
 import { loadConfigState } from "./config-transfer-state-test-helpers";
+import { useLocalVolumeHost } from "~/test/helpers/volume-host";
+
+useLocalVolumeHost();
 
 useBuiltinRepositoryAgent();
 

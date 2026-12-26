@@ -2,6 +2,8 @@ import { EventEmitter } from "node:events";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { Effect } from "effect";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { getAgentRuntimeState } from "../../agents/helpers/runtime-state";
+import { getVolumeHost } from "../../volumes/volume-host/service";
 import { acquireApplication } from "../bootstrap";
 
 const mocks = vi.hoisted(() => ({
@@ -20,7 +22,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../../repositories/initialize-pending", () => ({
 	startRepositoryInitialization: () => Effect.promise(mocks.initializeRepositories),
 }));
-vi.mock("node:child_process", () => ({ spawn: mocks.spawn }));
+vi.mock(import("node:child_process"), async (original) => ({ ...(await original()), spawn: mocks.spawn }));
 vi.mock("../../../core/scheduler", () => ({
 	Scheduler: class {
 		start = mocks.startScheduler;
@@ -143,6 +145,16 @@ test("a late worker exit resumes volume cleanup without another startup", async 
 	vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
 	try {
 		const app = await acquireApplication();
+		const original = app.run(getAgentRuntimeState);
+		const volumeHost = app.run(getVolumeHost);
+		expect(getAgentRuntimeState()).toBe(original);
+		expect(getVolumeHost).toThrow("Volume host is unavailable");
+
+		const cleanup = vi.fn();
+		mocks.unmount.mockImplementationOnce(async () => {
+			cleanup(getAgentRuntimeState(), getVolumeHost());
+			return undefined;
+		});
 		const child = mocks.spawn.mock.results[0]!.value;
 		kill.mockImplementation((signal) => {
 			if (signal === "SIGKILL") {
@@ -160,9 +172,11 @@ test("a late worker exit resumes volume cleanup without another startup", async 
 		await stopping;
 		expect(mocks.stopController).toHaveBeenCalledOnce();
 		expect(mocks.unmount).not.toHaveBeenCalled();
+		expect(getAgentRuntimeState).toThrow("Agent runtime is unavailable");
+		expect(getVolumeHost).toThrow("Volume host is unavailable");
 
 		await vi.advanceTimersByTimeAsync(500);
-		expect(mocks.unmount).toHaveBeenCalledOnce();
+		expect(cleanup).toHaveBeenCalledExactlyOnceWith(original, volumeHost);
 		expect(mocks.spawn).toHaveBeenCalledOnce();
 	} finally {
 		vi.useRealTimers();

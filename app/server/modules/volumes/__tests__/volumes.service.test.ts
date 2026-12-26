@@ -15,6 +15,9 @@ import { findVolume } from "../volume-queries";
 import { getVolumePath } from "../helpers";
 import { OPERATION_TIMEOUT } from "../volume-host/constants";
 import { BadRequestError, ConflictError } from "http-errors-enhanced";
+import { useLocalVolumeHost } from "~/test/helpers/volume-host";
+
+useLocalVolumeHost();
 
 vi.mock("node:fs/promises", async (original) => ({ ...(await original<typeof fs>()) }));
 vi.mock("node:os", async (original) => ({ ...(await original<typeof os>()) }));

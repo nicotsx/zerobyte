@@ -1,6 +1,5 @@
-import { AsyncLocalStorage } from "node:async_hooks";
-import { Context, Effect } from "effect";
-import { getProcessSingleton } from "../../../utils/process-singleton";
+import { Context } from "effect";
+import { currentApplicationContext, publishConnectionContext } from "../../../runtime/application-context";
 import type { createActiveRuns } from "../controller/active-runs";
 import type { AgentController } from "../controller/registry";
 
@@ -8,27 +7,10 @@ type AgentRuntimeState = ReturnType<typeof createActiveRuns> & { readonly contro
 
 export class AgentState extends Context.Service<AgentState, AgentRuntimeState>()("zerobyte/AgentState") {}
 
-const bindings = getProcessSingleton("__zerobyteAgentBindings", () => ({
-	local: new AsyncLocalStorage<AgentRuntimeState>(),
-	current: undefined as AgentRuntimeState | undefined,
-}));
-
-export const withAgentRuntime = <A>(state: AgentRuntimeState, run: () => A) => bindings.local.run(state, run);
-
 export const publishAgentRuntime = (state: AgentRuntimeState) =>
-	Effect.acquireRelease(
-		Effect.suspend(() => {
-			if (bindings.current) return Effect.fail(new Error("An agent runtime is already active"));
-			bindings.current = state;
-			return Effect.void;
-		}),
-		() =>
-			Effect.sync(() => {
-				bindings.current = undefined;
-			}),
-	);
+	publishConnectionContext(Context.make(AgentState, state));
 
-export const findAgentRuntimeState = () => bindings.local.getStore() ?? bindings.current;
+export const findAgentRuntimeState = () => Context.getOrUndefined(currentApplicationContext(), AgentState);
 
 export const getAgentRuntimeState = () => {
 	const state = findAgentRuntimeState();

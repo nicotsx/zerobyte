@@ -26,6 +26,9 @@ import { resticDeps } from "../../../../../apps/agent/src/restic/deps";
 import { executionPlanner } from "~/server/execution/planner";
 import { requirePlan } from "~/server/execution/require-plan";
 import { backupExecutor } from "../backup-executor";
+import { useLocalVolumeHost } from "~/test/helpers/volume-host";
+
+useLocalVolumeHost();
 
 afterEach(() => {
 	vi.restoreAllMocks();

@@ -2,6 +2,7 @@ import { Effect } from "effect";
 import { afterAll, beforeEach, expect, test, vi } from "vitest";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { Scheduler, type Job } from "../../../core/scheduler";
+import { VolumeHost, getVolumeHost } from "../../volumes/volume-host/service";
 import { acquireApplication } from "../bootstrap";
 
 const mocks = vi.hoisted(() => ({
@@ -61,6 +62,40 @@ beforeEach(() => {
 	for (const mock of Object.values(mocks)) {
 		mock.mockClear();
 	}
+});
+
+test("requests, startup, scheduled work and shutdown share the installed volume host", async () => {
+	let startup: VolumeHost["Service"] | undefined;
+	let scheduled: VolumeHost["Service"] | undefined;
+	let shutdown: VolumeHost["Service"] | undefined;
+	mocks.startup.mockImplementationOnce(async () => {
+		startup = getVolumeHost();
+		return undefined;
+	});
+	mocks.standardJobs.mockReturnValueOnce([
+		{
+			cron: "* * * * * *",
+			async run() {
+				scheduled = getVolumeHost();
+			},
+		},
+	]);
+	mocks.unmountVolume.mockImplementationOnce(async () => {
+		shutdown = getVolumeHost();
+		return { status: "unmounted", error: undefined };
+	});
+
+	const app = await acquireApplication();
+	const host = await app.runPromise(VolumeHost);
+	try {
+		expect(startup).toBe(host);
+		expect(app.run(getVolumeHost)).toBe(host);
+		await vi.waitFor(() => expect(scheduled).toBe(host), { timeout: 2000 });
+	} finally {
+		await app.release();
+	}
+	expect(shutdown).toBe(host);
+	expect(getVolumeHost).toThrow("Volume host is unavailable");
 });
 
 test("the Nitro plugin bootstraps once and shuts down on close", async () => {
@@ -158,8 +193,8 @@ test("a failed volume unmount does not prevent the remaining volumes from unmoun
 	mocks.unmountVolume.mockRejectedValueOnce(new Error("unmount failed"));
 
 	const { unmountLocalVolumes } = await import("../shutdown");
-
-	await expect(unmountLocalVolumes()).rejects.toThrow("Failed to unmount local volumes");
+	const { withLocalVolumeHost } = await import("~/test/helpers/volume-host");
+	await expect(withLocalVolumeHost(unmountLocalVolumes)).rejects.toThrow("Failed to unmount local volumes");
 
 	expect(mocks.unmountVolume).toHaveBeenNthCalledWith(1, "first-volume", { persistStatus: false });
 	expect(mocks.unmountVolume).toHaveBeenNthCalledWith(2, "second-volume", { persistStatus: false });

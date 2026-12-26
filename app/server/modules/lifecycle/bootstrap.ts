@@ -1,8 +1,9 @@
 import { startRepositoryInitialization } from "../repositories/initialize-pending";
 import { Effect, Layer, Scope } from "effect";
 import { createApplicationHost } from "../../runtime/application";
+import { bindApplicationContext } from "../../runtime/application-context";
 import { getProcessSingleton } from "../../utils/process-singleton";
-import { AgentState, withAgentRuntime } from "../agents/helpers/runtime-state";
+import { AgentState } from "../agents/helpers/runtime-state";
 import { createHostCleanup } from "./host-cleanup";
 import { Scheduler } from "../../core/scheduler";
 import { runDbMigrations } from "../../db/db";
@@ -12,6 +13,9 @@ import { makeLocalAgentSupervisor } from "../agents/local/supervisor";
 import { runMigrations } from "./migrations";
 import { standardJobs } from "../../jobs/standard";
 import { prepareStartup } from "./startup";
+import { unmountLocalVolumes } from "./shutdown";
+import type { VolumeHost } from "../volumes/volume-host/service";
+import { localVolumeHostLayer } from "../volumes/volume-host/local";
 
 const startupError = (error: unknown) => (error instanceof Error ? error : new Error(String(error)));
 const startupTask = <A>(run: () => Promise<A>) => Effect.tryPromise({ try: run, catch: startupError });
@@ -36,10 +40,14 @@ const createApplication = () => {
 
 			const startup = Effect.gen(function* () {
 				const agents = yield* AgentState;
+				const run = bindApplicationContext(yield* Effect.context<AgentState | VolumeHost>());
 				const scheduler = new Scheduler();
-				yield* Scope.addFinalizer(hostScope, host.cleanup(scheduler));
+				yield* Scope.addFinalizer(
+					hostScope,
+					host.cleanup(scheduler, () => run(unmountLocalVolumes)),
+				);
 
-				const provisioned = yield* startupTask(() => withAgentRuntime(agents, () => prepareStartup(startedAt)));
+				const provisioned = yield* startupTask(() => run(() => prepareStartup(startedAt)));
 
 				const local = yield* makeLocalAgentSupervisor(host.worker);
 				yield* local.start;
@@ -47,12 +55,14 @@ const createApplication = () => {
 
 				yield* Effect.addFinalizer(() => Effect.sync(() => scheduler.stop()));
 				yield* Effect.try({
-					try: () => withAgentRuntime(agents, () => scheduler.start(standardJobs())),
+					try: () => run(() => scheduler.start(standardJobs())),
 					catch: startupError,
 				});
 			});
 
-			return Layer.effectDiscard(startup).pipe(Layer.provideMerge(agentConnectionsLayer));
+			return Layer.effectDiscard(startup).pipe(
+				Layer.provideMerge(Layer.merge(agentConnectionsLayer, localVolumeHostLayer)),
+			);
 		}),
 	);
 

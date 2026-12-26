@@ -2,6 +2,9 @@ import { afterEach, expect, test, vi } from "vitest";
 import { createTestVolume } from "~/test/helpers/volume";
 import { db } from "~/server/db/db";
 import { volumeService } from "~/server/modules/volumes/volume.service";
+import { useLocalVolumeHost } from "~/test/helpers/volume-host";
+
+useLocalVolumeHost();
 
 const loadShutdownModule = async () => {
 	const moduleUrl = new URL("../shutdown.ts", import.meta.url);

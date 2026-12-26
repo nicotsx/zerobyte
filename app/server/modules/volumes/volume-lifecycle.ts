@@ -1,5 +1,5 @@
 import { and, eq } from "drizzle-orm";
-import { BadRequestError, NotFoundError } from "http-errors-enhanced";
+import { NotFoundError } from "http-errors-enhanced";
 import { logger } from "@zerobyte/core/node";
 import { db } from "../../db/db";
 import { volumesTable, type Volume } from "../../db/schema";
@@ -8,26 +8,12 @@ import { serverEvents } from "../../core/events";
 import { runEffectPromise, toMessage } from "../../utils/errors";
 import type { ShortId } from "../../utils/branded";
 import { Effect, Result } from "effect";
-import { executionPlanner } from "~/server/execution/planner";
-import { requirePlan } from "~/server/execution/require-plan";
-import { createVolumeBackend } from "./volume-host";
-import type { VolumeBackend, VolumeBackendResult } from "./volume-host/types";
-import { decryptVolumeConfig } from "./volume-config-secrets";
+import { runVolumeBackendOperation } from "./volume-host/service";
+import type { VolumeBackendResult } from "./volume-host/types";
 import { assembleVolumeExecutionSource, probeSource } from "./volume-execution-source";
 import { findVolume } from "./volume-queries";
 
 type EnsureHealthyVolumeResult = { ready: true; remounted: boolean } | { ready: false; reason: string };
-
-export type LocalVolumeHost = (volume: Volume, operation: keyof VolumeBackend) => Promise<VolumeBackendResult>;
-
-export const runVolumeBackendOperation: LocalVolumeHost = async (volume, operation) => {
-	if (volume.sourceKind !== "managed")
-		throw new BadRequestError("Trusted filesystem sources do not support mount operations");
-	requirePlan(executionPlanner.volumeHost(volume));
-
-	const config = await decryptVolumeConfig(volume.config);
-	return createVolumeBackend({ ...volume, config })[operation]();
-};
 
 const mountLoadedVolume = async (volume: Volume, signal?: AbortSignal) => {
 	signal?.throwIfAborted();

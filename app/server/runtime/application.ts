@@ -1,10 +1,10 @@
-import { Context, type Effect, type Layer, ManagedRuntime } from "effect";
-import { AgentState, withAgentRuntime } from "../modules/agents/helpers/runtime-state";
+import { type Effect, type Layer, ManagedRuntime } from "effect";
+import { bindApplicationContext } from "./application-context";
 
-export const createApplicationHost = <R>(layer: Layer.Layer<AgentState | R, Error>) => {
+export const createApplicationHost = <R>(layer: Layer.Layer<R, Error>) => {
 	const launch = () => {
 		const runtime = ManagedRuntime.make(layer);
-		const ready = runtime.context().then((context) => Context.get(context, AgentState));
+		const ready = runtime.context().then(bindApplicationContext);
 		return { runtime, ready, owners: 0 };
 	};
 
@@ -26,17 +26,15 @@ export const createApplicationHost = <R>(layer: Layer.Layer<AgentState | R, Erro
 		const app = current;
 		app.owners++;
 
-		let state: AgentState["Service"];
+		let run: ReturnType<typeof bindApplicationContext>;
 		try {
-			state = await app.ready;
+			run = await app.ready;
 		} catch (error) {
 			if (current === app) await dispose(app);
 			throw error;
 		}
 
-		const run = <A>(work: () => A) => withAgentRuntime(state, work);
-		const runPromise = <A, E>(effect: Effect.Effect<A, E, AgentState | R>) =>
-			run(() => app.runtime.runPromise(effect));
+		const runPromise = <A, E>(effect: Effect.Effect<A, E, R>) => run(() => app.runtime.runPromise(effect));
 
 		let released: Promise<void> | undefined;
 		const release = () => {
