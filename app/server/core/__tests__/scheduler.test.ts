@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { logger } from "@zerobyte/core/node";
-import { Job, type JobContext, Scheduler } from "../scheduler";
+import { type Job, type JobContext, Scheduler } from "../scheduler";
 
 let scheduler: Scheduler;
 
@@ -37,7 +37,9 @@ describe("Scheduler", () => {
 		const onAbort = vi.fn();
 		const started = vi.fn();
 
-		class SlowJob extends Job {
+		class SlowJob implements Job {
+			readonly cron = "* * * * *";
+
 			async run({ signal, track }: JobContext) {
 				signal.addEventListener("abort", onAbort);
 				await tick.promise;
@@ -45,14 +47,15 @@ describe("Scheduler", () => {
 			}
 		}
 
-		class DispatchJob extends Job {
+		class DispatchJob implements Job {
+			readonly cron = "* * * * *";
+
 			async run() {
 				started();
 			}
 		}
 
-		scheduler.build(SlowJob).schedule("* * * * *");
-		scheduler.build(DispatchJob).schedule("* * * * *");
+		scheduler.start([new SlowJob(), new DispatchJob()]);
 		await vi.advanceTimersByTimeAsync(120_000);
 		const stopped = vi.fn();
 		scheduler.stop();
@@ -60,7 +63,6 @@ describe("Scheduler", () => {
 		try {
 			expect(onAbort).toHaveBeenCalledOnce();
 			expect(vi.getTimerCount()).toBe(0);
-			expect(() => scheduler.build(DispatchJob).schedule("* * * * *")).toThrow();
 			await vi.advanceTimersByTimeAsync(60_000);
 			expect(started).toHaveBeenCalledTimes(2);
 			expect(stopped).not.toHaveBeenCalled();
@@ -75,53 +77,79 @@ describe("Scheduler", () => {
 		expect(stopped).toHaveBeenCalledOnce();
 	});
 
+	test("stopping before registration prevents the first timer from being armed", () => {
+		vi.useFakeTimers();
+		scheduler.stop();
+
+		expect(() => scheduler.start([{ cron: "* * * * *", run: async () => undefined }])).toThrow();
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	test("starting the same scheduler twice cannot duplicate timers", () => {
+		vi.useFakeTimers();
+		const job = { cron: "* * * * *", run: async () => undefined };
+		scheduler.start([job]);
+
+		expect(() => scheduler.start([job])).toThrow("Scheduler already started");
+		expect(vi.getTimerCount()).toBe(1);
+	});
+
+	test("starting with no jobs still prevents a second start", () => {
+		vi.useFakeTimers();
+		scheduler.start([]);
+
+		expect(() => scheduler.start([{ cron: "* * * * *", run: async () => undefined }])).toThrow(
+			"Scheduler already started",
+		);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
 	test("keeps future cron ticks armed while a job is still running", async () => {
 		vi.useFakeTimers({ now: new Date("2026-03-08T00:00:00.000Z") });
 
 		let runCount = 0;
-		let releaseRun: (() => void) | undefined;
+		const running = Promise.withResolvers<void>();
 		const warn = vi.spyOn(logger, "warn");
 
-		class TestJob extends Job {
+		class TestJob implements Job {
+			readonly cron = "* * * * *";
+
 			async run() {
 				runCount += 1;
-				await new Promise<void>((resolve) => {
-					releaseRun = resolve;
-				});
+				await running.promise;
 			}
 		}
 
-		scheduler.build(TestJob).schedule("* * * * *");
+		scheduler.start([new TestJob()]);
 
 		expect(vi.getTimerCount()).toBe(1);
 
-		vi.advanceTimersByTime(60_000);
-		await flushMicrotasks();
+		try {
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(runCount).toBe(1);
+			expect(vi.getTimerCount()).toBe(1);
 
-		expect(runCount).toBe(1);
-		expect(vi.getTimerCount()).toBe(1);
-
-		vi.advanceTimersByTime(60_000);
-		await flushMicrotasks();
-
-		expect(runCount).toBe(1);
-		expect(warn).toHaveBeenCalledWith("Skipping overlapping run for job TestJob");
-		expect(vi.getTimerCount()).toBe(1);
-
-		releaseRun?.();
-		await flushMicrotasks();
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(runCount).toBe(1);
+			expect(warn).toHaveBeenCalledWith("Skipping overlapping run for job TestJob");
+			expect(vi.getTimerCount()).toBe(1);
+		} finally {
+			running.resolve();
+		}
 	});
 
 	test("throws for invalid cron expressions instead of retrying with a fallback timer", () => {
 		vi.useFakeTimers({ now: new Date("2026-03-08T00:00:00.000Z") });
 
-		class InvalidCronJob extends Job {
+		class InvalidCronJob implements Job {
+			readonly cron = "not a cron";
+
 			async run() {
 				return;
 			}
 		}
 
-		expect(() => scheduler.build(InvalidCronJob).schedule("not a cron")).toThrow();
+		expect(() => scheduler.start([new InvalidCronJob()])).toThrow();
 		expect(vi.getTimerCount()).toBe(0);
 	});
 
@@ -131,13 +159,15 @@ describe("Scheduler", () => {
 
 		let runCount = 0;
 
-		class MidnightJob extends Job {
+		class MidnightJob implements Job {
+			readonly cron = "0 0 * * *";
+
 			async run() {
 				runCount += 1;
 			}
 		}
 
-		scheduler.build(MidnightJob).schedule("0 0 * * *");
+		scheduler.start([new MidnightJob()]);
 
 		vi.advanceTimersByTime(59_000);
 		await flushMicrotasks();
@@ -154,13 +184,15 @@ describe("Scheduler", () => {
 
 		let runCount = 0;
 
-		class SpringForwardJob extends Job {
+		class SpringForwardJob implements Job {
+			readonly cron = "0 2 * * *";
+
 			async run() {
 				runCount += 1;
 			}
 		}
 
-		scheduler.build(SpringForwardJob).schedule("0 2 * * *");
+		scheduler.start([new SpringForwardJob()]);
 
 		vi.advanceTimersByTime(60_000);
 		await flushMicrotasks();
@@ -178,13 +210,15 @@ describe("Scheduler", () => {
 
 		let runCount = 0;
 
-		class FallBackJob extends Job {
+		class FallBackJob implements Job {
+			readonly cron = "30 1 * * *";
+
 			async run() {
 				runCount += 1;
 			}
 		}
 
-		scheduler.build(FallBackJob).schedule("30 1 * * *");
+		scheduler.start([new FallBackJob()]);
 
 		vi.advanceTimersByTime(10 * 60_000);
 		await flushMicrotasks();

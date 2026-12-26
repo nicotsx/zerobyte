@@ -1,12 +1,14 @@
 import { repositoryWithAccess } from "~/server/db/repository-access";
-import { Job, type JobContext } from "../core/scheduler";
+import type { Job, JobContext } from "../core/scheduler";
 import { repositoriesService } from "../modules/repositories/repositories.service";
 import { isRepositoryMachineOnline } from "../modules/repositories/repository-restic";
 import { logger } from "@zerobyte/core/node";
 import { db } from "../db/db";
 import { withContext } from "../core/request-context";
 
-export class RepositoryHealthCheckJob extends Job {
+export class RepositoryHealthCheckJob implements Job {
+	readonly cron = "50 12 * * *";
+
 	async run({ signal }: JobContext) {
 		logger.debug("Running health check for all repositories...");
 

@@ -10,10 +10,11 @@ import { agentsService } from "../agents/agents.service";
 import { agentConnectionsLayer } from "../agents/controller/layer";
 import { makeLocalAgentSupervisor } from "../agents/local/supervisor";
 import { runMigrations } from "./migrations";
-import { activateScheduledJobs, prepareStartup } from "./startup";
+import { standardJobs } from "../../jobs/standard";
+import { prepareStartup } from "./startup";
 
-const startupTask = <A>(run: () => Promise<A>) =>
-	Effect.tryPromise({ try: run, catch: (error) => (error instanceof Error ? error : new Error(String(error))) });
+const startupError = (error: unknown) => (error instanceof Error ? error : new Error(String(error)));
+const startupTask = <A>(run: () => Promise<A>) => Effect.tryPromise({ try: run, catch: startupError });
 
 const initialize = Effect.gen(function* () {
 	const startedAt = Date.now();
@@ -45,7 +46,10 @@ const createApplication = () => {
 				yield* startRepositoryInitialization(agents.controller, provisioned);
 
 				yield* Effect.addFinalizer(() => Effect.sync(() => scheduler.stop()));
-				yield* startupTask(() => withAgentRuntime(agents, () => activateScheduledJobs(scheduler)));
+				yield* Effect.try({
+					try: () => withAgentRuntime(agents, () => scheduler.start(standardJobs())),
+					catch: startupError,
+				});
 			});
 
 			return Layer.effectDiscard(startup).pipe(Layer.provideMerge(agentConnectionsLayer));

@@ -7,11 +7,10 @@ export type JobContext = {
 	track: (work: Promise<void>) => void;
 };
 
-export abstract class Job {
-	abstract run(context: JobContext): Promise<unknown>;
+export interface Job {
+	readonly cron: string;
+	run(context: JobContext): Promise<unknown>;
 }
-
-type JobConstructor = new () => Job;
 
 class ScheduledTask {
 	private timer: ReturnType<typeof setTimeout> | null = null;
@@ -90,26 +89,24 @@ class ScheduledTask {
 }
 
 export class Scheduler {
+	private started = false;
 	private readonly tasks: ScheduledTask[] = [];
 	private readonly shutdown = new AbortController();
 	private readonly work = new PendingWork();
 	private readonly context: JobContext = { signal: this.shutdown.signal, track: this.work.track };
 
-	async start() {
+	start(jobs: readonly Job[]) {
+		this.shutdown.signal.throwIfAborted();
+		if (this.started) throw new Error("Scheduler already started");
+		this.started = true;
+
+		for (const job of jobs) {
+			const name = job.constructor.name;
+			const task = new ScheduledTask(name, job.cron, () => this.work.track(this.run(job)));
+			this.tasks.push(task);
+			logger.info(`Scheduled job ${name} with cron: ${job.cron}`);
+		}
 		logger.info("Scheduler started");
-	}
-
-	build(JobClass: JobConstructor) {
-		const job = new JobClass();
-		return {
-			schedule: (cronExpression: string) => {
-				this.shutdown.signal.throwIfAborted();
-				const task = new ScheduledTask(JobClass.name, cronExpression, () => this.work.track(this.run(job)));
-
-				this.tasks.push(task);
-				logger.info(`Scheduled job ${JobClass.name} with cron: ${cronExpression}`);
-			},
-		};
 	}
 
 	private async run(job: Job) {
