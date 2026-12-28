@@ -1,5 +1,5 @@
 import { useTestController } from "~/test/helpers/agent-lifecycle";
-import { afterEach, onTestFinished, expect, test } from "vitest";
+import { afterEach, describe, expect, test } from "vitest";
 import { eq } from "drizzle-orm";
 import { config } from "~/server/core/config";
 import { withContext } from "~/server/core/request-context";
@@ -15,8 +15,15 @@ afterEach(() => {
 	config.flags.enableRemoteAgents = remoteAgentsEnabled;
 });
 
-test.each([false, true])("local browsing requires a worker with runtime present=%s", async (runtimePresent) => {
-	if (runtimePresent) onTestFinished(await useTestController());
+test("local browsing requires a worker without a controller", expectWorkerRequired);
+
+describe("with an agent controller", () => {
+	useTestController();
+
+	test("local browsing requires a worker", expectWorkerRequired);
+});
+
+async function expectWorkerRequired() {
 	const { organizationId, user, headers } = await createTestSession();
 	await db.delete(agentsTable).where(eq(agentsTable.id, "local"));
 	await db.insert(agentsTable).values({
@@ -49,4 +56,4 @@ test.each([false, true])("local browsing requires a worker with runtime present=
 		const response = await app.request(`/api/v1/volumes/filesystem/browse?path=${identifiers}`, { headers });
 		expect(response.status).toBe(503);
 	}
-});
+}

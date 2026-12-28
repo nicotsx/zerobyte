@@ -12,6 +12,8 @@ export const bindApplicationContext =
 	<A>(work: () => A) =>
 		bindings.local.run(context, work);
 
+export const withoutApplicationContext = <A>(work: () => A) => bindings.local.exit(work);
+
 export const currentApplicationContext = () => bindings.local.getStore() ?? bindings.connections ?? Context.empty();
 
 // Nitro WebSocket upgrades run outside the HTTP binding. Only publish the connection layer's services.

@@ -1,8 +1,10 @@
 import { Context, Layer } from "effect";
 import { expect, test } from "vitest";
-import { withTestService } from "~/test/helpers/application-context";
+import { useBareDeployment, withTestService } from "~/test/helpers/application-context";
 import { createApplicationHost } from "../application";
 import { currentApplicationContext } from "../application-context";
+
+useBareDeployment();
 
 class Label extends Context.Service<Label, string>()("test/Label") {}
 class Extra extends Context.Service<Extra, string>()("test/Extra") {}

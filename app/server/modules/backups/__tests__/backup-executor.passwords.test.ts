@@ -3,7 +3,7 @@ import { useTestController } from "~/test/helpers/agent-lifecycle";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { Effect } from "effect";
-import { beforeEach, afterEach, expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { AGENT_PROTOCOL_VERSION, createAgentMessage, parseControllerMessage } from "@zerobyte/contracts/agent-protocol";
 import { buildEnv, cleanupTemporaryKeys } from "@zerobyte/core/restic/server";
@@ -24,7 +24,7 @@ vi.unmock("~/server/utils/crypto");
 const ORGANIZATION_PASSWORD = "organization-default-password";
 const CUSTOM_PASSWORD = "custom-repository-password";
 
-beforeEach(useTestController);
+useTestController();
 
 afterEach(() => {
 	vi.restoreAllMocks();

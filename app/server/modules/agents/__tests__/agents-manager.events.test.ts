@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { fromAny, fromPartial } from "@total-typescript/shoehorn";
 import type { BackupRunPayload, RestoreRunPayload } from "@zerobyte/contracts/agent-protocol";
 import type { AgentManagerEvent } from "../controller/registry";
@@ -39,7 +39,7 @@ const restorePayload = fromPartial<RestoreRunPayload>({
 	restoreId: "restore-1",
 });
 
-beforeEach(useTestController);
+useTestController();
 
 afterEach(() => {
 	controllerMock.onEvent = null;

@@ -1,12 +1,17 @@
+import { beforeEach } from "vitest";
+import { useBareDeployment } from "./application-context";
 import { Context, type Effect, Layer } from "effect";
 import { createApplicationHost } from "~/server/runtime/application";
 import { agentConnectionsLayer } from "~/server/modules/agents/controller/layer";
 import { makeLocalAgentSupervisor } from "~/server/modules/agents/local/supervisor";
 import { runEffectPromise } from "~/server/utils/errors";
 
-export const useTestController = async () => {
-	const app = await createApplicationHost(agentConnectionsLayer).acquire();
-	return app.release;
+export const useTestController = () => {
+	useBareDeployment();
+	beforeEach(async () => {
+		const app = await createApplicationHost(agentConnectionsLayer).acquire();
+		return app.release;
+	});
 };
 
 class LocalSupervisor extends Context.Service<

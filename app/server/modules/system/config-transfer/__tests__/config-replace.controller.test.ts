@@ -45,12 +45,7 @@ import {
 } from "./config-transfer-test-helpers";
 import { seedConfig } from "./config-transfer-fixture-test-helpers";
 import { loadConfigState } from "./config-transfer-state-test-helpers";
-import { useLocalVolumeHost } from "~/test/helpers/volume-host";
-import { useTestStorageDiscovery } from "~/test/helpers/storage-discovery";
-
-useTestStorageDiscovery();
-
-useLocalVolumeHost();
+import { withLocalVolumeHost } from "~/test/helpers/volume-host";
 
 useBuiltinRepositoryAgent();
 
@@ -499,8 +494,8 @@ test("a real volume health check blocks replacement until the backend operation 
 
 	const access = Promise.withResolvers<void>();
 	vi.spyOn(fs, "access").mockImplementationOnce(() => access.promise);
-	const healthCheck = withContext({ organizationId: target.organizationId }, () =>
-		volumeService.checkHealth(volume.shortId),
+	const healthCheck = withLocalVolumeHost(() =>
+		withContext({ organizationId: target.organizationId }, () => volumeService.checkHealth(volume.shortId)),
 	);
 
 	try {
@@ -749,9 +744,12 @@ test("failed unmount preserves configuration and recovery key until unmount succ
 		timedOut: false,
 	});
 
-	await expect(
-		withContext({ organizationId: target.organizationId }, () => volumeService.unmountVolume(volume.shortId)),
-	).resolves.toMatchObject({ status: "error" });
+	const unmountVolume = () =>
+		withLocalVolumeHost(() =>
+			withContext({ organizationId: target.organizationId }, () => volumeService.unmountVolume(volume.shortId)),
+		);
+
+	await expect(unmountVolume()).resolves.toMatchObject({ status: "error" });
 	const state = await loadConfigState(target.organizationId);
 	const org = await loadRecoveryState(target.organizationId);
 	const response = await replace(target);
@@ -762,9 +760,7 @@ test("failed unmount preserves configuration and recovery key until unmount succ
 	expect(await loadRecoveryState(target.organizationId)).toEqual(org);
 
 	unmount.mockResolvedValue({ exitCode: 0, stdout: "", stderr: "", timedOut: false });
-	await expect(
-		withContext({ organizationId: target.organizationId }, () => volumeService.unmountVolume(volume.shortId)),
-	).resolves.toMatchObject({ status: "unmounted" });
+	await expect(unmountVolume()).resolves.toMatchObject({ status: "unmounted" });
 	expect((await replace(target)).status).toBe(200);
 });
 
