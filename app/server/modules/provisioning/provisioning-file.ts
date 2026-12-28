@@ -95,6 +95,13 @@ export const provisionedResourcesSchema = z
 				});
 			}
 			volumeIds.add(key);
+			if (!volume.delete && volume.sourceKind !== "filesystem" && volume.config.backend !== volume.backend) {
+				ctx.addIssue({
+					code: "custom",
+					message: "Volume backend does not match its config",
+					path: ["volumes"],
+				});
+			}
 		}
 	});
 

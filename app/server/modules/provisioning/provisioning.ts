@@ -59,7 +59,7 @@ const planChanges = (resources: ProvisionedResources) => {
 		const source =
 			volume.sourceKind === "filesystem"
 				? volumeSourceFields(volume)
-				: volumeSourceFields({ sourceKind: "managed", config: volume.config, backend: volume.backend });
+				: volumeSourceFields({ sourceKind: "managed", config: volume.config });
 		const values = {
 			organizationId,
 			name,

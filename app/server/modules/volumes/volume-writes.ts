@@ -8,7 +8,7 @@ import { LOCAL_AGENT_ID } from "../agents/constants";
 
 type SourceConfiguration =
 	| { sourceKind: "filesystem"; agentId: string; trustedRootId: string; relativePath: string }
-	| { sourceKind: "managed"; config: BackendConfig; backend?: BackendConfig["backend"] };
+	| { sourceKind: "managed"; config: BackendConfig };
 
 export const volumeSourceFields = (source: SourceConfiguration) => {
 	if (source.sourceKind === "filesystem") {
@@ -17,7 +17,7 @@ export const volumeSourceFields = (source: SourceConfiguration) => {
 	}
 	return {
 		sourceKind: source.sourceKind,
-		type: source.backend ?? source.config.backend,
+		type: source.config.backend,
 		config: source.config,
 		agentId: LOCAL_AGENT_ID,
 		trustedRootId: null,
