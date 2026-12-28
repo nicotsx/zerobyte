@@ -57,7 +57,7 @@ let owner: Awaited<ReturnType<typeof createTestSession>>;
 let outsider: Awaited<ReturnType<typeof createTestSessionWithOrgAdmin>>;
 let member: Awaited<ReturnType<typeof createTestSessionWithRegularMember>>;
 
-beforeEach(useTestController);
+useTestController();
 
 beforeAll(async () => {
 	owner = await createTestSession();

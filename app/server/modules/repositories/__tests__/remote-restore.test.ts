@@ -1,3 +1,4 @@
+import { useBareDeployment } from "~/test/helpers/application-context";
 import { agentManager } from "~/server/modules/agents/agents-manager";
 import { getAgentRuntimeState } from "~/server/modules/agents/helpers/runtime-state";
 import { startTestAgents } from "~/test/helpers/agent-lifecycle";
@@ -21,6 +22,8 @@ import { createTestSession } from "~/test/helpers/auth";
 import { createTestBackupSchedule } from "~/test/helpers/backup";
 import { createTestRepository } from "~/test/helpers/repository";
 import { createTestVolume } from "~/test/helpers/volume";
+
+useBareDeployment();
 
 let agents: Awaited<ReturnType<typeof startTestAgents>>;
 beforeEach(async () => {

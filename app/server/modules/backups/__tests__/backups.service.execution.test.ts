@@ -30,9 +30,6 @@ import {
 	getBackupTaskForSchedule,
 	waitForBackupTaskStatus,
 } from "./backup-execution-setup";
-import { useLocalVolumeHost } from "~/test/helpers/volume-host";
-
-useLocalVolumeHost();
 
 const eventListenerCleanups: Array<() => void> = [];
 

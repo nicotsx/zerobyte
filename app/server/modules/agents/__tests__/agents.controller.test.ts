@@ -11,7 +11,7 @@ import type { AgentSocketHandler } from "../controller/listener";
 import { deriveLocalAgentToken } from "../helpers/tokens";
 import type { BackupRunPayload } from "@zerobyte/contracts/agent-protocol";
 import { createAgentBody } from "../agents.dto";
-import { beforeEach, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import { createApp } from "~/server/app";
 import {
 	createTestSession,
@@ -34,7 +34,7 @@ let owner: Awaited<ReturnType<typeof createTestSession>>;
 let admin: Awaited<ReturnType<typeof createTestSessionWithOrgAdmin>>;
 let member: Awaited<ReturnType<typeof createTestSessionWithRegularMember>>;
 
-beforeEach(useTestController);
+useTestController();
 
 afterEach(() => {
 	vi.restoreAllMocks();

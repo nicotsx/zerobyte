@@ -1,3 +1,4 @@
+import { useBareDeployment } from "~/test/helpers/application-context";
 import { Effect } from "effect";
 import { afterEach, expect, test, vi } from "vitest";
 import { createApplicationHost } from "../../../runtime/application";
@@ -5,6 +6,8 @@ import { fromPartial } from "@total-typescript/shoehorn";
 import { agentManager, getAgentController } from "../agents-manager";
 import { agentConnectionsLayer } from "../controller/layer";
 import { AgentState, getAgentRuntimeState } from "../helpers/runtime-state";
+
+useBareDeployment();
 
 const mocks = vi.hoisted(() => ({
 	start: vi.fn(async () => undefined),

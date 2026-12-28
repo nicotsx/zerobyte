@@ -1,3 +1,4 @@
+import { useBareDeployment } from "~/test/helpers/application-context";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeEach, expect, test, vi } from "vitest";
 import { fromPartial } from "@total-typescript/shoehorn";
@@ -9,6 +10,8 @@ import { testStorageDiscovery } from "~/test/helpers/storage-discovery";
 import { bindApplicationContext } from "../../../runtime/application-context";
 import { initializeDatabase, startBackgroundWork } from "../shared";
 import { acquireApplication } from "../bootstrap";
+
+useBareDeployment();
 
 const mocks = vi.hoisted(() => ({
 	runDbMigrations: vi.fn(async () => undefined),

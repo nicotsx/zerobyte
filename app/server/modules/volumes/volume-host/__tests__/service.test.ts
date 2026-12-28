@@ -1,3 +1,4 @@
+import { useBareDeployment } from "~/test/helpers/application-context";
 import { Layer } from "effect";
 import { expect, test, vi } from "vitest";
 import { withContext } from "~/server/core/request-context";
@@ -8,6 +9,8 @@ import { createTestVolumeHost } from "~/test/helpers/volume-host";
 import { createTestVolume } from "~/test/helpers/volume";
 import { volumeService } from "../../volume.service";
 import { getVolumeHost, VolumeHost } from "../service";
+
+useBareDeployment();
 
 test("managed operations use the injected host across module reloads and retain placement checks", async () => {
 	const volume = await createTestVolume();

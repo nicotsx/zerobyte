@@ -1,3 +1,4 @@
+import { useBareDeployment } from "~/test/helpers/application-context";
 import { getAgentRuntimeState } from "~/server/modules/agents/helpers/runtime-state";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -16,6 +17,8 @@ import { LOCAL_AGENT_ID } from "../constants";
 import { REMOTE_AGENT_CONNECT_PATH } from "../helpers/auth";
 import { deriveLocalAgentToken } from "../helpers/tokens";
 import { startTestAgents } from "~/test/helpers/agent-lifecycle";
+
+useBareDeployment();
 
 let app: Awaited<ReturnType<typeof startTestAgents>> | undefined;
 const originalEnvironment = config.environment;
