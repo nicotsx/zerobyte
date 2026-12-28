@@ -332,6 +332,27 @@ describe("backup command", () => {
 			expect(result?.snapshot_id).toBe("abcd1234");
 		});
 
+		test("keeps exit code 3 when the source path contains an xattr.list component", async () => {
+			const root = "/mnt/xattr.list/data";
+			const readError = JSON.stringify({
+				message_type: "error",
+				error: { message: `readdirent ${root}: input/output error` },
+				during: "archival",
+				item: root,
+			});
+			setup({
+				spawnResult: { exitCode: 3 },
+				onSpawnCall: (params) => {
+					params.onStderr?.(readError);
+				},
+			});
+
+			const { exitCode, warningDetails } = await runBackup(config, root, { organizationId: "org-1" }, mockDeps);
+
+			expect(exitCode).toBe(3);
+			expect(warningDetails).toBe(readError);
+		});
+
 		test("keeps exit code 3 when the xattr.list error is on a file below the backup root", async () => {
 			const root = "/var/lib/zerobyte/volumes/vol-1/_data";
 			const file = `${root}/docs/report.txt`;

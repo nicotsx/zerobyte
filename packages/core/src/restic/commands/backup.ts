@@ -47,11 +47,21 @@ const isBenignRootXattrError = (line: string, sourcePath: string) => {
 	}
 
 	const message = entry.error?.message;
-	if (typeof message !== "string" || !/\bxattr\.list\b/i.test(message) || !/input\/output error/i.test(message)) {
+	if (typeof message !== "string" || !/input\/output error/i.test(message)) {
 		return false;
 	}
 
-	return path.resolve(entry.item) === path.resolve(sourcePath);
+	// Match the `xattr.list <path>: input/output error` operation, not a path
+	// component that happens to be named `xattr.list`.
+	const operation = /(?:^|[\s:])xattr\.list\s+([\s\S]+?):\s*input\/output error/i.exec(message);
+	if (!operation) {
+		return false;
+	}
+
+	return (
+		path.resolve(entry.item) === path.resolve(sourcePath) &&
+		path.resolve(operation[1].trim()) === path.resolve(sourcePath)
+	);
 };
 
 const isTrailingReadWarning = (line: string) =>
