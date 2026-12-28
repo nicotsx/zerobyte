@@ -1,5 +1,9 @@
 import { Effect, Layer, Scope } from "effect";
+import { config } from "../../core/config";
 import { Scheduler } from "../../core/scheduler";
+import { executionCapabilities } from "../../execution/capabilities";
+import { createDeploymentPolicy } from "../../execution/deployment-policy";
+import { deploymentLayer } from "../../execution/planner";
 import { standardJobs } from "../../jobs/standard";
 import { createApplicationHost } from "../../runtime/application";
 import { bindApplicationContext } from "../../runtime/application-context";
@@ -14,9 +18,13 @@ import { createHostCleanup } from "./host-cleanup";
 import { initializeDatabase, startBackgroundWork, startupTask } from "./shared";
 import { prepareStartup } from "./startup";
 
-const standardServices = Layer.mergeAll(agentConnectionsLayer, localVolumeHostLayer, localStorageDiscoveryLayer);
-
 const createStandardApplication = () => {
+	const policy = createDeploymentPolicy(executionCapabilities(config));
+	const standardServices = Layer.mergeAll(
+		agentConnectionsLayer,
+		localVolumeHostLayer,
+		localStorageDiscoveryLayer,
+	).pipe(Layer.provideMerge(deploymentLayer(policy)));
 	const host = createHostCleanup();
 	const applicationLayer = Layer.unwrap(
 		Effect.gen(function* () {
@@ -46,5 +54,7 @@ const createStandardApplication = () => {
 	return createApplicationHost(applicationLayer);
 };
 
-export const acquireApplication = () =>
-	getProcessSingleton("__zerobyteApplication", createStandardApplication).acquire();
+export const acquireApplication = async () => {
+	if (config.deploymentMode !== "standard") throw new Error("Controller deployment is not available in this build.");
+	return getProcessSingleton("__zerobyteApplication", createStandardApplication).acquire();
+};

@@ -1,5 +1,6 @@
 import { Result } from "effect";
-import { executionPlanner, type SourcePlacement } from "~/server/execution/planner";
+import { getDeploymentPolicy } from "~/server/execution/deployment-policy";
+import type { SourcePlacement } from "~/server/execution/placement";
 import { BadRequestError } from "http-errors-enhanced";
 import { normalizeTrustedSourceRelativePath } from "@zerobyte/contracts/volumes";
 import { rcloneRemoteNameSchema } from "@zerobyte/core/restic";
@@ -137,7 +138,8 @@ const planImport = async (payload: ConfigTransferModel, organizationId: string) 
 		]),
 	);
 
-	const preflight = executionPlanner.preflight(sources.values(), repositories.values());
+	const { configuration } = getDeploymentPolicy();
+	const preflight = configuration.preflight(sources.values(), repositories.values());
 	if (Result.isFailure(preflight)) throw new BadRequestError(preflight.failure.message);
 
 	const conflicts = new Map<string, string[]>();
@@ -145,7 +147,7 @@ const planImport = async (payload: ConfigTransferModel, organizationId: string) 
 		const volume = sources.get(schedule.volumeRef);
 		const repository = repositories.get(schedule.repositoryRef);
 		if (!volume || !repository) throw new InvalidConfigTransferError();
-		const plan = executionPlanner.backup(organizationId, volume, repository);
+		const plan = configuration.backup(organizationId, volume, repository);
 		if (Result.isFailure(plan)) conflicts.set(schedule.ref, [plan.failure.message]);
 	}
 
@@ -164,7 +166,7 @@ const planImport = async (payload: ConfigTransferModel, organizationId: string) 
 			throw new InvalidConfigTransferError();
 		}
 
-		const plan = executionPlanner.mirror(primaryRepository, mirrorRepository);
+		const plan = configuration.mirror(primaryRepository, mirrorRepository);
 		if (Result.isFailure(plan)) {
 			if (plan.failure.reason !== "no-common-agent") throw new InvalidConfigTransferError();
 			const reasons = conflicts.get(schedule.ref) ?? [];

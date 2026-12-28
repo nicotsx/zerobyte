@@ -5,7 +5,7 @@ import type { FilesystemSource } from "@zerobyte/contracts/volumes";
 import type { Volume } from "../../db/schema";
 import { toMessage } from "../../utils/errors";
 import { agentManager } from "../agents/agents-manager";
-import { executionPlanner } from "~/server/execution/planner";
+import { executionPlanner, getExecutionPlanner } from "~/server/execution/planner";
 import { requirePlan } from "~/server/execution/require-plan";
 import { getVolumeHost } from "./volume-host/service";
 
@@ -13,7 +13,7 @@ export const assembleVolumeExecutionSource = (volume: Volume): FilesystemSource 
 	if (volume.sourceKind === "filesystem") {
 		return { rootId: volume.trustedRootId, relativePath: volume.relativePath };
 	}
-	requirePlan(executionPlanner.source(volume));
+	requirePlan(getExecutionPlanner().source(volume));
 
 	return getVolumeHost().executionSource(volume);
 };
@@ -23,7 +23,8 @@ export const runFilesystemCommand = <TCommand extends FilesystemCommand>(
 	organizationId: string,
 	command: TCommand,
 ) =>
-	Effect.fromResult(executionPlanner.filesystem(organizationId, agentId)).pipe(
+	executionPlanner.pipe(
+		Effect.flatMap((planner) => Effect.fromResult(planner.filesystem(organizationId, agentId))),
 		Effect.flatMap((target) => agentManager.runFilesystemCommand(target.agentId, target.organizationId, command)),
 		Effect.mapError(
 			(error) => new ServiceUnavailableError(`Filesystem source is unavailable: ${toMessage(error)}`),

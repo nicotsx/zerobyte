@@ -2,10 +2,13 @@ import { useBareDeployment } from "~/test/helpers/application-context";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeEach, expect, test, vi } from "vitest";
 import { fromPartial } from "@total-typescript/shoehorn";
+import { config } from "../../../core/config";
 import { Scheduler, type Job } from "../../../core/scheduler";
 import { VolumeHost, getVolumeHost } from "../../volumes/volume-host/service";
+import { ExecutionPlanner } from "~/server/execution/planner";
 import { agentConnectionsLayer } from "../../agents/controller/layer";
 import { getStorageDiscovery, StorageDiscovery } from "../../system/storage-discovery/service";
+import { controllerPlanner } from "~/test/helpers/execution-planner";
 import { testStorageDiscovery } from "~/test/helpers/storage-discovery";
 import { bindApplicationContext } from "../../../runtime/application-context";
 import { initializeDatabase, startBackgroundWork } from "../shared";
@@ -71,8 +74,22 @@ beforeEach(() => {
 	}
 });
 
+test("controller deployment cannot start the standard runtime", async () => {
+	const mode = config.deploymentMode;
+	try {
+		config.deploymentMode = "controller";
+		await expect(acquireApplication()).rejects.toThrow("Controller deployment is not available");
+		expect(mocks.runDbMigrations).not.toHaveBeenCalled();
+		expect(mocks.startLocalAgent).not.toHaveBeenCalled();
+	} finally {
+		config.deploymentMode = mode;
+	}
+});
+
 test("shared jobs run without a local host and drain tracked work after connections close", async () => {
-	const services = Layer.merge(agentConnectionsLayer, Layer.succeed(StorageDiscovery, testStorageDiscovery));
+	const services = Layer.merge(agentConnectionsLayer, Layer.succeed(StorageDiscovery, testStorageDiscovery)).pipe(
+		Layer.provideMerge(Layer.succeed(ExecutionPlanner, controllerPlanner)),
+	);
 	const scheduler = new Scheduler();
 	const pending = Promise.withResolvers<void>();
 	const tick = Promise.withResolvers<StorageDiscovery["Service"]>();

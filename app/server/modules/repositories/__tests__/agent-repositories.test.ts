@@ -17,9 +17,9 @@ import { agentsService } from "~/server/modules/agents/agents.service";
 import { generateShortId } from "~/server/utils/id";
 import { createTestRepository } from "~/test/helpers/repository";
 import { createTestSession } from "~/test/helpers/auth";
-import { createExecutionPlanner } from "~/server/execution/planner";
+import { withControllerDeployment } from "~/test/helpers/deployment";
 import { LOCAL_AGENT_ID } from "../../agents/constants";
-import { createRepositoryRouter, withRepositoryRestic } from "../repository-restic";
+import { runRepositoryConsole, snapshotDownload, withRepositoryRestic } from "../repository-restic";
 import { repositoriesService } from "../repositories.service";
 
 useBuiltinRepositoryAgent();
@@ -534,56 +534,51 @@ describe("agent-owned repositories", () => {
 		await expect(command).rejects.toThrow("not available for repositories stored on another machine");
 	});
 
-	test("checks a remote disk without loading server Restic and forwards cancellation", async () => {
+	test("checks a remote disk, forwards cancellation and rejects local operations", async () => {
 		const machine = await createMachine(session.organizationId, "Archive");
 		const repository = await insertAgentRepository(machine.id, session.organizationId);
-		const planner = createExecutionPlanner({
-			builtInAgent: false,
-			remoteAgents: true,
-			localVolumeHost: false,
-			serverRestic: false,
-		});
-		const router = createRepositoryRouter(planner);
-		const controller = new AbortController();
-		const result = { success: false, hasErrors: true, output: "check failed", error: "corrupt pack" };
-		const dispatch = vi.spyOn(agentManager, "runResticCommand").mockReturnValue(Effect.succeed(result));
+		await withControllerDeployment(async () => {
+			const controller = new AbortController();
+			const result = { success: false, hasErrors: true, output: "check failed", error: "corrupt pack" };
+			const dispatch = vi.spyOn(agentManager, "runResticCommand").mockReturnValue(Effect.succeed(result));
 
-		const check = router.withRepositoryRestic(repository, (ops) => ops.check(controller.signal));
-		await expect(Effect.runPromise(check)).resolves.toEqual(result);
-		expect(dispatch).toHaveBeenCalledWith(
-			machine.id,
-			expect.objectContaining({
-				organizationId: session.organizationId,
-				command: { name: "restic.check" },
-				signal: controller.signal,
-			}),
-		);
-
-		const disk = { ...repository, agentId: LOCAL_AGENT_ID, config: localConfig };
-		const mirror = {
-			...disk,
-			id: "network-mirror",
-			allowedAgentIds: [LOCAL_AGENT_ID],
-			type: "rest" as const,
-			config: { backend: "rest" as const, url: "https://archive.test" },
-		};
-		await expect(
-			Effect.runPromise(router.withRepositoryRestic(repository, (ops) => ops.copy(mirror, { tag: "job" }))),
-		).rejects.toThrow("built-in agent is unavailable");
-		await expect(Effect.runPromise(router.withRepositoryRestic(disk, (ops) => ops.init()))).rejects.toThrow(
-			"built-in agent is unavailable",
-		);
-		expect(() => router.snapshotDownload(disk)).toThrow("built-in agent is unavailable");
-		await expect(
-			Effect.runPromise(
-				router.runRepositoryConsole(disk, {
-					command: "stats",
-					onStdout: vi.fn(),
-					onStderr: vi.fn(),
+			const check = withRepositoryRestic(repository, (ops) => ops.check(controller.signal));
+			await expect(Effect.runPromise(check)).resolves.toEqual(result);
+			expect(dispatch).toHaveBeenCalledWith(
+				machine.id,
+				expect.objectContaining({
+					organizationId: session.organizationId,
+					command: { name: "restic.check" },
+					signal: controller.signal,
 				}),
-			),
-		).rejects.toThrow("built-in agent is unavailable");
-		expect(dispatch).toHaveBeenCalledOnce();
+			);
+
+			const disk = { ...repository, agentId: LOCAL_AGENT_ID, config: localConfig };
+			const mirror = {
+				...disk,
+				id: "network-mirror",
+				allowedAgentIds: [LOCAL_AGENT_ID],
+				type: "rest" as const,
+				config: { backend: "rest" as const, url: "https://archive.test" },
+			};
+			await expect(
+				Effect.runPromise(withRepositoryRestic(repository, (ops) => ops.copy(mirror, { tag: "job" }))),
+			).rejects.toThrow("built-in agent is unavailable");
+			await expect(Effect.runPromise(withRepositoryRestic(disk, (ops) => ops.init()))).rejects.toThrow(
+				"built-in agent is unavailable",
+			);
+			expect(() => snapshotDownload(disk)).toThrow("built-in agent is unavailable");
+			await expect(
+				Effect.runPromise(
+					runRepositoryConsole(disk, {
+						command: "stats",
+						onStdout: vi.fn(),
+						onStderr: vi.fn(),
+					}),
+				),
+			).rejects.toThrow("built-in agent is unavailable");
+			expect(dispatch).toHaveBeenCalledOnce();
+		});
 	});
 
 	test.each([

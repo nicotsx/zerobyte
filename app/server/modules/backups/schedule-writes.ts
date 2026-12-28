@@ -1,13 +1,15 @@
+import { Result } from "effect";
+import { repositoryWithAccess } from "~/server/db/repository-access";
 import { assertRepositoryAccessUnchanged } from "../repositories/repository-access";
 import { and, eq, ne } from "drizzle-orm";
-import { ConflictError, NotFoundError } from "http-errors-enhanced";
+import { BadRequestError, ConflictError, NotFoundError } from "http-errors-enhanced";
 import { db } from "../../db/db";
 import { backupSchedulesTable, type BackupSchedule, type BackupScheduleInsert, type Repository } from "../../db/schema";
 import { asShortId } from "~/server/utils/branded";
 import { repositoryQueries } from "./backups.queries";
 import type { UpdateBackupScheduleBody } from "./backups.dto";
 import { calculateNextRun } from "./backup.helpers";
-import { executionPlanner } from "~/server/execution/planner";
+import { getDeploymentPolicy } from "~/server/execution/deployment-policy";
 import { requirePlan } from "~/server/execution/require-plan";
 
 const assertScheduleNameAvailable = (
@@ -46,7 +48,11 @@ export const insertSchedule = (values: NewSchedule) =>
 
 			const repository = repositoryQueries.findByIdOrShortId(repositoryId, organizationId, tx).sync();
 			if (!repository) throw new NotFoundError("Repository not found");
-			requirePlan(executionPlanner.backup(organizationId, volume, repository));
+			requirePlan(
+				getDeploymentPolicy()
+					.forSchedule(values.enabled ?? true)
+					.backup(organizationId, volume, repository),
+			);
 
 			assertScheduleNameAvailable(tx, organizationId, values.name);
 			const created = tx
@@ -111,6 +117,45 @@ const timingUpdate = (schedule: BackupSchedule, next: Timing) => {
 	};
 };
 
+const assertSchedulePlacement = (
+	tx: Pick<typeof db, "query">,
+	schedule: BackupSchedule,
+	repository: Repository,
+	enabled: boolean,
+) => {
+	const { organizationId, volumeId } = schedule;
+	const volume = tx.query.volumesTable
+		.findFirst({
+			where: { id: volumeId, organizationId },
+			columns: { organizationId: true, sourceKind: true, agentId: true },
+		})
+		.sync();
+	if (!volume) throw new NotFoundError("Volume not found");
+
+	assertRepositoryAccessUnchanged(repository, tx);
+	const rules = getDeploymentPolicy().forSchedule(enabled);
+	requirePlan(rules.backup(organizationId, volume, repository));
+	if (!enabled || schedule.enabled) return;
+
+	const mirrors = tx.query.backupScheduleMirrorsTable
+		.findMany({
+			where: { scheduleId: schedule.id, enabled: true },
+			columns: {},
+			with: {
+				repository: {
+					...repositoryWithAccess,
+					columns: { id: true, organizationId: true, name: true, type: true, agentId: true },
+				},
+			},
+		})
+		.sync();
+	for (const { repository: mirror } of mirrors) {
+		const plan = rules.mirror(repository, mirror);
+		if (Result.isFailure(plan))
+			throw new BadRequestError(`Cannot mirror to ${mirror.name}: ${plan.failure.message}`);
+	}
+};
+
 type ScheduleEdit = {
 	repository: Repository;
 	validatedMirrors: Set<number> | undefined;
@@ -122,22 +167,14 @@ export const saveScheduleEdit = (schedule: BackupSchedule, { repository, validat
 		(tx) => {
 			const { organizationId } = schedule;
 			if (values.name !== undefined) assertScheduleNameAvailable(tx, organizationId, values.name, schedule.id);
-			const volume = tx.query.volumesTable
-				.findFirst({
-					where: { id: schedule.volumeId, organizationId },
-					columns: { organizationId: true, sourceKind: true, agentId: true },
-				})
-				.sync();
-			if (!volume) throw new NotFoundError("Volume not found");
-			requirePlan(executionPlanner.backup(organizationId, volume, repository));
-
-			assertRepositoryAccessUnchanged(repository, tx);
+			const enabled = values.enabled ?? schedule.enabled;
+			assertSchedulePlacement(tx, schedule, repository, enabled);
 			assertMirrorsUnchanged(tx, schedule.id, validatedMirrors);
 
 			const edit = {
 				...values,
 				repositoryId: repository.id,
-				enabled: values.enabled ?? schedule.enabled,
+				enabled,
 			};
 			const updated = tx
 				.update(backupSchedulesTable)
@@ -151,16 +188,22 @@ export const saveScheduleEdit = (schedule: BackupSchedule, { repository, validat
 		{ behavior: "immediate" },
 	);
 
-export const saveScheduleEnabled = (schedule: BackupSchedule, enabled: boolean) => {
-	const updated = db
-		.update(backupSchedulesTable)
-		.set({
-			enabled,
-			...timingUpdate(schedule, { ...schedule, enabled }),
-			updatedAt: Date.now(),
-		})
-		.where(matchesSchedule(schedule))
-		.returning({ id: backupSchedulesTable.id })
-		.get();
-	if (!updated) throw scheduleChanged();
-};
+export const saveScheduleEnabled = (schedule: BackupSchedule & { repository: Repository }, enabled: boolean) =>
+	db.transaction(
+		(tx) => {
+			if (enabled) assertSchedulePlacement(tx, schedule, schedule.repository, enabled);
+
+			const updated = tx
+				.update(backupSchedulesTable)
+				.set({
+					enabled,
+					...timingUpdate(schedule, { ...schedule, enabled }),
+					updatedAt: Date.now(),
+				})
+				.where(matchesSchedule(schedule))
+				.returning({ id: backupSchedulesTable.id })
+				.get();
+			if (!updated) throw scheduleChanged();
+		},
+		{ behavior: "immediate" },
+	);

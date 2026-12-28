@@ -28,7 +28,8 @@ const envSchema = z
 		APP_SECRET_FILE: z.string().optional(),
 		BASE_URL: z.string(),
 		ENABLE_DEV_PANEL: z.string().default("false"),
-		ENABLE_REMOTE_AGENTS: z.string().default("false"),
+		ENABLE_REMOTE_AGENTS: z.string().optional(),
+		ZEROBYTE_DEPLOYMENT_MODE: z.enum(["standard", "controller"]).default("standard"),
 		ZEROBYTE_AGENT_ALLOW_INSECURE_HTTP: z.string().default("false"),
 		WEBHOOK_ALLOWED_ORIGINS: z.string().optional(),
 		PROVISIONING_PATH: z.string().optional(),
@@ -46,6 +47,17 @@ const envSchema = z
 		),
 	})
 	.transform((s, ctx) => {
+		const controller = s.ZEROBYTE_DEPLOYMENT_MODE === "controller";
+		if (controller && s.ZEROBYTE_RUNTIME === "desktop") {
+			ctx.addIssue({ code: "custom", message: "Controller deployment is unavailable on desktop." });
+		}
+		if (controller && s.ENABLE_REMOTE_AGENTS !== undefined && s.ENABLE_REMOTE_AGENTS !== "true") {
+			ctx.addIssue({
+				code: "custom",
+				message: "Controller deployment requires ENABLE_REMOTE_AGENTS=true or unset.",
+			});
+		}
+
 		let baseUrl = unquote(s.BASE_URL);
 		const trustedOrigins = s.TRUSTED_ORIGINS?.split(",").map(unquote).filter(Boolean) ?? [];
 
@@ -148,13 +160,14 @@ const envSchema = z
 			flags: {
 				disableRateLimiting: s.DISABLE_RATE_LIMITING === "true" || s.NODE_ENV === "test",
 				enableDevPanel: s.ENABLE_DEV_PANEL === "true",
-				enableRemoteAgents: s.ENABLE_REMOTE_AGENTS === "true",
+				enableRemoteAgents: controller || s.ENABLE_REMOTE_AGENTS === "true",
 				allowInsecureAgentHttp: s.ZEROBYTE_AGENT_ALLOW_INSECURE_HTTP === "true",
 			},
 			provisioningPath: s.PROVISIONING_PATH,
 			allowedHosts,
 			webhookAllowedOrigins,
 			runtime: s.ZEROBYTE_RUNTIME,
+			deploymentMode: s.ZEROBYTE_DEPLOYMENT_MODE,
 			devAgentPort: s.NODE_ENV === "development" ? s.ZEROBYTE_DEV_AGENT_PORT : 0,
 			desktop: {
 				resourcesDir: s.ZEROBYTE_DESKTOP_RESOURCES_DIR,

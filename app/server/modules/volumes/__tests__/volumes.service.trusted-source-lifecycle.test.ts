@@ -5,6 +5,7 @@ import { eq } from "drizzle-orm";
 import { db } from "~/server/db/db";
 import { agentsTable, volumesTable } from "~/server/db/schema";
 import { withContext } from "~/server/core/request-context";
+import { withLocalOnlyDeployment } from "~/test/helpers/deployment";
 import { createTestSession } from "~/test/helpers/auth";
 import { createTrustedFilesystemSource } from "./trusted-filesystem-source.fixture";
 import { createTestRepository } from "~/test/helpers/repository";
@@ -224,12 +225,9 @@ describe("trusted filesystem source lifecycle", () => {
 						config: { backend: "rest", url: "https://archive.test" },
 					},
 		);
-		await createTestBackupSchedule({
-			organizationId,
-			name: "Family archive",
-			volumeId: volume.id,
-			repositoryId: repository.id,
-		});
+		const placement = { organizationId, volumeId: volume.id, repositoryId: repository.id };
+		await createTestBackupSchedule({ ...placement, name: "Family archive", enabled: true });
+		await createTestBackupSchedule({ ...placement, name: "Paused archive", enabled: false });
 		agentManagerMock.runFilesystemCommand.mockReturnValue(
 			Effect.succeed({ name: "filesystem.statfs", result: { total: 100, used: 10, free: 90 } }),
 		);
@@ -242,10 +240,26 @@ describe("trusted filesystem source lifecycle", () => {
 		);
 		if (type === "local") {
 			await expect(move).rejects.toThrow("Family archive");
+			await expect(move).rejects.toThrow("Paused archive");
 			expect(await db.query.volumesTable.findFirst({ where: { id: volume.id } })).toEqual(volume);
 		} else {
 			await expect(move).resolves.toMatchObject({ volume: { agentId: destination } });
 		}
+	});
+
+	test("a move to a disabled remote machine fails before dispatch or persistence", async () => {
+		const { organizationId, user } = await createTestSession();
+		const { volume } = await createTrustedFilesystemSource(organizationId);
+		const { agentId } = await createTrustedFilesystemSource(organizationId);
+		await withLocalOnlyDeployment(() =>
+			withContext({ organizationId, userId: user.id }, async () => {
+				await expect(volumeService.updateVolume(volume.shortId, { agentId })).rejects.toThrow(
+					"Remote agents are disabled",
+				);
+			}),
+		);
+		expect(agentManagerMock.runFilesystemCommand).not.toHaveBeenCalled();
+		expect(await db.query.volumesTable.findFirst({ where: { id: volume.id } })).toEqual(volume);
 	});
 
 	test("rejects a move when a schedule is created during preflight", async () => {

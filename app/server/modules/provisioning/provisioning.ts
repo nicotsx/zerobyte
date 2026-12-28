@@ -3,7 +3,7 @@ import { Result } from "effect";
 import { db } from "~/server/db/db";
 import { repositoryWithAccess, type AccessTransaction } from "~/server/db/repository-access";
 import type { Repository } from "~/server/db/schema";
-import { executionPlanner } from "~/server/execution/planner";
+import { getDeploymentPolicy } from "~/server/execution/deployment-policy";
 import { toMessage } from "~/server/utils/errors";
 import { LOCAL_AGENT_ID } from "../agents/constants";
 import { provisionedRepositoryAccess } from "../repositories/repository-access";
@@ -100,7 +100,7 @@ const applyChanges = (changes: Changes, pending: Repository[]) => {
 	const repositories = changes.repositories.flatMap(({ values }) =>
 		values ? [{ ...values, type: values.config.backend }] : [],
 	);
-	const plan = executionPlanner.preflight(sources, repositories);
+	const plan = getDeploymentPolicy().configuration.preflight(sources, repositories);
 	if (Result.isFailure(plan)) throw plan.failure;
 
 	const results = [

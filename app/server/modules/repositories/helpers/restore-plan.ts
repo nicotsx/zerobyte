@@ -3,7 +3,7 @@ import { normalizeTrustedSourceRelativePath } from "@zerobyte/contracts/volumes"
 import { isAgentDisk, hasServerAccess } from "@zerobyte/contracts/backup-context";
 import { Result } from "effect";
 import { allowsRestore, restoreRoots } from "~/server/execution/machine-permissions";
-import { executionPlanner, type AgentTarget } from "~/server/execution/planner";
+import { getExecutionPlanner, type AgentTarget } from "~/server/execution/planner";
 import { requirePlan } from "~/server/execution/require-plan";
 import { runFilesystemCommand } from "../../volumes/volume-execution-source";
 import { findCommonAncestor, isPathWithin } from "@zerobyte/core/utils";
@@ -57,7 +57,7 @@ const readRestoreLocation = (agentId: string, { targetPath, targetFolder }: Dest
 
 export const planRestoreDestination = (repository: RestoreRepository, input: DestinationInput): RestoreDestination => {
 	const agentId = input.targetAgentId ?? LOCAL_AGENT_ID;
-	const agent = requirePlan(executionPlanner.restore(repository, agentId));
+	const agent = requirePlan(getExecutionPlanner().restore(repository, agentId));
 	const location = readRestoreLocation(agentId, input);
 	return { ...location, agent };
 };
@@ -96,7 +96,7 @@ const resolveSource = async (repository: RestoreRepository, snapshot: RestoreSna
 	}
 	if (agentId === LOCAL_AGENT_ID) return unavailable("This snapshot has no remote source machine.");
 	if (!serverHasRuntimeFeature("remoteAgents")) return unavailable("Remote agents are disabled.");
-	const plan = executionPlanner.restore(repository, agentId);
+	const plan = getExecutionPlanner().restore(repository, agentId);
 	if (Result.isFailure(plan)) {
 		return unavailable(
 			plan.failure.reason === "incompatible"

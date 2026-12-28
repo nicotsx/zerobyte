@@ -6,7 +6,6 @@ import * as nodeRuntime from "@zerobyte/core/node";
 import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { validateBackupExecution } from "../helpers/backup-lifecycle";
-import { executionPlanner } from "~/server/execution/planner";
 import { requirePlan } from "~/server/execution/require-plan";
 import { backupExecutor } from "../backup-executor";
 import { agentManager } from "../../agents/agents-manager";
@@ -18,6 +17,7 @@ import { withContext } from "~/server/core/request-context";
 import { db } from "~/server/db/db";
 import { getVolumePath } from "../../volumes/volume-host/paths";
 import { useLocalVolumeHost } from "~/test/helpers/volume-host";
+import { testPlanner } from "~/test/helpers/execution-planner";
 
 useLocalVolumeHost();
 
@@ -86,7 +86,7 @@ test("controller prepares source health and dispatches only its path, never mana
 		await withContext({ organizationId }, () =>
 			backupExecutor.execute({
 				jobId: "prepare-1",
-				target: requirePlan(executionPlanner.backup(schedule.organizationId, volume, repository)),
+				target: requirePlan(testPlanner.backup(schedule.organizationId, volume, repository)),
 				schedule,
 				volume,
 				repository,
@@ -139,7 +139,7 @@ test("cancelling during controller filesystem preparation prevents backup dispat
 			withContext({ organizationId }, () =>
 				backupExecutor.execute({
 					jobId: "cancel-1",
-					target: requirePlan(executionPlanner.backup(schedule.organizationId, volume, repository)),
+					target: requirePlan(testPlanner.backup(schedule.organizationId, volume, repository)),
 					schedule,
 					volume,
 					repository,
@@ -174,7 +174,7 @@ test("manually unmounted managed volume fails preparation without dispatch or au
 		withContext({ organizationId }, () =>
 			backupExecutor.execute({
 				jobId: "manual-1",
-				target: requirePlan(executionPlanner.backup(schedule.organizationId, volume, repository)),
+				target: requirePlan(testPlanner.backup(schedule.organizationId, volume, repository)),
 				schedule,
 				volume,
 				repository,
@@ -222,7 +222,7 @@ test.each(["health", "unmount"] as const)(
 			withContext({ organizationId }, () =>
 				backupExecutor.execute({
 					jobId: "cancel-network",
-					target: requirePlan(executionPlanner.backup(schedule.organizationId, volume, repository)),
+					target: requirePlan(testPlanner.backup(schedule.organizationId, volume, repository)),
 					schedule,
 					volume,
 					repository,

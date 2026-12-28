@@ -69,6 +69,7 @@ describe("parseConfig", () => {
 			appSecret: validAppSecret,
 			baseUrl: "https://example.com",
 			runtime: "server",
+			deploymentMode: "standard",
 			devAgentPort: 0,
 			desktop: {
 				resourcesDir: undefined,
@@ -150,6 +151,30 @@ describe("parseConfig", () => {
 				SERVER_IDLE_TIMEOUT: timeout,
 			}),
 			"SERVER_IDLE_TIMEOUT",
+		);
+	});
+
+	test.each([undefined, "true"])("controller deployment enables remote agents (%s)", (value) => {
+		const config = parseConfig(createEnv({ ZEROBYTE_DEPLOYMENT_MODE: "controller", ENABLE_REMOTE_AGENTS: value }));
+		expect(config.deploymentMode).toBe("controller");
+		expect(config.flags.enableRemoteAgents).toBe(true);
+	});
+
+	test.each(["false", "", "0", "TRUE"])(
+		"rejects conflicting remote settings in controller deployment (%s)",
+		(value) => {
+			expectParseConfigToExit(
+				createEnv({ ZEROBYTE_DEPLOYMENT_MODE: "controller", ENABLE_REMOTE_AGENTS: value }),
+				"requires ENABLE_REMOTE_AGENTS=true or unset",
+			);
+		},
+	);
+
+	test("rejects unknown deployments and controller desktop configurations", () => {
+		expectParseConfigToExit(createEnv({ ZEROBYTE_DEPLOYMENT_MODE: "other" }), "ZEROBYTE_DEPLOYMENT_MODE");
+		expectParseConfigToExit(
+			createEnv({ ZEROBYTE_DEPLOYMENT_MODE: "controller", ZEROBYTE_RUNTIME: "desktop" }),
+			"unavailable on desktop",
 		);
 	});
 

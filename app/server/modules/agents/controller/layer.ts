@@ -1,6 +1,8 @@
-import { Effect, Layer } from "effect";
+import { Context, Effect, Layer } from "effect";
 import { config } from "../../../core/config";
-import { AgentState, publishAgentRuntime } from "../helpers/runtime-state";
+import { ExecutionPlanner } from "../../../execution/planner";
+import { publishConnectionContext } from "../../../runtime/application-context";
+import { AgentState } from "../helpers/runtime-state";
 import { listenForRemoteAgents } from "../remote/dev-listener";
 import { createActiveRuns } from "./active-runs";
 import { scopedAgentListener } from "./listener";
@@ -9,10 +11,12 @@ import { createAgentController } from "./registry";
 export const agentConnectionsLayer = Layer.effect(
 	AgentState,
 	Effect.gen(function* () {
+		const planner = yield* ExecutionPlanner;
 		const runs = createActiveRuns();
 		const controller = createAgentController(runs.handleAgentManagerEvent);
 		const state = { ...runs, controller };
-		yield* publishAgentRuntime(state);
+		const connections = Context.make(AgentState, state).pipe(Context.add(ExecutionPlanner, planner));
+		yield* publishConnectionContext(connections);
 
 		const port = config.devAgentPort;
 		if (port) yield* scopedAgentListener(() => listenForRemoteAgents(controller, port));

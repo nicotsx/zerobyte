@@ -23,10 +23,10 @@ import { handleBackupRunCommand } from "../../../../../apps/agent/src/commands/b
 import { createBuiltinRootRegistry } from "../../../../../apps/agent/src/trusted-roots";
 import type { ControllerCommandContext, RunningJob } from "../../../../../apps/agent/src/context";
 import { resticDeps } from "../../../../../apps/agent/src/restic/deps";
-import { executionPlanner } from "~/server/execution/planner";
 import { requirePlan } from "~/server/execution/require-plan";
 import { backupExecutor } from "../backup-executor";
 import { useLocalVolumeHost } from "~/test/helpers/volume-host";
+import { testPlanner } from "~/test/helpers/execution-planner";
 
 useLocalVolumeHost();
 
@@ -139,7 +139,7 @@ test.each([
 			const result = await withContext({ organizationId: TEST_ORG_ID }, () =>
 				backupExecutor.execute({
 					jobId: "webhook-backup",
-					target: requirePlan(executionPlanner.backup(schedule.organizationId, volume, repository)),
+					target: requirePlan(testPlanner.backup(schedule.organizationId, volume, repository)),
 					schedule,
 					volume,
 					repository,

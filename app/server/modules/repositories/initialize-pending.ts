@@ -2,7 +2,7 @@ import { logger } from "@zerobyte/core/node";
 import { hasServerAccess } from "@zerobyte/contracts/backup-context";
 import { eq } from "drizzle-orm";
 import { Effect, Predicate, Result, Schedule } from "effect";
-import { executionPlanner } from "~/server/execution/planner";
+import { ExecutionPlanner } from "~/server/execution/planner";
 import { repoMutex } from "~/server/core/repository-mutex";
 import { db } from "~/server/db/db";
 import { repositoryWithAccess } from "~/server/db/repository-access";
@@ -86,6 +86,7 @@ export const startRepositoryInitialization = (
 	provisioned: readonly Repository[],
 ) =>
 	Effect.gen(function* () {
+		const planner = yield* ExecutionPlanner;
 		for (const repository of provisioned) {
 			if (repository.status !== "pendingInitialization") continue;
 			const initialize = initializeRepository(repository);
@@ -94,7 +95,7 @@ export const startRepositoryInitialization = (
 				continue;
 			}
 
-			const plan = executionPlanner.repository(repository);
+			const plan = planner.repository(repository);
 			if (Result.isFailure(plan)) {
 				yield* logger.effect.error(`Cannot initialize ${repository.name}: ${plan.failure.message}`);
 				continue;

@@ -1,4 +1,15 @@
 import { Context } from "effect";
+import { aroundEach } from "vitest";
+import { ExecutionPlanner } from "~/server/execution/planner";
+import { DeploymentPolicy } from "~/server/execution/deployment-policy";
+import {
+	controllerPolicy,
+	testPolicy,
+	controllerPlanner,
+	testPlanner,
+	localOnlyPolicy,
+	localOnlyPlanner,
+} from "./execution-planner";
 import { StorageDiscovery } from "~/server/modules/system/storage-discovery/service";
 import { getLocalFilesystemSource, getVolumePath } from "~/server/modules/volumes/volume-host/paths";
 import { restoreTarget } from "~/server/modules/volumes/volume-host/restore-target";
@@ -11,6 +22,8 @@ const unexpectedVolumeOperation = async (): Promise<never> => {
 };
 
 const standardDeployment = Context.make(StorageDiscovery, testStorageDiscovery).pipe(
+	Context.add(DeploymentPolicy, testPolicy),
+	Context.add(ExecutionPlanner, testPlanner),
 	Context.add(VolumeHost, {
 		volumePath: getVolumePath,
 		executionSource: (volume) => getLocalFilesystemSource(getVolumePath(volume)),
@@ -23,3 +36,17 @@ const standardDeployment = Context.make(StorageDiscovery, testStorageDiscovery).
 );
 
 export const withStandardDeployment = bindApplicationContext(standardDeployment);
+export const withLocalOnlyDeployment = bindApplicationContext(
+	standardDeployment.pipe(
+		Context.add(DeploymentPolicy, localOnlyPolicy),
+		Context.add(ExecutionPlanner, localOnlyPlanner),
+	),
+);
+
+const controllerDeployment = Context.make(ExecutionPlanner, controllerPlanner).pipe(
+	Context.add(DeploymentPolicy, controllerPolicy),
+	Context.add(StorageDiscovery, testStorageDiscovery),
+);
+
+export const withControllerDeployment = bindApplicationContext(controllerDeployment);
+export const useControllerDeployment = () => aroundEach(withControllerDeployment);

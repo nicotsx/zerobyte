@@ -25,7 +25,7 @@ import { commands } from "./commands";
 import { createBackupCommand } from "./commands/backup-command";
 import { taskStore } from "../tasks/tasks.store";
 import type { ParsedTask } from "~/schemas/tasks";
-import { executionPlanner } from "~/server/execution/planner";
+import { getExecutionPlanner } from "~/server/execution/planner";
 import { requirePlan } from "~/server/execution/require-plan";
 import { presentRepositories } from "../repositories/repository-presentation";
 import { assertRepositoryOnline, assertRepositoryTargetsOnline } from "../repositories/repository-restic";
@@ -132,8 +132,8 @@ const createSchedule = async (data: CreateBackupScheduleBody) => {
 
 const primaryChanged = () => new ConflictError("The primary repository changed. Reload the schedule and try again.");
 
-const assertMirrorCompatible = async (source: Repository, mirror: Repository) => {
-	const reason = await getMirrorIncompatibility(source, mirror);
+const assertMirrorCompatible = async (source: Repository, mirror: Repository, enabled: boolean) => {
+	const reason = await getMirrorIncompatibility(source, mirror, enabled);
 	if (reason) throw new BadRequestError(`Cannot mirror to ${mirror.name}: ${reason}`);
 };
 
@@ -145,7 +145,7 @@ const validatePrimaryChange = async (schedule: ScheduleWithRepository, repositor
 	if (mirrors.length && repository.agentId !== schedule.repository.agentId) {
 		throw new BadRequestError("Remove the mirrors before changing the repository machine, then add them again.");
 	}
-	await Promise.all(mirrors.map((mirror) => assertMirrorCompatible(repository, mirror.repository)));
+	await Promise.all(mirrors.map((mirror) => assertMirrorCompatible(repository, mirror.repository, mirror.enabled)));
 	return new Set(mirrors.map((mirror) => mirror.id));
 };
 
@@ -194,9 +194,6 @@ const setScheduleEnabled = async (scheduleIdOrShortId: number | string, enabled:
 	const error = validateScheduleTiming({ cronExpression: schedule.cronExpression, enabled });
 	if (error) throw new BadRequestError(error);
 
-	if (enabled) {
-		requirePlan(executionPlanner.backup(schedule.organizationId, schedule.volume, schedule.repository));
-	}
 	saveScheduleEnabled(schedule, enabled);
 };
 
@@ -301,7 +298,7 @@ const updateMirrors = async (scheduleIdOrShortId: number | string, data: UpdateS
 				throw new NotFoundError(`Repository ${mirror.repositoryId} not found`);
 			}
 
-			await assertMirrorCompatible(schedule.repository, repo);
+			await assertMirrorCompatible(schedule.repository, repo, mirror.enabled);
 			return { scheduleId: schedule.id, repositoryId: repo.id, enabled: mirror.enabled, repository: repo };
 		}),
 	);
@@ -585,7 +582,7 @@ const startMirrorSync = async (
 ) => {
 	const { schedule, plan } = await getMirrorContext(scheduleIdOrShortId, mirrorShortId);
 	const { sourceRepository, mirrorRepository } = plan;
-	const targets = requirePlan(executionPlanner.mirror(sourceRepository, mirrorRepository));
+	const targets = requirePlan(getExecutionPlanner().mirror(sourceRepository, mirrorRepository));
 	const reason = await getMirrorCredentialConflict(sourceRepository, mirrorRepository);
 	if (reason) throw new BadRequestError(reason);
 	assertRepositoryTargetsOnline(targets, sourceRepository.type);

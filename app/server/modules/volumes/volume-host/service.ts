@@ -2,7 +2,7 @@ import type { BackendConfig, FilesystemSource } from "@zerobyte/contracts/volume
 import { Context } from "effect";
 import { BadRequestError } from "http-errors-enhanced";
 import type { Volume } from "../../../db/schema";
-import { executionPlanner } from "../../../execution/planner";
+import { getExecutionPlanner } from "../../../execution/planner";
 import { requirePlan } from "../../../execution/require-plan";
 import { currentApplicationContext } from "../../../runtime/application-context";
 import type { VolumeBackend, VolumeBackendResult } from "./types";
@@ -31,7 +31,7 @@ export const getVolumeHost = () => {
 export const runVolumeBackendOperation = (volume: Volume, operation: keyof VolumeBackend) => {
 	if (volume.sourceKind !== "managed")
 		throw new BadRequestError("Trusted filesystem sources do not support mount operations");
-	requirePlan(executionPlanner.volumeHost(volume));
+	requirePlan(getExecutionPlanner().volumeHost(volume));
 
 	return getVolumeHost().run(volume, operation);
 };

@@ -15,7 +15,7 @@ import { createTestRepository } from "~/test/helpers/repository";
 import { createTestBackupSchedule } from "~/test/helpers/backup";
 import { createTrustedFilesystemSource } from "../../volumes/__tests__/trusted-filesystem-source.fixture";
 import { encryptRepositoryConfig } from "../../repositories/repository-config-secrets";
-import { executionPlanner } from "~/server/execution/planner";
+import { testPlanner } from "~/test/helpers/execution-planner";
 import { requirePlan } from "~/server/execution/require-plan";
 import { backupExecutor } from "../backup-executor";
 
@@ -135,7 +135,7 @@ test.each([
 
 		const completion = backupExecutor.execute({
 			jobId: randomUUID(),
-			target: requirePlan(executionPlanner.backup(schedule.organizationId, volume, repository)),
+			target: requirePlan(testPlanner.backup(schedule.organizationId, volume, repository)),
 			schedule,
 			volume,
 			repository,

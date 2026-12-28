@@ -11,7 +11,7 @@ import { createTrustedFilesystemSource } from "../../volumes/__tests__/trusted-f
 import { createTestSession } from "~/test/helpers/auth";
 import { createTestRepository } from "~/test/helpers/repository";
 import { createTestBackupSchedule } from "~/test/helpers/backup";
-import { executionPlanner } from "~/server/execution/planner";
+import { testPlanner } from "~/test/helpers/execution-planner";
 import { requirePlan } from "~/server/execution/require-plan";
 import { backupExecutor } from "../backup-executor";
 
@@ -39,7 +39,7 @@ test("keeps the captured source and machine together when a queued source is edi
 		repositoryId: repository.id,
 	});
 
-	const target = requirePlan(executionPlanner.backup(organizationId, original.volume, repository));
+	const target = requirePlan(testPlanner.backup(organizationId, original.volume, repository));
 
 	await db
 		.update(volumesTable)
@@ -90,7 +90,7 @@ test("a queued backup cannot dispatch credentials after the source loses reposit
 		volumeId: volume.id,
 		repositoryId: repository.id,
 	});
-	const target = requirePlan(executionPlanner.backup(organizationId, volume, repository));
+	const target = requirePlan(testPlanner.backup(organizationId, volume, repository));
 	const dispatch = vi.spyOn(agentManager, "runBackup");
 	db.transaction((tx) => replaceRepositoryAccess(tx, repository, ["local"]));
 

@@ -1,5 +1,5 @@
 import { Result } from "effect";
-import { executionPlanner } from "~/server/execution/planner";
+import { getDeploymentPolicy } from "~/server/execution/deployment-policy";
 import type { RepositoryConfig } from "@zerobyte/core/restic";
 import { cryptoUtils } from "./crypto";
 
@@ -129,11 +129,11 @@ type MirrorRepository = {
 export const getMirrorIncompatibility = async (
 	source: MirrorRepository,
 	mirror: MirrorRepository,
+	enabled = true,
 ): Promise<string | null> => {
-	const plan = executionPlanner.mirror(
-		{ ...source, type: source.config.backend },
-		{ ...mirror, type: mirror.config.backend },
-	);
+	const plan = getDeploymentPolicy()
+		.forSchedule(enabled)
+		.mirror({ ...source, type: source.config.backend }, { ...mirror, type: mirror.config.backend });
 	if (Result.isFailure(plan)) return plan.failure.message;
 	return getMirrorCredentialConflict(source, mirror);
 };

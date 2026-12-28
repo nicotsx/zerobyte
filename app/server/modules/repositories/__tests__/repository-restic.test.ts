@@ -5,7 +5,33 @@ import { handleServiceError } from "~/server/utils/errors";
 import { createTestRepository } from "~/test/helpers/repository";
 import { db } from "~/server/db/db";
 import { createDoctorCommand } from "../commands/doctor-command";
-import { withRepositoryRestic } from "../repository-restic";
+import { createApplicationHost } from "~/server/runtime/application";
+import { ExecutionPlanner } from "~/server/execution/planner";
+import { snapshotDownload, withRepositoryRestic } from "../repository-restic";
+import { controllerPlanner, testPlannerLayer } from "~/test/helpers/execution-planner";
+
+vi.mock("../execution/server", () => {
+	throw new Error("Planning must reject local operations before loading server Restic");
+});
+
+test("a provided planner takes precedence over the host before dispatch and download", async () => {
+	const repository = await createTestRepository();
+	const host = await createApplicationHost(testPlannerLayer).acquire();
+	const run = vi.fn(() => Effect.void);
+	try {
+		const download = host.run(() => snapshotDownload(repository));
+		const remoteOnly = Effect.provideService(ExecutionPlanner, controllerPlanner);
+		await expect(host.runPromise(remoteOnly(withRepositoryRestic(repository, run)))).rejects.toThrow(
+			"built-in agent is unavailable",
+		);
+		expect(run).not.toHaveBeenCalled();
+		await expect(host.runPromise(remoteOnly(download("latest", { path: "/" })))).rejects.toThrow(
+			"built-in agent is unavailable",
+		);
+	} finally {
+		await host.release();
+	}
+});
 
 const invalidPlacement = () =>
 	createTestRepository({
