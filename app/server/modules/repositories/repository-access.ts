@@ -136,3 +136,18 @@ export const validateAccessUpdate = (reader: Pick<typeof db, "query">, repositor
 	if (!ids.length && current.length) throw lastMachineConflict();
 	validateMachineIds(reader, repository.organizationId, ids, current);
 };
+
+export const provisionedRepositoryAccess = (
+	organizationId: string,
+	backend: RepositoryBackend,
+	requested: string[] | undefined,
+	existing?: Repository,
+) => {
+	if (!isSharedRepositoryBackend(backend)) return [LOCAL_AGENT_ID];
+	if (requested) {
+		validateRepositoryAccess(organizationId, backend, requested, existing?.allowedAgentIds);
+		return requested;
+	}
+	if (existing && isSharedRepositoryBackend(existing.type)) return existing.allowedAgentIds;
+	return enrolledRepositoryAgents(organizationId);
+};
