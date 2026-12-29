@@ -20,7 +20,7 @@ import { withContext } from "~/server/core/request-context";
 import * as backendCompatibility from "~/server/utils/backend-compatibility";
 import { cryptoUtils } from "~/server/utils/crypto";
 import { createTestBackupSchedule } from "~/test/helpers/backup";
-import { TEST_ORG_ID } from "~/test/helpers/organization";
+import { ensureTestOrganization, TEST_ORG_ID } from "~/test/helpers/organization";
 import { createTestRepository } from "~/test/helpers/repository";
 import { createTestVolume } from "~/test/helpers/volume";
 
@@ -204,6 +204,8 @@ test("lists and saves compatible SFTP mirrors and consistently explains rejected
 });
 
 const registerNas = async () => {
+	await ensureTestOrganization();
+
 	await db
 		.insert(agentsTable)
 		.values({ id: "nas", kind: "remote", name: "NAS", organizationId: TEST_ORG_ID })
