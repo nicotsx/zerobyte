@@ -71,6 +71,20 @@ describe("provisioning", () => {
 		).toThrow("Duplicate provisioned repository id for organization acme: shared-id");
 	});
 
+	test("rejects a managed volume with conflicting backend declarations", () => {
+		const volume = {
+			id: "docs",
+			name: "Documents",
+			organizationId: session.organizationId,
+			backend: "smb",
+			config: { backend: "directory", path: "/data" },
+		};
+		expect(() => provisionedResourcesSchema.parse({ volumes: [volume] })).toThrow(
+			"Volume backend does not match its config",
+		);
+		expect(() => provisionedResourcesSchema.parse({ volumes: [{ ...volume, delete: true }] })).not.toThrow();
+	});
+
 	test("rejects mismatched repository backends before syncing any resources", async ({ onTestFinished }) => {
 		const directory = await fs.mkdtemp(path.join(os.tmpdir(), "zerobyte-provisioning-"));
 		onTestFinished(() => fs.rm(directory, { recursive: true, force: true }));
