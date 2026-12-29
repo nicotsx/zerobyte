@@ -1,4 +1,5 @@
-import { replaceRepositoryAccess } from "~/server/db/repository-access";
+import { insertRepository } from "../../repositories/repository-writes";
+import { insertVolume, volumeSourceFields } from "../../volumes/volume-writes";
 import { and, eq, gt, inArray, ne } from "drizzle-orm";
 import { ConflictError } from "http-errors-enhanced";
 import { repoMutex } from "~/server/core/repository-mutex";
@@ -159,30 +160,25 @@ const importRepositories = (
 	for (const repository of repositories) {
 		const id = Bun.randomUUIDv7();
 		const bandwidth = bandwidthFields(repository.config);
-		tx.insert(repositoriesTable)
-			.values({
+		const allowedAgentIds = repository.allowedMachineRefs.map((ref) =>
+			ref === null ? LOCAL_AGENT_ID : getRequiredId(machineIds, ref, "machine"),
+		);
+
+		insertRepository(
+			tx,
+			{
 				id,
 				shortId: generateShortId(),
 				name: repository.name,
-				type: repository.config.backend,
 				config: repository.config,
 				compressionMode: repository.compressionMode,
 				status: "unknown",
 				autoCheckEnabled: repository.autoCheckEnabled,
 				...bandwidth,
 				organizationId,
-				agentId:
-					repository.config.backend === "local" && repository.allowedMachineRefs[0] != null
-						? getRequiredId(machineIds, repository.allowedMachineRefs[0], "machine")
-						: LOCAL_AGENT_ID,
-			})
-			.run();
-		replaceRepositoryAccess(
-			tx,
-			{ id, type: repository.config.backend },
-			repository.allowedMachineRefs.map((ref) =>
-				ref === null ? LOCAL_AGENT_ID : getRequiredId(machineIds, ref, "machine"),
-			),
+				agentId: repository.config.backend === "local" ? allowedAgentIds[0] : LOCAL_AGENT_ID,
+			},
+			allowedAgentIds,
 		);
 		ids.set(repository.ref, id);
 	}
@@ -225,30 +221,26 @@ const importVolumes = (
 	const ids = new Map<string, number>();
 
 	for (const volume of volumes) {
-		const inserted = tx
-			.insert(volumesTable)
-			.values({
-				shortId: generateShortId(),
-				name: volume.name,
-				type: volume.sourceKind === "managed" ? volume.config.backend : null,
-				status: "unmounted",
-				config: volume.sourceKind === "managed" ? volume.config : null,
-				sourceKind: volume.sourceKind === "managed" ? "managed" : "filesystem",
-				agentId:
-					volume.machineRef === null
-						? LOCAL_AGENT_ID
-						: getRequiredId(machineIds, volume.machineRef, "machine"),
-				trustedRootId: volume.sourceKind === "agent-filesystem" ? volume.trustedRootId : null,
-				relativePath: volume.sourceKind === "agent-filesystem" ? volume.relativePath : null,
-				autoRemount: volume.autoRemount,
-				organizationId,
-			})
-			.returning({ id: volumesTable.id })
-			.get();
-
-		if (!inserted) {
-			throw new Error(`Failed to import volume ${volume.ref}`);
-		}
+		const source =
+			volume.sourceKind === "managed"
+				? volumeSourceFields(volume)
+				: volumeSourceFields({
+						sourceKind: "filesystem",
+						agentId:
+							volume.machineRef === null
+								? LOCAL_AGENT_ID
+								: getRequiredId(machineIds, volume.machineRef, "machine"),
+						trustedRootId: volume.trustedRootId,
+						relativePath: volume.relativePath,
+					});
+		const inserted = insertVolume(tx, {
+			shortId: generateShortId(),
+			name: volume.name,
+			organizationId,
+			status: "unmounted",
+			autoRemount: volume.autoRemount,
+			...source,
+		});
 		ids.set(volume.ref, inserted.id);
 	}
 
