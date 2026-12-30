@@ -140,7 +140,7 @@ class RepositoryMutex {
 		return lock;
 	}
 
-	private tryAcquireManyRows(requests: LockRequest[]) {
+	#tryAcquireManyRows(requests: LockRequest[]) {
 		const now = Date.now();
 
 		return writeLocks((tx) => {
@@ -161,7 +161,7 @@ class RepositoryMutex {
 		});
 	}
 
-	private createWaiter(request: LockRequest, waiterId: string) {
+	#createWaiter(request: LockRequest, waiterId: string) {
 		return Effect.sync(() => {
 			const now = Date.now();
 			writeLocks((tx) => {
@@ -182,7 +182,7 @@ class RepositoryMutex {
 		});
 	}
 
-	private deleteWaiter(waiterId: string) {
+	#deleteWaiter(waiterId: string) {
 		return Effect.sync(() =>
 			db
 				.delete(repositoryLockWaitersTable)
@@ -269,7 +269,7 @@ class RepositoryMutex {
 		});
 	}
 
-	private waitForQueuedLock(request: LockRequest) {
+	#waitForQueuedLock(request: LockRequest) {
 		const waiterId = this.generateLockId();
 
 		const attempt = Effect.sync(() => this.tryPromoteWaiter(waiterId)).pipe(
@@ -280,7 +280,7 @@ class RepositoryMutex {
 
 				if (attempt.status === "missing") {
 					return Effect.gen({ self: this }, function* () {
-						yield* this.createWaiter(request, waiterId);
+						yield* this.#createWaiter(request, waiterId);
 
 						return yield* Effect.fail("retry");
 					});
@@ -291,13 +291,13 @@ class RepositoryMutex {
 		);
 
 		const cleanupAbandonedWaiter = Effect.gen({ self: this }, function* () {
-			yield* this.deleteWaiter(waiterId);
-			yield* this.release({ id: waiterId });
+			yield* this.#deleteWaiter(waiterId);
+			yield* this.#release({ id: waiterId });
 		});
 
 		return Effect.scoped(
 			Effect.gen({ self: this }, function* () {
-				yield* this.heartbeat("waiter", waiterId).pipe(Effect.forkScoped);
+				yield* this.#heartbeat("waiter", waiterId).pipe(Effect.forkScoped);
 				return yield* attempt.pipe(
 					Effect.retry(Schedule.spaced(LOCK_POLL_MS)),
 					Effect.onExit((exit) => (Exit.isSuccess(exit) ? Effect.void : cleanupAbandonedWaiter)),
@@ -315,7 +315,7 @@ class RepositoryMutex {
 		});
 	}
 
-	private release(lock: AcquiredLock) {
+	#release(lock: AcquiredLock) {
 		return Effect.sync(() => {
 			this.held.delete(lock.id);
 			db.delete(repositoryLocksTable)
@@ -324,7 +324,7 @@ class RepositoryMutex {
 		});
 	}
 
-	private heartbeat(target: HeartbeatTarget, id: string) {
+	#heartbeat(target: HeartbeatTarget, id: string) {
 		const table = target === "lock" ? repositoryLocksTable : repositoryLockWaitersTable;
 		return Effect.try(() => {
 			const now = Date.now();
@@ -342,12 +342,12 @@ class RepositoryMutex {
 
 	private acquireOne(request: LockRequest) {
 		return Effect.gen({ self: this }, function* () {
-			const locks = this.tryAcquireManyRows([request]);
+			const locks = this.#tryAcquireManyRows([request]);
 			if (locks) return locks;
 			yield* logger.effect.debug(
 				`[Mutex] Waiting for ${request.type} lock on repo ${request.repositoryId}: ${request.operation}`,
 			);
-			return [yield* this.waitForQueuedLock(request)];
+			return [yield* this.#waitForQueuedLock(request)];
 		});
 	}
 
@@ -367,7 +367,7 @@ class RepositoryMutex {
 
 			const sortedRequests = [...requests].sort((a, b) => a.repositoryId.localeCompare(b.repositoryId));
 
-			return yield* Effect.sync(() => this.tryAcquireManyRows(sortedRequests)).pipe(
+			return yield* Effect.sync(() => this.#tryAcquireManyRows(sortedRequests)).pipe(
 				Effect.flatMap((locks) => {
 					if (locks) return Effect.succeed(locks);
 					return Effect.fail("retry");
@@ -383,10 +383,10 @@ class RepositoryMutex {
 				const locks = yield* restore(acquisition);
 				for (const lock of locks) {
 					this.held.add(lock.id);
-					yield* Effect.addFinalizer(() => this.release(lock));
+					yield* Effect.addFinalizer(() => this.#release(lock));
 				}
 				for (const lock of locks) {
-					yield* this.heartbeat("lock", lock.id).pipe(Effect.interruptible, Effect.forkScoped);
+					yield* this.#heartbeat("lock", lock.id).pipe(Effect.interruptible, Effect.forkScoped);
 				}
 			}),
 		);
