@@ -104,6 +104,14 @@ describe("desktopController", () => {
 		expect(desktopAuthSession?.authSource).toBe("desktop-session");
 	});
 
+	test("accepts the desktop session cookie on subsequent requests", async () => {
+		const { cookie, token } = await createDesktopSessionCookie();
+		const response = await app.request("/api/auth/get-session", { headers: { Cookie: cookie } });
+
+		expect(response.status).toBe(200);
+		expect(await response.json()).toMatchObject({ session: { token, authSource: "desktop-session" } });
+	});
+
 	test("rejects reserved desktop users that do not have the derived desktop credential", async () => {
 		useDesktopRuntime();
 		await db.delete(usersTable).where(eq(usersTable.email, DESKTOP_USER_EMAIL));
