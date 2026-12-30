@@ -81,14 +81,15 @@ export const listFiles = async (
 					const fullPath = path.join(realRequestedPath, dirent.name);
 
 					try {
-						const stats = await fs.stat(fullPath);
+						const stats = await fs.lstat(fullPath);
 						const relativePath = path.relative(realVolumeRoot, fullPath);
 
 						return {
 							name: dirent.name,
 							path: relativePath.split(path.sep).join("/"),
-							type: dirent.isDirectory() ? ("directory" as const) : ("file" as const),
-							size: dirent.isFile() ? stats.size : undefined,
+							type: stats.isDirectory() ? ("directory" as const) : ("file" as const),
+							isSymlink: stats.isSymbolicLink(),
+							size: stats.isFile() ? stats.size : undefined,
 							modifiedAt: stats.mtimeMs,
 						};
 					} catch {
@@ -129,28 +130,18 @@ export const browseFilesystem = async (browsePath: string) => {
 
 	const directories = await Promise.all(
 		entries
-			.filter((entry) => entry.isDirectory())
+			.filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
 			.map(async (entry) => {
 				const fullPath = path.join(normalizedPath, entry.name);
+				const stats = await fs.lstat(fullPath).catch(() => undefined);
 
-				try {
-					const stats = await fs.stat(fullPath);
-					return {
-						name: entry.name,
-						path: fullPath,
-						type: "directory" as const,
-						size: undefined,
-						modifiedAt: stats.mtimeMs,
-					};
-				} catch {
-					return {
-						name: entry.name,
-						path: fullPath,
-						type: "directory" as const,
-						size: undefined,
-						modifiedAt: undefined,
-					};
-				}
+				return {
+					name: entry.name,
+					path: fullPath,
+					type: "directory" as const,
+					isSymlink: (stats ?? entry).isSymbolicLink(),
+					modifiedAt: stats?.mtimeMs,
+				};
 			}),
 	);
 

@@ -1564,6 +1564,7 @@ export type ListFilesResponses = {
             name: string;
             path: string;
             type: 'directory' | 'file';
+            isSymlink?: boolean;
             size?: number;
             modifiedAt?: number;
         }>;
@@ -1606,7 +1607,7 @@ export type BrowseFilesystemResponses = {
             name: string;
             path: string;
             type: 'directory';
-            size?: unknown;
+            isSymlink?: boolean;
             modifiedAt?: number;
         }>;
         path: string;
