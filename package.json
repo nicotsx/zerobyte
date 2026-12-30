@@ -143,7 +143,7 @@
 		"@vitejs/plugin-react": "^6.3.1",
 		"babel-plugin-react-compiler": "^1.0.0",
 		"drizzle-kit": "^1.0.0-rc.5-ab785fc",
-		"fast-check": "^4.11.1",
+		"fast-check": "^5.0.1",
 		"happy-dom": "^21.0.4",
 		"lefthook": "2.3.3",
 		"msw": "^3.0.11",
