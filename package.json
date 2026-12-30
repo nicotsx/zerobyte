@@ -54,7 +54,7 @@
 		"@dnd-kit/core": "^6.3.1",
 		"@dnd-kit/sortable": "^10.0.0",
 		"@dnd-kit/utilities": "^3.2.2",
-		"@fontsource-variable/google-sans-code": "5.3.3",
+		"@fontsource-variable/google-sans-code": "6.0.1",
 		"@hono/standard-validator": "^0.4.3",
 		"@hookform/resolvers": "^7.0.40",
 		"@inquirer/prompts": "^10.0.3",
