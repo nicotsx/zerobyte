@@ -528,7 +528,9 @@ const Symlink = memo(({ link, foldersOnly, checked, onCheckboxChange }: SymlinkP
 				Symlink <Info className="size-3" />
 			</TooltipTrigger>
 			<TooltipContent className="max-w-72" sideOffset={4}>
-				Restic saves only the link. Choose the target directly to include its contents.
+				{foldersOnly
+					? "This is a symbolic link. Select the target folder directly."
+					: "Restic saves only the link. Back up the target separately."}
 			</TooltipContent>
 		</Tooltip>
 	</div>

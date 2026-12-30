@@ -72,7 +72,7 @@ test("explains symlinks without browsing or selecting them as source directories
 	expect(onChange).not.toHaveBeenCalled();
 
 	await userEvent.hover(screen.getByRole("button", { name: "About symlink appdata" }));
-	expect((await screen.findByRole("tooltip")).textContent).toContain("Restic saves only the link");
+	expect((await screen.findByRole("tooltip")).textContent).toContain("Select the target folder directly");
 	expect(paths).toEqual([""]);
 });
 

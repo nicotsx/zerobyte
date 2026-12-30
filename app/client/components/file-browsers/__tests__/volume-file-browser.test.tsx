@@ -19,6 +19,9 @@ test("selects the link itself for backup without offering to expand it", async (
 
 	expect(await screen.findByText("Symlink")).toBeTruthy();
 	expect(screen.queryByTitle("Expand appdata")).toBeNull();
+	await userEvent.hover(screen.getByRole("button", { name: "About symlink appdata" }));
+	expect((await screen.findByRole("tooltip")).textContent).toContain("Back up the target separately");
+
 	await userEvent.click(screen.getByRole("checkbox", { name: "Select symlink appdata" }));
 	expect(onSelectionChange).toHaveBeenCalledWith(new Set(["/appdata"]));
 });
