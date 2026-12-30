@@ -64,8 +64,30 @@ const isBenignRootXattrError = (line: string, sourcePath: string) => {
 	);
 };
 
-const isTrailingReadWarning = (line: string) =>
-	/^warning:\s+at least one source file could not be read\.?$/i.test(line.trim());
+const TRAILING_READ_WARNING = /^warning:\s+at least one source file could not be read\.?$/i;
+
+const isTrailingReadWarning = (line: string) => {
+	const trimmed = line.trim();
+	if (TRAILING_READ_WARNING.test(trimmed)) {
+		return true;
+	}
+	try {
+		const entry = JSON.parse(trimmed) as {
+			message_type?: unknown;
+			code?: unknown;
+			message?: unknown;
+		} | null;
+		const message = entry?.message;
+		return (
+			entry?.message_type === "exit_error" &&
+			entry?.code === 3 &&
+			typeof message === "string" &&
+			TRAILING_READ_WARNING.test(message.trim())
+		);
+	} catch {
+		return false;
+	}
+};
 
 const writeSelectionFile = (file: string, contents: string) =>
 	Effect.tryPromise({ try: () => fs.writeFile(file, contents, { mode: 0o600 }), catch: backupError }).pipe(
