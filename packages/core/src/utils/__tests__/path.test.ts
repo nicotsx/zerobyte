@@ -1,5 +1,5 @@
 import path from "node:path";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, test } from "vitest";
 import { hasPathListSeparator, isPathWithin, normalizeAbsolutePath } from "../path";
 
@@ -54,7 +54,7 @@ describe("normalizeAbsolutePath", () => {
 	});
 
 	test("is idempotent and always returns a normalized absolute path", () => {
-		fc.assert(
+		return fc.assert(
 			fc.property(fc.string({ maxLength: 200 }), (input) => {
 				const normalized = normalizeAbsolutePath(input);
 
@@ -79,7 +79,7 @@ describe("isPathWithin", () => {
 	});
 
 	test("matches descendants created under the same normalized base", () => {
-		fc.assert(
+		return fc.assert(
 			fc.property(
 				fc.string({ maxLength: 80 }),
 				fc.array(safePathSegmentArb, { maxLength: 5 }),
