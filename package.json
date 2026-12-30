@@ -75,7 +75,7 @@
 		"@radix-ui/react-toggle-group": "^1.2.8",
 		"@radix-ui/react-tooltip": "^1.5.3",
 		"@scalar/hono-api-reference": "^0.12.34",
-		"@tanstack/react-hotkeys": "^0.38.0",
+		"@tanstack/react-hotkeys": "^1.1.0",
 		"@tanstack/react-query": "^5.109.0",
 		"@tanstack/react-query-devtools": "^5.109.0",
 		"@tanstack/react-router": "^1.172.1",
