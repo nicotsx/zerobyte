@@ -4,8 +4,7 @@ import { logger } from "~/client/lib/logger";
 import type { FileEntry } from "../components/file-tree";
 
 export type FetchFolderResult = {
-	files?: FileEntry[];
-	directories?: Array<{ name: string; path: string }>;
+	files: FileEntry[];
 	offset?: number;
 	limit?: number;
 	total?: number;
@@ -56,44 +55,37 @@ export const useFileBrowser = (props: UseFileBrowserOptions) => {
 		});
 	}, []);
 
-	useEffect(() => {
-		if (initialData?.files) {
-			const files = initialData.files;
-			// oxlint-disable-next-line react/set-state-in-effect -- Merge refreshed root results into the folder cache without discarding loaded pages.
+	const mergeFolder = useCallback(
+		(folderPath: string, result: FetchFolderResult, offset = 0, limit = 100) => {
 			setAllFiles((prev) => {
 				const next = new Map(prev);
-				for (const file of files) {
+				for (const file of result.files) {
 					const path = stripPath ? stripPath(file.path) : file.path;
-					if (path !== rootPath) {
-						next.set(path, { ...file, path });
-					}
+					if (path !== folderPath) next.set(path, { ...file, path });
 				}
 				return next;
 			});
-			if (rootPath) {
-				setFetchedFolders((prev) => new Set(prev).add(rootPath));
-				setFolderPagination((prev) => {
-					const next = new Map(prev);
-					next.set(rootPath, {
-						currentOffset: initialData.offset ?? 0,
-						limit: initialData.limit ?? 100,
-						hasMore: initialData.hasMore ?? false,
-						isLoadingMore: false,
-					});
-					return next;
-				});
-			}
-		} else if (initialData?.directories) {
-			const directories = initialData.directories;
-			setAllFiles((prev) => {
+
+			setFolderPagination((prev) => {
 				const next = new Map(prev);
-				for (const dir of directories) {
-					next.set(dir.path, { name: dir.name, path: dir.path, type: "folder" });
-				}
+				next.set(folderPath, {
+					currentOffset: result.offset ?? offset,
+					limit: result.limit ?? limit,
+					hasMore: result.hasMore ?? false,
+					isLoadingMore: false,
+				});
 				return next;
 			});
-		}
-	}, [initialData, stripPath, rootPath]);
+		},
+		[stripPath],
+	);
+
+	useEffect(() => {
+		if (!initialData) return;
+		// oxlint-disable-next-line react/set-state-in-effect -- Preserve loaded pages when refreshing the root.
+		mergeFolder(rootPath, initialData);
+		setFetchedFolders((prev) => new Set(prev).add(rootPath));
+	}, [initialData, mergeFolder, rootPath]);
 
 	const fileArray = useMemo(() => Array.from(allFiles.values()), [allFiles]);
 
@@ -118,40 +110,7 @@ export const useFileBrowser = (props: UseFileBrowserOptions) => {
 				const pathToFetch = addPath ? addPath(folderPath) : folderPath;
 				const result = await fetchFolder(pathToFetch);
 
-				if (result.files) {
-					const files = result.files;
-					setAllFiles((prev) => {
-						const next = new Map(prev);
-						for (const file of files) {
-							const strippedPath = stripPath ? stripPath(file.path) : file.path;
-							// Skip the directory itself
-							if (strippedPath !== folderPath) {
-								next.set(strippedPath, { ...file, path: strippedPath });
-							}
-						}
-						return next;
-					});
-					setFolderPagination((prev) => {
-						const next = new Map(prev);
-						next.set(folderPath, {
-							currentOffset: result.offset ?? 0,
-							limit: result.limit ?? 100,
-							hasMore: result.hasMore ?? false,
-							isLoadingMore: false,
-						});
-						return next;
-					});
-				} else if (result.directories) {
-					const directories = result.directories;
-					setAllFiles((prev) => {
-						const next = new Map(prev);
-						for (const dir of directories) {
-							next.set(dir.path, { name: dir.name, path: dir.path, type: "folder" });
-						}
-						return next;
-					});
-				}
-
+				mergeFolder(folderPath, result);
 				setFetchedFolders((prev) => new Set(prev).add(folderPath));
 			} catch (error) {
 				logger.error("Failed to fetch folder contents:", error);
@@ -164,7 +123,7 @@ export const useFileBrowser = (props: UseFileBrowserOptions) => {
 				});
 			}
 		},
-		[fetchedFolders, fetchFolder, stripPath, addPath, setFolderError],
+		[fetchedFolders, fetchFolder, mergeFolder, addPath, setFolderError],
 	);
 
 	const handleLoadMore = useCallback(
@@ -186,29 +145,7 @@ export const useFileBrowser = (props: UseFileBrowserOptions) => {
 				const nextOffset = pagination.currentOffset + pagination.limit;
 				const result = await fetchFolder(pathToFetch, nextOffset);
 
-				if (result.files) {
-					const files = result.files;
-					setAllFiles((prev) => {
-						const next = new Map(prev);
-						for (const file of files) {
-							const strippedPath = stripPath ? stripPath(file.path) : file.path;
-							if (strippedPath !== folderPath) {
-								next.set(strippedPath, { ...file, path: strippedPath });
-							}
-						}
-						return next;
-					});
-					setFolderPagination((prev) => {
-						const next = new Map(prev);
-						next.set(folderPath, {
-							currentOffset: result.offset ?? nextOffset,
-							limit: result.limit ?? pagination.limit,
-							hasMore: result.hasMore ?? false,
-							isLoadingMore: false,
-						});
-						return next;
-					});
-				}
+				mergeFolder(folderPath, result, nextOffset, pagination.limit);
 			} catch (error) {
 				logger.error("Failed to load more files:", error);
 				setFolderError(folderPath, parseError(error)?.message ?? "Failed to read folder");
@@ -219,7 +156,7 @@ export const useFileBrowser = (props: UseFileBrowserOptions) => {
 				});
 			}
 		},
-		[folderPagination, fetchFolder, stripPath, addPath, setFolderError],
+		[folderPagination, fetchFolder, mergeFolder, addPath, setFolderError],
 	);
 
 	const handleFolderHover = useCallback(

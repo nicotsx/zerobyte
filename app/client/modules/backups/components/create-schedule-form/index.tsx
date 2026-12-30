@@ -127,8 +127,7 @@ export const CreateScheduleForm = ({ initialValues, formId, onSubmit, volume }: 
 						<CardHeader>
 							<CardTitle>Backup paths</CardTitle>
 							<CardDescription>
-								Select which folders or files to include in the backup. If no paths are selected, the
-								entire source will be backed up.
+								Leave empty to back up the whole source. Symlinks aren’t followed.
 							</CardDescription>
 						</CardHeader>
 						<CardContent>

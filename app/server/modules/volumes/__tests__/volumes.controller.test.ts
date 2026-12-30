@@ -255,6 +255,33 @@ describe("volumes security", () => {
 		});
 	});
 
+	test("returns symlinks alongside folders when browsing a remote source", async () => {
+		const { agentId } = await createOnlineAgentFilesystemVolumeRecord(session.organizationId);
+		const result = {
+			path: "family",
+			directories: [
+				{ name: "albums", path: "family/albums", type: "directory" as const },
+				{ name: "latest", path: "family/latest", type: "directory" as const, isSymlink: true },
+			],
+		};
+		const ready = vi.spyOn(agentManager, "isAgentReady").mockReturnValue(true);
+		const browse = vi
+			.spyOn(agentManager, "runFilesystemCommand")
+			.mockReturnValue(Effect.succeed({ name: "filesystem.browse", result }));
+
+		try {
+			const query = new URLSearchParams({ agentId, rootId: "photos", path: "family" });
+			const response = await app.request(`/api/v1/volumes/filesystem/browse?${query}`, {
+				headers: session.headers,
+			});
+			expect(response.status).toBe(200);
+			expect(await response.json()).toEqual(result);
+		} finally {
+			browse.mockRestore();
+			ready.mockRestore();
+		}
+	});
+
 	describe("input validation", () => {
 		test("returns saved local filesystem references across create, get, list, and update", async () => {
 			await agentsService.ensureLocalAgent();

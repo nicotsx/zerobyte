@@ -5,6 +5,24 @@ import { VolumeFileBrowser } from "../volume-file-browser";
 
 afterEach(() => cleanup());
 
+test("selects the link itself for backup without offering to expand it", async () => {
+	server.use(
+		http.get("/api/v1/volumes/:shortId/files", () =>
+			HttpResponse.json({
+				files: [{ name: "appdata", path: "appdata", type: "file", isSymlink: true }],
+				hasMore: false,
+			}),
+		),
+	);
+	const onSelectionChange = vi.fn();
+	render(<VolumeFileBrowser volumeId="user" withCheckboxes onSelectionChange={onSelectionChange} />);
+
+	expect(await screen.findByText("Symlink")).toBeTruthy();
+	expect(screen.queryByTitle("Expand appdata")).toBeNull();
+	await userEvent.click(screen.getByRole("checkbox", { name: "Select symlink appdata" }));
+	expect(onSelectionChange).toHaveBeenCalledWith(new Set(["/appdata"]));
+});
+
 test.each(["photos", "trusted-root:photos"])(
 	"browses, paginates and selects files returned with relative paths in folder %j",
 	async (folderName) => {

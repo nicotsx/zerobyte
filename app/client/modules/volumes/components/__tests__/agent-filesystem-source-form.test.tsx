@@ -46,6 +46,36 @@ const chooseMachine = async () => {
 
 afterEach(cleanup);
 
+test("explains symlinks without browsing or selecting them as source directories", async () => {
+	const paths: (string | null)[] = [];
+	server.use(
+		http.get("/api/v1/volumes/filesystem/browse", ({ request }) => {
+			paths.push(new URL(request.url).searchParams.get("path"));
+			return HttpResponse.json({
+				path: "",
+				directories: [{ name: "appdata", path: "appdata", type: "directory", isSymlink: true }],
+			});
+		}),
+	);
+	const onChange = vi.fn();
+	render(
+		<MachineDirectoryBrowser agentId={machine.id} roots={machine.trustedRoots} value={null} onChange={onChange} />,
+	);
+
+	await userEvent.click(screen.getByRole("button", { name: "Choose directory" }));
+	await userEvent.click(screen.getByTitle("Expand Photos"));
+	const link = await screen.findByText("appdata");
+	await userEvent.hover(link);
+	await userEvent.click(link);
+	expect(screen.queryByTitle("Expand appdata")).toBeNull();
+	expect(screen.queryByRole("checkbox")).toBeNull();
+	expect(onChange).not.toHaveBeenCalled();
+
+	await userEvent.hover(screen.getByRole("button", { name: "About symlink appdata" }));
+	expect((await screen.findByRole("tooltip")).textContent).toContain("Restic saves only the link");
+	expect(paths).toEqual([""]);
+});
+
 test("refreshes allowed locations while the directory picker is open", async () => {
 	const browser = (roots: SourceMachine["trustedRoots"]) => (
 		<MachineDirectoryBrowser agentId={machine.id} roots={roots} value={null} onChange={vi.fn()} />

@@ -3,7 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { logger } from "@zerobyte/core/node";
-import { listFiles } from "..";
+import { browseFilesystem, listFiles } from "..";
 
 vi.mock("node:fs/promises", async (importOriginal) => ({
 	...(await importOriginal<typeof fs>()),
@@ -24,6 +24,24 @@ const createDirectoryRoot = async () => {
 	tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "zerobyte-volume-ops-"));
 	return tempRoot;
 };
+
+test("a directory entry that lstat identifies as a link is never offered as a folder", async () => {
+	const root = await createDirectoryRoot();
+	const share = path.join(root, "appdata");
+	await fs.mkdir(share);
+	const entries = await fs.readdir(root, { withFileTypes: true });
+	await fs.rename(share, path.join(root, "pool"));
+	await fs.symlink("pool", share, "dir");
+	const reader: { readdir(path: string, options: { withFileTypes: true }): Promise<typeof entries> } = fs;
+	vi.spyOn(reader, "readdir").mockResolvedValue(entries);
+
+	await expect(browseFilesystem(root)).resolves.toMatchObject({
+		directories: [{ name: "appdata", type: "directory", isSymlink: true }],
+	});
+	await expect(listFiles(root)).resolves.toMatchObject({
+		files: [{ path: "appdata", type: "file", isSymlink: true }],
+	});
+});
 
 test("listFiles returns sorted paginated entries inside the volume", async () => {
 	const volume = await createDirectoryRoot();
