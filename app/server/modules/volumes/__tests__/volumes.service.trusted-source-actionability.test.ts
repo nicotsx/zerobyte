@@ -21,9 +21,7 @@ vi.mock("../../agents/agents-manager", () => ({
 }));
 
 import { volumeService } from "../volume.service";
-import { useLocalVolumeHost } from "~/test/helpers/volume-host";
-
-useLocalVolumeHost();
+import { withLocalVolumeHost } from "~/test/helpers/volume-host";
 
 afterEach(() => {
 	vi.restoreAllMocks();
@@ -88,7 +86,9 @@ describe("trusted filesystem source actionability", () => {
 		const updatedConfig = { backend: "directory", path: tmpdir() } satisfies BackendConfig;
 
 		await withContext({ organizationId, userId: user.id }, async () => {
-			const result = await volumeService.updateVolume(volume.shortId, { config: updatedConfig });
+			const result = await withLocalVolumeHost(() =>
+				volumeService.updateVolume(volume.shortId, { config: updatedConfig }),
+			);
 			expect(result.volume).toMatchObject({
 				sourceKind: "managed",
 				config: updatedConfig,

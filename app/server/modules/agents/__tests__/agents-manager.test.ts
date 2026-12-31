@@ -1,8 +1,11 @@
+import { useBareDeployment } from "~/test/helpers/application-context";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { Effect } from "effect";
+
+useBareDeployment();
 
 const spawnMock = vi.fn();
 const deriveLocalAgentTokenMock = vi.fn(async () => "local-agent-token");

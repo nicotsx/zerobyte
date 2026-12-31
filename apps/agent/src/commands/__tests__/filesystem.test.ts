@@ -24,6 +24,8 @@ test.each([false, true])(
 		fs.mkdirSync(path.join(root, "photos"));
 		fs.writeFileSync(path.join(root, "photos", "picture.txt"), "hello");
 		fs.symlinkSync(outside, path.join(root, "escape"));
+		fs.symlinkSync("photos", path.join(root, "albums"));
+		fs.symlinkSync("missing", path.join(root, "broken"));
 		const registry = (builtinLocal ? createBuiltinRootRegistry : createTrustedRootRegistry)({
 			roots: [{ id: "data", label: "Data", path: root, allowBackup: true }],
 		});
@@ -51,9 +53,38 @@ test.each([false, true])(
 			expect(browse).toMatchObject({
 				status: "success",
 				command: {
-					result: { directories: [expect.objectContaining({ name: "photos", path: "photos" })] },
+					result: {
+						directories: [
+							{ name: "albums", path: "albums", type: "directory", isSymlink: true },
+							{ name: "broken", path: "broken", type: "directory", isSymlink: true },
+							{ name: "escape", path: "escape", type: "directory", isSymlink: true },
+							{ name: "photos", path: "photos", type: "directory" },
+						],
+					},
 				},
 			});
+			const listing = await run({
+				name: "filesystem.listFiles",
+				source: { rootId: "data", relativePath: "" },
+				offset: 0,
+				limit: 10,
+			});
+			expect(listing).toMatchObject({
+				status: "success",
+				command: {
+					result: {
+						files: [
+							{ path: "photos", type: "directory" },
+							{ path: "albums", type: "file", isSymlink: true },
+							{ path: "broken", type: "file", isSymlink: true },
+							{ path: "escape", type: "file", isSymlink: true },
+						],
+					},
+				},
+			});
+			await expect(
+				run({ name: "filesystem.browse", source: { rootId: "data", relativePath: "escape" } }),
+			).resolves.toMatchObject({ status: "error", error: expect.stringContaining("through a symlink") });
 			const files = await run({
 				name: "filesystem.listFiles",
 				source: { rootId: "data", relativePath: "" },

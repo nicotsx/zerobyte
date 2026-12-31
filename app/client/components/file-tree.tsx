@@ -14,14 +14,17 @@ import {
 	File as FileIcon,
 	Folder as FolderIcon,
 	FolderOpen,
+	Info,
+	Link2,
 	Loader2,
 	MoreHorizontal,
 } from "lucide-react";
 import { memo, type ReactNode, useCallback, useMemo } from "react";
 import { cn } from "~/client/lib/utils";
 import { Checkbox } from "~/client/components/ui/checkbox";
+import { Tooltip, TooltipContent, TooltipTrigger } from "~/client/components/ui/tooltip";
 import { ByteSize } from "~/client/components/bytes-size";
-import { buildFileEntryMap, type FileEntry } from "./file-tree-model";
+import { buildFileList, type FileEntry, type TreeNode } from "./file-tree-model";
 export type { FileEntry } from "./file-tree-model";
 
 const NODE_PADDING_LEFT = 12;
@@ -296,10 +299,22 @@ export const FileTree = memo((props: Props) => {
 
 				// Render the current file or folder
 				switch (fileOrFolder.kind) {
+					case "symlink": {
+						elements.push(
+							<Symlink
+								key={fileOrFolder.fullPath}
+								link={fileOrFolder}
+								foldersOnly={foldersOnly}
+								checked={isPathSelected(fileOrFolder.fullPath)}
+								onCheckboxChange={withCheckboxes ? handleSelectionChange : undefined}
+							/>,
+						);
+						break;
+					}
 					case "file": {
 						elements.push(
 							<File
-								key={fileOrFolder.id}
+								key={fileOrFolder.fullPath}
 								selected={selectedFile === fileOrFolder.fullPath}
 								file={fileOrFolder}
 								onFileSelect={handleFileSelect}
@@ -313,7 +328,7 @@ export const FileTree = memo((props: Props) => {
 					case "folder": {
 						elements.push(
 							<Folder
-								key={fileOrFolder.id}
+								key={fileOrFolder.fullPath}
 								folder={fileOrFolder}
 								collapsed={!expandedFolders.has(fileOrFolder.fullPath)}
 								loading={loadingFolders.has(fileOrFolder.fullPath)}
@@ -375,7 +390,7 @@ export const FileTree = memo((props: Props) => {
 });
 
 interface FolderProps {
-	folder: FolderNode;
+	folder: TreeNode;
 	collapsed: boolean;
 	loading?: boolean;
 	onToggle?: (fullPath: string, expanded: boolean) => void;
@@ -483,8 +498,46 @@ const Folder = memo(
 	},
 );
 
+interface SymlinkProps {
+	link: TreeNode;
+	foldersOnly: boolean;
+	checked: boolean;
+	onCheckboxChange?: (path: string, checked: boolean) => void;
+}
+
+const Symlink = memo(({ link, foldersOnly, checked, onCheckboxChange }: SymlinkProps) => (
+	<div
+		className="flex items-center gap-2 py-1.5 pr-2 text-muted-foreground"
+		style={{ paddingLeft: 8 + link.depth * NODE_PADDING_LEFT }}
+	>
+		<Link2 className={cn("size-4 shrink-0", foldersOnly && "ml-6")} />
+		{onCheckboxChange && (
+			<Checkbox
+				aria-label={`Select symlink ${link.name}`}
+				checked={checked}
+				onCheckedChange={(value) => onCheckboxChange(link.fullPath, value === true)}
+			/>
+		)}
+		<span className="truncate">{link.name}</span>
+		<Tooltip>
+			<TooltipTrigger
+				type="button"
+				aria-label={`About symlink ${link.name}`}
+				className="ml-auto flex shrink-0 cursor-help items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-xs hover:text-foreground"
+			>
+				Symlink <Info className="size-3" />
+			</TooltipTrigger>
+			<TooltipContent className="max-w-72" sideOffset={4}>
+				{foldersOnly
+					? "This is a symbolic link. Select the target folder directly."
+					: "Restic saves only the link. Back up the target separately."}
+			</TooltipContent>
+		</Tooltip>
+	</div>
+));
+
 interface FileProps {
-	file: FileNode;
+	file: TreeNode;
 	selected: boolean;
 	onFileSelect: (filePath: string) => void;
 	withCheckbox?: boolean;
@@ -598,116 +651,3 @@ const NodeButton = memo(({ label, depth, icon, onClick, onMouseEnter, className,
 		</div>
 	);
 });
-
-type Node = FileNode | FolderNode;
-
-interface BaseNode {
-	id: number;
-	depth: number;
-	name: string;
-	fullPath: string;
-}
-
-interface FileNode extends BaseNode {
-	kind: "file";
-	size?: number;
-}
-
-interface FolderNode extends BaseNode {
-	kind: "folder";
-}
-
-function buildFileList(files: FileEntry[], foldersOnly = false): Node[] {
-	const fileMap = new Map<string, Node>();
-	const entries = buildFileEntryMap(foldersOnly ? files.filter((file) => file.type !== "file") : files);
-
-	for (const file of entries.values()) {
-		const segments = file.path.split("/").filter((segment) => segment);
-		const depth = segments.length - 1;
-		const name = segments[segments.length - 1];
-
-		if (!name) {
-			continue;
-		}
-
-		if (!fileMap.has(file.path)) {
-			const isFile = file.type === "file";
-			fileMap.set(file.path, {
-				kind: isFile ? "file" : "folder",
-				id: fileMap.size,
-				name: file.name || name,
-				fullPath: file.path,
-				depth,
-				size: file.size,
-			});
-		}
-	}
-
-	// Convert map to array and sort
-	return sortFileList(Array.from(fileMap.values()));
-}
-
-function sortFileList(nodeList: Node[]): Node[] {
-	const nodeMap = new Map<string, Node>();
-	const childrenMap = new Map<string, Node[]>();
-
-	// Pre-sort nodes by name and type
-	nodeList.sort((a, b) => compareNodes(a, b));
-
-	for (const node of nodeList) {
-		nodeMap.set(node.fullPath, node);
-
-		const parentPath = node.fullPath.slice(0, node.fullPath.lastIndexOf("/")) || "/";
-
-		if (parentPath !== "/") {
-			if (!childrenMap.has(parentPath)) {
-				childrenMap.set(parentPath, []);
-			}
-			childrenMap.get(parentPath)?.push(node);
-		}
-	}
-
-	const sortedList: Node[] = [];
-
-	const depthFirstTraversal = (path: string): void => {
-		const node = nodeMap.get(path);
-
-		if (node) {
-			sortedList.push(node);
-		}
-
-		const children = childrenMap.get(path);
-
-		if (children) {
-			for (const child of children) {
-				if (child.kind === "folder") {
-					depthFirstTraversal(child.fullPath);
-				} else {
-					sortedList.push(child);
-				}
-			}
-		}
-	};
-
-	// Start with root level items
-	const rootItems = nodeList.filter((node) => {
-		const parentPath = node.fullPath.slice(0, node.fullPath.lastIndexOf("/")) || "/";
-		return parentPath === "/";
-	});
-
-	for (const item of rootItems) {
-		depthFirstTraversal(item.fullPath);
-	}
-
-	return sortedList;
-}
-
-function compareNodes(a: Node, b: Node): number {
-	if (a.kind !== b.kind) {
-		return a.kind === "folder" ? -1 : 1;
-	}
-
-	if (a.name < b.name) return -1;
-	if (a.name > b.name) return 1;
-	return 0;
-}

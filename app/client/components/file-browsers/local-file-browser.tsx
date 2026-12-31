@@ -22,9 +22,7 @@ const browseFilesystemAtLocalPath = (localPath: string, trustedRoot?: TrustedRoo
 	browseFilesystemOptions({ query: { path: localPath.slice(1), ...trustedRoot } });
 
 const toLocalBrowserResult = (result: BrowseFilesystemResponse) => ({
-	...result,
-	path: toLocalBrowserPath(result.path),
-	directories: result.directories.map((directory) => ({ ...directory, path: toLocalBrowserPath(directory.path) })),
+	files: result.directories.map((entry) => ({ ...entry, path: toLocalBrowserPath(entry.path) })),
 });
 
 export const LocalFileBrowser = ({

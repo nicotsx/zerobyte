@@ -11,9 +11,7 @@ import { eq } from "drizzle-orm";
 import { agentsService } from "~/server/modules/agents/agents.service";
 import { LOCAL_AGENT_ID } from "~/server/modules/agents/constants";
 import { LOCAL_FILESYSTEM_ROOT_ID } from "@zerobyte/contracts/volumes";
-import { useLocalVolumeHost } from "~/test/helpers/volume-host";
-
-useLocalVolumeHost();
+import { withLocalVolumeHost } from "~/test/helpers/volume-host";
 
 const app = createApp();
 
@@ -255,6 +253,33 @@ describe("volumes security", () => {
 			const body = await res.json();
 			expect(body.message).toBe("Invalid or expired session");
 		});
+	});
+
+	test("returns symlinks alongside folders when browsing a remote source", async () => {
+		const { agentId } = await createOnlineAgentFilesystemVolumeRecord(session.organizationId);
+		const result = {
+			path: "family",
+			directories: [
+				{ name: "albums", path: "family/albums", type: "directory" as const },
+				{ name: "latest", path: "family/latest", type: "directory" as const, isSymlink: true },
+			],
+		};
+		const ready = vi.spyOn(agentManager, "isAgentReady").mockReturnValue(true);
+		const browse = vi
+			.spyOn(agentManager, "runFilesystemCommand")
+			.mockReturnValue(Effect.succeed({ name: "filesystem.browse", result }));
+
+		try {
+			const query = new URLSearchParams({ agentId, rootId: "photos", path: "family" });
+			const response = await app.request(`/api/v1/volumes/filesystem/browse?${query}`, {
+				headers: session.headers,
+			});
+			expect(response.status).toBe(200);
+			expect(await response.json()).toEqual(result);
+		} finally {
+			browse.mockRestore();
+			ready.mockRestore();
+		}
 	});
 
 	describe("input validation", () => {
@@ -646,10 +671,12 @@ describe("volumes security", () => {
 		test("should allow deletion for managed volumes", async () => {
 			const volume = await createManagedVolumeRecord(session.organizationId);
 
-			const res = await app.request(`/api/v1/volumes/${volume.shortId}`, {
-				method: "DELETE",
-				headers: session.headers,
-			});
+			const res = await withLocalVolumeHost(() =>
+				app.request(`/api/v1/volumes/${volume.shortId}`, {
+					method: "DELETE",
+					headers: session.headers,
+				}),
+			);
 
 			expect(res.status).toBe(200);
 		});

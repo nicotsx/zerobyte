@@ -1,3 +1,4 @@
+import { insertVolume, volumeSourceFields } from "./volume-writes";
 import { repositoryWithAccess } from "~/server/db/repository-access";
 import { and, eq } from "drizzle-orm";
 import { BadRequestError, ConflictError, InternalServerError, NotFoundError } from "http-errors-enhanced";
@@ -81,26 +82,14 @@ const createVolume = async (body: CreateVolumeBody, signal?: AbortSignal) => {
 	if (body.sourceKind === "filesystem") {
 		const relativePath = normalizeRelativePath(body.relativePath);
 		await preflightTrustedFilesystemSource(body.agentId, body.trustedRootId, relativePath, organizationId, signal);
-		const [created] = await db
-			.insert(volumesTable)
-			.values({
-				shortId,
-				name: normalizedName,
-				config: null,
-				type: null,
-				agentId: body.agentId,
-				sourceKind: "filesystem",
-				trustedRootId: body.trustedRootId,
-				relativePath,
-				status: "mounted",
-				autoRemount: false,
-				organizationId,
-			})
-			.returning();
-
-		if (!created) {
-			throw new InternalServerError("Failed to create filesystem source");
-		}
+		const created = insertVolume(db, {
+			shortId,
+			name: normalizedName,
+			organizationId,
+			status: "mounted",
+			autoRemount: false,
+			...volumeSourceFields({ ...body, relativePath }),
+		});
 		return { volume: readVolume(created), status: 201 };
 	}
 
@@ -108,22 +97,12 @@ const createVolume = async (body: CreateVolumeBody, signal?: AbortSignal) => {
 	const backendConfig = body.config;
 	const encryptedConfig = await encryptVolumeConfig(backendConfig);
 
-	const [created] = await db
-		.insert(volumesTable)
-		.values({
-			shortId,
-			name: normalizedName,
-			config: encryptedConfig,
-			type: backendConfig.backend,
-			agentId: LOCAL_AGENT_ID,
-			organizationId,
-			sourceKind: "managed",
-		})
-		.returning();
-
-	if (!created) {
-		throw new InternalServerError("Failed to create volume");
-	}
+	const created = insertVolume(db, {
+		shortId,
+		name: normalizedName,
+		organizationId,
+		...volumeSourceFields({ sourceKind: "managed", config: encryptedConfig }),
+	});
 
 	const volume = readVolume(created);
 	const { error, status } = await runVolumeBackendOperation(volume, "mount");

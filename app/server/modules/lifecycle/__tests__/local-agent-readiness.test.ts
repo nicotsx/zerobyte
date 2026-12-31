@@ -1,3 +1,4 @@
+import { useBareDeployment } from "~/test/helpers/application-context";
 import { EventEmitter } from "node:events";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { Effect } from "effect";
@@ -5,6 +6,8 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { getAgentRuntimeState } from "../../agents/helpers/runtime-state";
 import { getVolumeHost } from "../../volumes/volume-host/service";
 import { acquireApplication } from "../bootstrap";
+
+useBareDeployment();
 
 const mocks = vi.hoisted(() => ({
 	spawn: vi.fn(),

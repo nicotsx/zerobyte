@@ -22,7 +22,6 @@ import { notificationDestinationsTable } from "~/server/db/schema";
 import { ensureTestOrganization } from "~/test/helpers/organization";
 import { encryptNotificationConfig } from "~/server/modules/notifications/notification-config-secrets";
 import { logger } from "@zerobyte/core/node";
-import { withLocalVolumeHost } from "~/test/helpers/volume-host";
 import { prepareStartup } from "../startup";
 
 beforeEach(async () => {
@@ -113,7 +112,7 @@ test.each(["queued", "running"] as const)(
 					});
 				}),
 		);
-		const running = withLocalVolumeHost(() => backupsService.runScheduledBackup(schedule.id, shutdown.signal));
+		const running = backupsService.runScheduledBackup(schedule.id, shutdown.signal);
 		try {
 			await vi.waitFor(async () => {
 				expect((await getBackupTaskForSchedule(schedule.id))?.status).toBe(phase);
@@ -155,7 +154,7 @@ test.each(["before shutdown", "during shutdown", "after drain"] as const)(
 			started.resolve();
 			return result.promise;
 		});
-		const running = withLocalVolumeHost(() => backupsService.runScheduledBackup(schedule.id, shutdown.signal));
+		const running = backupsService.runScheduledBackup(schedule.id, shutdown.signal);
 		await started.promise;
 		const task = await getBackupTaskForSchedule(schedule.id);
 		if (order === "before shutdown") expect(requestTaskCancel(task!.id)).toBe(true);
@@ -184,7 +183,7 @@ test("a refused recovery attempt remains due until the agent admits it", async (
 	});
 	runBackupMock.mockResolvedValueOnce({ status: "busy", error: "Previous run still finishing" });
 	const signal = new AbortController().signal;
-	await withLocalVolumeHost(() => backupsService.runScheduledBackup(schedule.id, signal));
+	await backupsService.runScheduledBackup(schedule.id, signal);
 	expect(await backupsService.getSchedulesToExecute()).toContain(schedule.id);
 	const deferred = await db.query.backupSchedulesTable.findFirst({ where: { id: schedule.id } });
 	expect(deferred).toMatchObject({
@@ -194,7 +193,7 @@ test("a refused recovery attempt remains due until the agent admits it", async (
 		failureRetryCount: 0,
 	});
 
-	await withLocalVolumeHost(() => backupsService.runScheduledBackup(schedule.id, signal));
+	await backupsService.runScheduledBackup(schedule.id, signal);
 	expect(runBackupMock).toHaveBeenCalledTimes(2);
 	expect(await backupsService.getSchedulesToExecute()).not.toContain(schedule.id);
 	const saved = await db.query.backupSchedulesTable.findFirst({ where: { id: schedule.id } });

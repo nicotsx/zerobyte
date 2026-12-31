@@ -309,13 +309,13 @@ export const fileEntrySchema = z.object({
 	name: z.string(),
 	path: z.string(),
 	type: z.enum(["directory", "file"]),
+	isSymlink: z.boolean().optional(),
 	size: z.number().optional(),
 	modifiedAt: z.number().optional(),
 });
 
-export const directoryEntrySchema = fileEntrySchema.extend({
+export const directoryEntrySchema = fileEntrySchema.omit({ size: true }).extend({
 	type: z.literal("directory"),
-	size: z.undefined().optional(),
 });
 
 export const listVolumeFilesResponseSchema = z.object({

@@ -3,7 +3,7 @@ import os from "node:os";
 import * as path from "node:path";
 import { execFileSync } from "node:child_process";
 import { expect, test, vi } from "vitest";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { resolveBackupTargets } from "../backup-selection";
 
 test("anchors selections to the source while keeping exclamation marks and glob characters literal in paths", async () => {
@@ -102,7 +102,7 @@ test("anchors generated literal selections and patterns beneath the source", asy
 
 	try {
 		await fc.assert(
-			fc.asyncProperty(pathSegments, fc.boolean(), async (segments, rooted) => {
+			fc.property(pathSegments, fc.boolean(), async (segments, rooted) => {
 				const targetPath = path.join(canonicalSourcePath, ...segments);
 				const selection = `${rooted ? "/" : ""}${segments.join("/")}`;
 				fs.mkdirSync(targetPath, { recursive: true });
@@ -155,7 +155,7 @@ test("rejects selections that traverse outside the source", async () => {
 
 	try {
 		await fc.assert(
-			fc.asyncProperty(fc.integer({ min: 1, max: 8 }), fc.boolean(), async (depth, negated) => {
+			fc.property(fc.integer({ min: 1, max: 8 }), fc.boolean(), async (depth, negated) => {
 				const escape = `${"../".repeat(depth)}outside`;
 				await expect(
 					resolveBackupTargets({ includePaths: [escape] }, canonicalSourcePath, canonicalSourcePath, signal),
@@ -747,7 +747,7 @@ test.skipIf(process.platform === "win32" || !goCommand)(
 			);
 
 			await fc.assert(
-				fc.asyncProperty(
+				fc.property(
 					fc.oneof(
 						fc.array(fragments, { minLength: 1, maxLength: 8 }),
 						fc.array(fc.constantFrom({ pattern: "*", witness: "ab" }, { pattern: "?", witness: "😀" }), {
@@ -816,7 +816,7 @@ test.skipIf(process.platform === "win32")(
 
 		try {
 			await fc.assert(
-				fc.asyncProperty(
+				fc.property(
 					fc.array(fc.constantFrom("a", "b", "*", "?", "[a-c]"), { maxLength: 8 }),
 					fc.constantFrom("[", "[]", "[^]", "[-a]", "[a-]", "[a-b", "\\"),
 					fc.boolean(),

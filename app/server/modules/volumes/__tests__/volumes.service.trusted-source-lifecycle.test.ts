@@ -5,7 +5,6 @@ import { eq } from "drizzle-orm";
 import { db } from "~/server/db/db";
 import { agentsTable, volumesTable } from "~/server/db/schema";
 import { withContext } from "~/server/core/request-context";
-import { withLocalVolumeHost } from "~/test/helpers/volume-host";
 import { createTestSession } from "~/test/helpers/auth";
 import { createTrustedFilesystemSource } from "./trusted-filesystem-source.fixture";
 import { createTestRepository } from "~/test/helpers/repository";
@@ -67,9 +66,7 @@ describe("trusted filesystem source lifecycle", () => {
 		vi.useFakeTimers();
 
 		try {
-			const detail = withLocalVolumeHost(() =>
-				withContext({ organizationId }, () => volumeService.getVolume(volume.shortId)),
-			);
+			const detail = withContext({ organizationId }, () => volumeService.getVolume(volume.shortId));
 			await started.promise;
 			await vi.advanceTimersByTimeAsync(1000);
 

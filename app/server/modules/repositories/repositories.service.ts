@@ -1,3 +1,4 @@
+import { insertRepository } from "./repository-writes";
 import { assertMaintenanceAllowed, withRepositoryMaintenance } from "./repository-maintenance";
 import { repositoryWithAccess, replaceRepositoryAccess } from "~/server/db/repository-access";
 import {
@@ -178,13 +179,12 @@ const createRepository = async (
 			assertCanManageAgents(request.grant, tx);
 		}
 
-		const row = tx
-			.insert(repositoriesTable)
-			.values({
+		return insertRepository(
+			tx,
+			{
 				id,
 				shortId,
 				name: normalizedName,
-				type: config.backend,
 				agentId,
 				config: encryptedConfig,
 				compressionMode: resolvedCompressionMode,
@@ -192,12 +192,9 @@ const createRepository = async (
 				status: "unknown",
 				...bandwidth,
 				organizationId,
-			})
-			.returning()
-			.get();
-		if (!row) throw new InternalServerError("Failed to create repository");
-		replaceRepositoryAccess(tx, row, access);
-		return { ...row, allowedAgentIds: access };
+			},
+			access,
+		);
 	});
 
 	return repoMutex.withExclusive(created, "createRepository", async () => {

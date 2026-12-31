@@ -1,7 +1,7 @@
 import { useTestController } from "~/test/helpers/agent-lifecycle";
 import { Effect } from "effect";
 import { getAgentRuntimeState } from "~/server/modules/agents/helpers/runtime-state";
-import { beforeEach, afterEach, expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import waitForExpect from "wait-for-expect";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { agentManager } from "../agents-manager";
@@ -11,7 +11,7 @@ import type {
 	FilesystemCommandResponsePayload,
 } from "@zerobyte/contracts/agent-protocol";
 
-beforeEach(useTestController);
+useTestController();
 
 afterEach(() => {
 	vi.restoreAllMocks();

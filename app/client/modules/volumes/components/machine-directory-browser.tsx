@@ -89,7 +89,7 @@ type RootsTreeProps = {
 const RootsTree = ({ agentId, roots, selectedPath, onSelect }: RootsTreeProps) => {
 	const queryClient = useQueryClient();
 	const [initialData] = useState(() => ({
-		directories: roots.map((root) => ({ name: root.label, path: `/${root.id}` })),
+		files: roots.map((root) => ({ name: root.label, path: `/${root.id}`, type: "directory" })),
 	}));
 
 	const browse = (path: string) => {
@@ -103,9 +103,9 @@ const RootsTree = ({ agentId, roots, selectedPath, onSelect }: RootsTreeProps) =
 			const { rootId } = fromTreePath(path);
 			const result = await queryClient.ensureQueryData(browse(path));
 			return {
-				directories: result.directories.map((directory) => ({
-					name: directory.name,
-					path: toTreePath({ rootId, relativePath: directory.path.replace(/^\/+/, "") }),
+				files: result.directories.map((entry) => ({
+					...entry,
+					path: toTreePath({ rootId, relativePath: entry.path }),
 				})),
 			};
 		},

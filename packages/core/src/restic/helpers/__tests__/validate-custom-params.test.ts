@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, test } from "vitest";
 import { getCopyCompatibleCustomResticParams, validateCustomResticParams } from "../validate-custom-params";
 
@@ -121,7 +121,7 @@ describe("validateCustomResticParams", () => {
 	});
 
 	test("accepts generated combinations of supported flags", () => {
-		fc.assert(
+		return fc.assert(
 			fc.property(fc.array(validCustomParamArb, { maxLength: 10 }), (params) => {
 				expect(validateCustomResticParams(params)).toBeNull();
 			}),
@@ -129,7 +129,7 @@ describe("validateCustomResticParams", () => {
 	});
 
 	test("rejects generated denied flags", () => {
-		fc.assert(
+		return fc.assert(
 			fc.property(fc.constantFrom(...deniedFlags), flagValueArb, fc.boolean(), (flag, value, inline) => {
 				const param = inline ? `${flag}=${value}` : `${flag} ${value}`;
 
