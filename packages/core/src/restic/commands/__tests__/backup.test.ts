@@ -307,6 +307,151 @@ describe("backup command", () => {
 			expect(result).not.toBeNull();
 		});
 
+		test("treats a root-mount xattr.list I/O error on exit code 3 as a successful backup", async () => {
+			const root = "/var/lib/zerobyte/volumes/vol-1/_data";
+			const xattrError = JSON.stringify({
+				message_type: "error",
+				error: {
+					message: `incomplete metadata for ${root}: xattr.list ${root}: input/output error`,
+				},
+				during: "archival",
+				item: root,
+			});
+			const trailingWarning = JSON.stringify({
+				message_type: "exit_error",
+				code: 3,
+				message: "Warning: at least one source file could not be read",
+			});
+			setup({
+				spawnResult: { exitCode: 3 },
+				onSpawnCall: (params) => {
+					params.onStderr?.(xattrError);
+					params.onStderr?.(trailingWarning);
+				},
+			});
+
+			const { result, exitCode, warningDetails } = await runBackup(config, root, { organizationId: "org-1" }, mockDeps);
+
+			expect(exitCode).toBe(0);
+			expect(warningDetails).toBeNull();
+			expect(result?.snapshot_id).toBe("abcd1234");
+		});
+
+		test("keeps exit code 3 when the JSON exit_error has a different code or message", async () => {
+			const root = "/var/lib/zerobyte/volumes/vol-1/_data";
+			const xattrError = JSON.stringify({
+				message_type: "error",
+				error: { message: `incomplete metadata for ${root}: xattr.list ${root}: input/output error` },
+				during: "archival",
+				item: root,
+			});
+			const otherWarning = JSON.stringify({
+				message_type: "exit_error",
+				code: 1,
+				message: "Warning: at least one source file could not be read",
+			});
+			setup({
+				spawnResult: { exitCode: 3 },
+				onSpawnCall: (params) => {
+					params.onStderr?.(xattrError);
+					params.onStderr?.(otherWarning);
+				},
+			});
+
+			const { exitCode, warningDetails } = await runBackup(config, root, { organizationId: "org-1" }, mockDeps);
+
+			expect(exitCode).toBe(3);
+			expect(warningDetails).toBe(otherWarning);
+		});
+
+		test("keeps exit code 3 when the source path contains an xattr.list component", async () => {
+			const root = "/mnt/xattr.list/data";
+			const readError = JSON.stringify({
+				message_type: "error",
+				error: { message: `readdirent ${root}: input/output error` },
+				during: "archival",
+				item: root,
+			});
+			setup({
+				spawnResult: { exitCode: 3 },
+				onSpawnCall: (params) => {
+					params.onStderr?.(readError);
+				},
+			});
+
+			const { exitCode, warningDetails } = await runBackup(config, root, { organizationId: "org-1" }, mockDeps);
+
+			expect(exitCode).toBe(3);
+			expect(warningDetails).toBe(readError);
+		});
+
+		test("keeps exit code 3 when the xattr.list error is on a file below the backup root", async () => {
+			const root = "/var/lib/zerobyte/volumes/vol-1/_data";
+			const file = `${root}/docs/report.txt`;
+			const xattrError = JSON.stringify({
+				message_type: "error",
+				error: { message: `incomplete metadata for ${file}: xattr.list ${file}: input/output error` },
+				during: "archival",
+				item: file,
+			});
+			setup({
+				spawnResult: { exitCode: 3 },
+				onSpawnCall: (params) => {
+					params.onStderr?.(xattrError);
+				},
+			});
+
+			const { exitCode, warningDetails } = await runBackup(config, root, { organizationId: "org-1" }, mockDeps);
+
+			expect(exitCode).toBe(3);
+			expect(warningDetails).toBe(xattrError);
+		});
+
+		test("keeps exit code 3 and reports only real errors when the root xattr error is combined with another error", async () => {
+			const root = "/var/lib/zerobyte/volumes/vol-1/_data";
+			const xattrError = JSON.stringify({
+				message_type: "error",
+				error: { message: `incomplete metadata for ${root}: xattr.list ${root}: input/output error` },
+				during: "archival",
+				item: root,
+			});
+			const realError = "error: open /mnt/data/private.db: permission denied";
+			setup({
+				spawnResult: { exitCode: 3 },
+				onSpawnCall: (params) => {
+					params.onStderr?.(xattrError);
+					params.onStderr?.(realError);
+				},
+			});
+
+			const { exitCode, warningDetails } = await runBackup(config, root, { organizationId: "org-1" }, mockDeps);
+
+			expect(exitCode).toBe(3);
+			expect(warningDetails).toBe(realError);
+		});
+
+		test("keeps exit code 3 when the root xattr.list error is on a different directory", async () => {
+			const root = "/var/lib/zerobyte/volumes/vol-1/_data";
+			const other = "/var/lib/zerobyte/volumes/vol-2/_data";
+			const xattrError = JSON.stringify({
+				message_type: "error",
+				error: { message: `incomplete metadata for ${other}: xattr.list ${other}: input/output error` },
+				during: "archival",
+				item: other,
+			});
+			setup({
+				spawnResult: { exitCode: 3 },
+				onSpawnCall: (params) => {
+					params.onStderr?.(xattrError);
+				},
+			});
+
+			const { exitCode, warningDetails } = await runBackup(config, root, { organizationId: "org-1" }, mockDeps);
+
+			expect(exitCode).toBe(3);
+			expect(warningDetails).toBe(xattrError);
+		});
+
 		test("keeps restic stderr on exit code 3", async () => {
 			setup({
 				spawnResult: { exitCode: 3 },

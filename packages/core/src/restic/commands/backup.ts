@@ -23,6 +23,72 @@ class ResticBackupCommandError extends Data.TaggedError("ResticBackupCommandErro
 const backupError = (cause: unknown) =>
 	isResticError(cause) ? cause : new ResticBackupCommandError({ cause, message: toMessage(cause) });
 
+type BackupErrorLine = {
+	message_type?: unknown;
+	error?: { message?: unknown };
+	during?: unknown;
+	item?: unknown;
+};
+
+const isBenignRootXattrError = (line: string, sourcePath: string) => {
+	let entry: BackupErrorLine;
+	try {
+		entry = JSON.parse(line) as BackupErrorLine;
+	} catch {
+		return false;
+	}
+
+	if (!entry || entry.message_type !== "error" || typeof entry.item !== "string" || !entry.item) {
+		return false;
+	}
+
+	if (entry.during !== "archival" && entry.during !== "scan") {
+		return false;
+	}
+
+	const message = entry.error?.message;
+	if (typeof message !== "string" || !/input\/output error/i.test(message)) {
+		return false;
+	}
+
+	// Match the `xattr.list <path>: input/output error` operation, not a path
+	// component that happens to be named `xattr.list`.
+	const operation = /(?:^|[\s:])xattr\.list\s+([\s\S]+?):\s*input\/output error/i.exec(message);
+	if (!operation) {
+		return false;
+	}
+
+	return (
+		path.resolve(entry.item) === path.resolve(sourcePath) &&
+		path.resolve(operation[1].trim()) === path.resolve(sourcePath)
+	);
+};
+
+const TRAILING_READ_WARNING = /^warning:\s+at least one source file could not be read\.?$/i;
+
+const isTrailingReadWarning = (line: string) => {
+	const trimmed = line.trim();
+	if (TRAILING_READ_WARNING.test(trimmed)) {
+		return true;
+	}
+	try {
+		const entry = JSON.parse(trimmed) as {
+			message_type?: unknown;
+			code?: unknown;
+			message?: unknown;
+		} | null;
+		const message = entry?.message;
+		return (
+			entry?.message_type === "exit_error" &&
+			entry?.code === 3 &&
+			typeof message === "string" &&
+			TRAILING_READ_WARNING.test(message.trim())
+		);
+	} catch {
+		return false;
+	}
+};
+
 const writeSelectionFile = (file: string, contents: string) =>
 	Effect.tryPromise({ try: () => fs.writeFile(file, contents, { mode: 0o600 }), catch: backupError }).pipe(
 		Effect.uninterruptible,
@@ -172,15 +238,36 @@ export const backup = (
 				},
 			});
 
-			const stderrDetails = stderrLines.length > 0 ? stderrLines.join("\n") : null;
-			const warningDetails = res.exitCode === 0 ? null : stderrDetails;
+			const benignXattrLines: string[] = [];
+			const reportedLines: string[] = [];
+			for (const line of stderrLines) {
+				if (isBenignRootXattrError(line, sourcePath)) {
+					benignXattrLines.push(line);
+				} else {
+					reportedLines.push(line);
+				}
+			}
+
+			if (benignXattrLines.length > 0) {
+				logger.debug(`Ignoring ${benignXattrLines.length} xattr.list error(s) on the root of ${sourcePath}.`);
+			}
+
+			// Restic exits 3 for read errors and may still print its generic warning line.
+			// When every error is the root mount's xattr.list I/O error (for example a Windows
+			// SMB share mounted at a drive root), nothing was lost and the run is a success.
+			const onlyTrailingReadWarning = benignXattrLines.length > 0 && reportedLines.every(isTrailingReadWarning);
+			const warningLines = onlyTrailingReadWarning ? [] : reportedLines;
+			const stderrDetails = warningLines.length > 0 ? warningLines.join("\n") : null;
+			const exitCode =
+				res.exitCode === 3 && benignXattrLines.length > 0 && warningLines.length === 0 ? 0 : res.exitCode;
+			const warningDetails = exitCode === 0 ? null : stderrDetails;
 
 			if (options.signal?.aborted) {
 				logger.warn("Restic backup was aborted by signal.");
 				return { result: null, exitCode: res.exitCode, warningDetails: "Backup was stopped by the user" };
 			}
 
-			if (res.exitCode === 3) {
+			if (exitCode === 3) {
 				logger.error(`Restic backup encountered read errors: ${res.error}`);
 			}
 
@@ -207,14 +294,14 @@ export const backup = (
 				logger.error(`Restic backup output validation failed: ${result.error.message}`);
 				return {
 					result: null,
-					exitCode: res.exitCode,
+					exitCode,
 					warningDetails,
 				};
 			}
 
 			return {
 				result: result.data,
-				exitCode: res.exitCode,
+				exitCode,
 				warningDetails,
 			};
 		}),
