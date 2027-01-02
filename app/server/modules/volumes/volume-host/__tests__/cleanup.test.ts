@@ -29,7 +29,7 @@ const loadCleanup = async (
 	vi.resetModules();
 	const tempRoot = await fs.mkdtemp(path.join(tempBase, "zerobyte-controller-cleanup-"));
 	tempRoots.add(tempRoot);
-	const volumeRoot = path.join(tempRoot, "volumes");
+	const volumeRoot = path.join(tempRoot, "volumes & backups");
 	await fs.mkdir(volumeRoot);
 
 	const unmountedPaths: string[] = [];
@@ -37,8 +37,8 @@ const loadCleanup = async (
 		...(await vi.importActual<typeof import("@zerobyte/core/node")>("@zerobyte/core/node")),
 		safeExec: async ({ command, args }: { command: string; args: string[] }) => {
 			expect(command).toBe("umount");
-			expect(args[0]).toBe("-l");
-			const mountPath = args[1]!;
+			expect(args).toEqual(["-l", "--", expect.any(String)]);
+			const mountPath = args[2]!;
 			unmountedPaths.push(mountPath);
 			await unmount(mountPath);
 			return { exitCode: 0, stdout: "", stderr: "" };
@@ -458,12 +458,18 @@ test.each(["saved", "concurrent"])("protects a %s managed source from orphan unm
 	await expect(fs.access(mountPath)).resolves.toBeNull();
 });
 
-test.each(["nested", "foreign", "symlink", "noncanonical"])("does not unmount %s paths", async (kind) => {
+test.each([
+	["nested", "orphan01"],
+	["foreign", "orphan01"],
+	["symlink", "orphan01"],
+	["noncanonical", "invalid-id"],
+	["shell metacharacter", "orphan;1"],
+])("does not unmount %s paths", async (kind, name) => {
 	const mounts: { mountPoint: string; fstype: string }[] = [];
 	const { tempRoot, volumeRoot, cleanupDanglingVolumeMountDirectories, unmountedPaths } = await loadCleanup(
 		async () => mounts,
 	);
-	const volumeDir = path.join(volumeRoot, kind === "noncanonical" ? "invalid-id" : "orphan01");
+	const volumeDir = path.join(volumeRoot, name);
 	const mountPath = path.join(volumeDir, "_data");
 	await fs.mkdir(volumeDir);
 	if (kind === "symlink") {

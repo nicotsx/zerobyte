@@ -39,8 +39,8 @@ export const executeDavfsMount = (args: string[], password: string): Promise<voi
 	executeMountCommand("mount.davfs", args, { input: `${password}\n` });
 
 export const executeUnmount = async (mountPath: string): Promise<void> => {
-	logger.debug(`Executing umount -l ${mountPath}`);
-	const result = await safeExec({ command: "umount", args: ["-l", mountPath], timeout: 10000 });
+	logger.debug(`Executing umount -l -- ${mountPath}`);
+	const result = await safeExec({ command: "umount", args: ["-l", "--", mountPath], timeout: 10000 });
 	const stderr = result.stderr.toString();
 
 	if (stderr.trim()) logger.warn(stderr.trim());

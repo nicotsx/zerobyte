@@ -66,15 +66,21 @@ const isRealDirectory = async (directory: string) => {
 	return stat?.isDirectory() === true;
 };
 
-const inspectCandidate = async (name: string, fullPath: string, mountPath: string) => {
+type CleanupAction = { type: "skip" | "remove" } | { type: "unmount"; mountPoint: string };
+
+const inspectCandidate = async (name: string, fullPath: string, mountPath: string): Promise<CleanupAction> => {
 	const mounts = await readMountInfo();
 	const contained = mounts.filter((mount) => isPathWithin(fullPath, path.resolve(mount.mountPoint)));
-	if (contained.length === 0) return "remove";
-	if (contained.length !== 1 || contained[0]?.mountPoint !== mountPath) return "skip";
-	if (!/^[A-Za-z0-9_-]{8}$/.test(name)) return "skip";
-	if (!(await isRealDirectory(VOLUME_MOUNT_BASE))) return "skip";
-	if (!(await isRealDirectory(fullPath)) || !(await isRealDirectory(mountPath))) return "skip";
-	return (await hasSavedSource(fullPath)) ? "skip" : "unmount";
+	if (contained.length === 0) return { type: "remove" };
+
+	const mountPoint = contained[0]?.mountPoint;
+	if (contained.length !== 1 || mountPoint !== mountPath) return { type: "skip" };
+	if (!/^[A-Za-z0-9_-]{8}$/.test(name)) return { type: "skip" };
+	if (!(await isRealDirectory(VOLUME_MOUNT_BASE))) return { type: "skip" };
+	if (!(await isRealDirectory(fullPath)) || !(await isRealDirectory(mountPoint))) return { type: "skip" };
+	if (await hasSavedSource(fullPath)) return { type: "skip" };
+
+	return { type: "unmount", mountPoint };
 };
 
 const canRemove = async (fullPath: string, wasMounted: boolean) => {
@@ -112,13 +118,13 @@ export const cleanupDanglingVolumeMountDirectories = async (signal?: AbortSignal
 
 		try {
 			const action = await inspect(() => inspectCandidate(dir.name, fullPath, mountPath));
-			if (action === "skip") continue;
-			if (action === "unmount") {
+			if (action.type === "skip") continue;
+			if (action.type === "unmount") {
 				signal?.throwIfAborted();
-				await executeUnmount(mountPath);
+				await executeUnmount(action.mountPoint);
 			}
 
-			if (!(await inspect(() => canRemove(fullPath, action === "unmount")))) continue;
+			if (!(await inspect(() => canRemove(fullPath, action.type === "unmount")))) continue;
 			signal?.throwIfAborted();
 			await fs.rmdir(mountPath).catch((error: unknown) => {
 				if (!isNodeJSErrnoException(error) || error.code !== "ENOENT") throw error;
