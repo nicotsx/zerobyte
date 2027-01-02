@@ -3,6 +3,8 @@ name: Attest Agent Release
 on:
   workflow_call:
 
+permissions: {}
+
 jobs:
   package-agent-release:
     environment: release
