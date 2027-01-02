@@ -10,6 +10,9 @@ import { db } from "~/server/db/db";
 import { agentManager } from "~/server/modules/agents/agents-manager";
 import { agentsService } from "~/server/modules/agents/agents.service";
 import { startRepositoryInitialization } from "../../repositories/initialize-pending";
+import { ExecutionPlanner, getExecutionPlanner } from "~/server/execution/planner";
+import { withLocalOnlyDeployment } from "~/test/helpers/deployment";
+import { localOnlyPlanner } from "~/test/helpers/execution-planner";
 import { createTestSession } from "~/test/helpers/auth";
 import { provisionedResourcesSchema, syncProvisionedResources, syncStartupResources } from "../provisioning";
 
@@ -22,6 +25,7 @@ const startInitialization = async (path: string, waitForRepositoryAgent = vi.fn(
 	await Effect.runPromise(
 		startRepositoryInitialization({ waitForRepositoryAgent }, provisioned).pipe(
 			Effect.provideService(Scope.Scope, scope),
+			Effect.provideService(ExecutionPlanner, getExecutionPlanner()),
 		),
 	);
 	return scope;
@@ -93,6 +97,59 @@ test("remote initialization waits for an authorized machine without blocking sta
 	});
 	await startInitialization(path, waitForRepositoryAgent);
 	expect(dispatch).toHaveBeenCalledOnce();
+});
+
+test("startup leaves a remote-only repository pending when its provided planner disables remote execution", async () => {
+	const { organizationId } = await createTestSession();
+	const { agent } = await agentsService.createRemoteAgent(organizationId, "Archive");
+	const path = await createProvisioningFile(organizationId, agent.id);
+	const pending = await syncStartupResources(path);
+	expect(pending).toHaveLength(1);
+	const waitForRepositoryAgent = vi.fn(() => Effect.succeed(false));
+	const dispatch = vi.spyOn(agentManager, "runResticCommand");
+	await Effect.runPromise(
+		startRepositoryInitialization({ waitForRepositoryAgent }, pending).pipe(
+			Effect.provideService(ExecutionPlanner, localOnlyPlanner),
+			Effect.scoped,
+		),
+	);
+	expect(waitForRepositoryAgent).not.toHaveBeenCalled();
+	expect(dispatch).not.toHaveBeenCalled();
+	expect((await db.query.repositoriesTable.findFirst({ where: { organizationId } }))?.status).toBe(
+		"pendingInitialization",
+	);
+});
+
+test("a remote source does not block a provisioned access removal when remote execution is disabled", async () => {
+	const { organizationId } = await createTestSession();
+	const { agent } = await agentsService.createRemoteAgent(organizationId, "NAS");
+	const path = await createProvisioningFile(organizationId, agent.id);
+	await syncProvisionedResources(path);
+
+	const readRepository = () =>
+		db.query.repositoriesTable.findFirst({ ...repositoryWithAccess, where: { organizationId } });
+	expect((await readRepository())?.allowedAgentIds).toEqual([agent.id]);
+
+	const resources = await Bun.file(path).json();
+	const source = {
+		id: "documents",
+		name: "Documents",
+		organizationId,
+		sourceKind: "filesystem",
+		agentId: agent.id,
+		trustedRootId: "home",
+		relativePath: "",
+	};
+	resources.repositories[0].allowedAgentIds = ["local"];
+	await writeFile(path, JSON.stringify({ ...resources, volumes: [source] }));
+	await withLocalOnlyDeployment(async () => {
+		await syncStartupResources(path);
+		expect((await readRepository())?.allowedAgentIds).toEqual(["local"]);
+		const stored = await db.query.volumesTable.findFirst({ where: { organizationId } });
+		expect.assert(stored);
+		expect(stored).toMatchObject({ sourceKind: "filesystem", agentId: agent.id });
+		expect(getExecutionPlanner().source(stored)).toMatchObject({ failure: { reason: "unsupported" } });
+	});
 });
 
 test("a failed provisioning read leaves earlier pending repositories untouched", async () => {

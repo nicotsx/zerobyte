@@ -1,4 +1,5 @@
 import { insertVolume, volumeSourceFields } from "./volume-writes";
+import { getDeploymentPolicy } from "~/server/execution/deployment-policy";
 import { repositoryWithAccess } from "~/server/db/repository-access";
 import { and, eq } from "drizzle-orm";
 import { BadRequestError, ConflictError, InternalServerError, NotFoundError } from "http-errors-enhanced";
@@ -8,7 +9,6 @@ import { volumesTable } from "../../db/schema";
 import { runEffectPromise, toMessage } from "../../utils/errors";
 import { generateShortId } from "../../utils/id";
 import type { StatFs } from "@zerobyte/core/filesystem";
-import { executionPlanner } from "~/server/execution/planner";
 import { requirePlan } from "~/server/execution/require-plan";
 import { LOCAL_AGENT_ID } from "../agents/constants";
 import { getVolumeHost, runVolumeBackendOperation } from "./volume-host/service";
@@ -93,7 +93,9 @@ const createVolume = async (body: CreateVolumeBody, signal?: AbortSignal) => {
 		return { volume: readVolume(created), status: 201 };
 	}
 
-	requirePlan(executionPlanner.source({ organizationId, sourceKind: "managed", agentId: LOCAL_AGENT_ID }));
+	requirePlan(
+		getDeploymentPolicy().configuration.source({ organizationId, sourceKind: "managed", agentId: LOCAL_AGENT_ID }),
+	);
 	const backendConfig = body.config;
 	const encryptedConfig = await encryptVolumeConfig(backendConfig);
 
@@ -195,8 +197,9 @@ const updateFilesystemVolume = async (
 					})
 					.sync();
 				const moved = { ...existing, agentId };
+				const { configuration } = getDeploymentPolicy();
 				const incompatible = schedules.filter(({ repository }) =>
-					Result.isFailure(executionPlanner.backup(existing.organizationId, moved, repository)),
+					Result.isFailure(configuration.backup(existing.organizationId, moved, repository)),
 				);
 				if (incompatible.length) {
 					throw new BadRequestError(

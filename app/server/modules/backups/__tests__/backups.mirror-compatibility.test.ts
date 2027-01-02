@@ -1,3 +1,7 @@
+import { DeploymentPolicy } from "~/server/execution/deployment-policy";
+import { bindApplicationContext } from "~/server/runtime/application-context";
+import { withLocalOnlyDeployment } from "~/test/helpers/deployment";
+import { localOnlyPolicy } from "~/test/helpers/execution-planner";
 import { createTestBackupScheduleMirror } from "~/test/helpers/backup-mirror";
 import waitForExpect from "wait-for-expect";
 import { taskStore } from "../../tasks/tasks.store";
@@ -5,7 +9,7 @@ import { commands } from "../commands";
 import { startPostBackupMirrorSyncs } from "../helpers/backup-lifecycle";
 import { agentsTable } from "~/server/db/schema";
 import { db, sqlite } from "~/server/db/db";
-import { Effect } from "effect";
+import { Context, Effect } from "effect";
 import { repositorySecrets } from "~/server/core/repository-secrets";
 import { agentManager } from "../../agents/agents-manager";
 import { withRepositoryRestic } from "../../repositories/repository-restic";
@@ -16,11 +20,64 @@ import { withContext } from "~/server/core/request-context";
 import * as backendCompatibility from "~/server/utils/backend-compatibility";
 import { cryptoUtils } from "~/server/utils/crypto";
 import { createTestBackupSchedule } from "~/test/helpers/backup";
-import { TEST_ORG_ID } from "~/test/helpers/organization";
+import { ensureTestOrganization, TEST_ORG_ID } from "~/test/helpers/organization";
 import { createTestRepository } from "~/test/helpers/repository";
 import { createTestVolume } from "~/test/helpers/volume";
 
 vi.unmock("~/server/utils/crypto");
+
+test("disabled schedules and mirrors retain remote placements without allowing activation", async () => {
+	const volume = await createTestVolume({
+		agentId: "nas",
+		sourceKind: "filesystem",
+		type: null,
+		trustedRootId: "files",
+		relativePath: "",
+		config: null,
+	});
+	const disk = await agentDisk();
+	const cloud = await createTestRepository({
+		type: "rest",
+		config: { backend: "rest", url: "https://archive.test" },
+		allowedAgentIds: ["nas"],
+	});
+	const other = await createTestRepository();
+	const withPolicy = bindApplicationContext(Context.make(DeploymentPolicy, localOnlyPolicy));
+	await withPolicy(() =>
+		withContext({ organizationId: TEST_ORG_ID }, async () => {
+			const input = {
+				name: "Remote",
+				repositoryId: disk.id,
+				cronExpression: "0 1 * * *",
+				enabled: false,
+				retryDelay: 0,
+				maxRetries: 0,
+			};
+			const schedule = await backupsService.createSchedule({ ...input, volumeId: volume.id });
+			const edited = await backupsService.updateSchedule(schedule.id, {
+				...input,
+				name: "Edited",
+				enabled: undefined,
+			});
+			expect(edited.enabled).toBe(false);
+			await expect(
+				backupsService.updateSchedule(schedule.id, { ...input, repositoryId: other.id }),
+			).rejects.toThrow("Local repositories are only available");
+			await expect(backupsService.setScheduleEnabled(schedule.id, true)).rejects.toThrow(
+				"Remote agents are disabled",
+			);
+			await expect(backupsService.updateSchedule(schedule.id, { ...input, enabled: true })).rejects.toThrow(
+				"Remote agents are disabled",
+			);
+			const saveMirror = (enabled: boolean, repositoryId = cloud.id) =>
+				backupsService.updateMirrors(schedule.id, { mirrors: [{ repositoryId, enabled }] });
+			await saveMirror(false);
+			await expect(saveMirror(true)).rejects.toThrow("Remote agents are disabled");
+			await expect(saveMirror(false, other.id)).rejects.toThrow("Cannot mirror");
+			expect(await backupsService.getMirrors(schedule.id)).toMatchObject([{ enabled: false }]);
+		}),
+	);
+});
 
 const setupMachineChange = async () => {
 	const volume = await createTestVolume({
@@ -36,10 +93,7 @@ const setupMachineChange = async () => {
 		config: { backend: "rest", url: "https://archive.test" },
 	});
 	const mirror = await createTestRepository();
-	const disk = await createTestRepository({
-		agentId: "nas",
-		config: { backend: "local", trustedRootId: "disk", path: "snapshots" },
-	});
+	const disk = await agentDisk();
 	const schedule = await createTestBackupSchedule({ volumeId: volume.id, repositoryId: primary.id });
 	const changePrimary = () =>
 		backupsService.updateSchedule(schedule.id, {
@@ -150,6 +204,8 @@ test("lists and saves compatible SFTP mirrors and consistently explains rejected
 });
 
 const registerNas = async () => {
+	await ensureTestOrganization();
+
 	await db
 		.insert(agentsTable)
 		.values({ id: "nas", kind: "remote", name: "NAS", organizationId: TEST_ORG_ID })
@@ -163,6 +219,50 @@ const agentDisk = async () => {
 		config: { backend: "local", trustedRootId: "disk", path: "snapshots" },
 	});
 };
+
+test.each(["toggle", "edit"])(
+	"schedule activation via %s checks enabled mirrors against the current deployment",
+	async (via) => {
+		await registerNas();
+		const primary = await createTestRepository({
+			type: "rest",
+			config: { backend: "rest", url: "https://source.test" },
+			allowedAgentIds: ["local", "nas"],
+		});
+		const mirror = await createTestRepository({
+			type: "rest",
+			name: "Remote copy",
+			config: { backend: "rest", url: "https://mirror.test" },
+			allowedAgentIds: ["nas"],
+		});
+		const schedule = await createTestBackupSchedule({ repositoryId: primary.id, enabled: false });
+		await createTestBackupScheduleMirror(schedule.id, mirror.id);
+
+		await withLocalOnlyDeployment(() =>
+			withContext({ organizationId: TEST_ORG_ID }, async () => {
+				const activate = () =>
+					via === "toggle"
+						? backupsService.setScheduleEnabled(schedule.id, true)
+						: backupsService.updateSchedule(schedule.id, {
+								enabled: true,
+								repositoryId: primary.id,
+								cronExpression: schedule.cronExpression,
+								maxRetries: schedule.maxRetries,
+								retryDelay: schedule.retryDelay,
+							});
+				const read = () => db.query.backupSchedulesTable.findFirst({ where: { id: schedule.id } });
+				await expect(activate()).rejects.toThrow(/Remote copy.*Remote agents are disabled/);
+				expect(await read()).toMatchObject({ enabled: false, timingRevision: schedule.timingRevision });
+
+				await backupsService.updateMirrors(schedule.id, {
+					mirrors: [{ repositoryId: mirror.id, enabled: false }],
+				});
+				await activate();
+				expect(await read()).toMatchObject({ enabled: true });
+			}),
+		);
+	},
+);
 
 test("manual sync requires an online machine with access to both repositories", async ({ onTestFinished }) => {
 	await registerNas();

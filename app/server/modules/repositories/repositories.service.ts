@@ -9,7 +9,7 @@ import {
 	initialRepositoryAccess,
 	validateAccessUpdate,
 } from "./repository-access";
-import { executionPlanner } from "~/server/execution/planner";
+import { getExecutionPlanner } from "~/server/execution/planner";
 import { requirePlan } from "~/server/execution/require-plan";
 import { normalizeRelativePath, validateTrustedRoot } from "../volumes/source-discovery";
 import { assertCanManageAgents } from "../agents/agent-authorization";
@@ -720,7 +720,7 @@ const execResticCommand = async (
 ) => {
 	const organizationId = getOrganizationId();
 	const repository = await requireRepository(shortId);
-	requirePlan(executionPlanner.serverOperation(repository, "console"));
+	requirePlan(getExecutionPlanner().serverOperation(repository, "console"));
 
 	return repoMutex.withExclusive(
 		repository,

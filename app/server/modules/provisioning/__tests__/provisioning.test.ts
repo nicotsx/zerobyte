@@ -1,3 +1,4 @@
+import { ExecutionPlanner, getExecutionPlanner } from "~/server/execution/planner";
 import { startRepositoryInitialization } from "../../repositories/initialize-pending";
 import { useBuiltinRepositoryAgent } from "~/test/helpers/repository-agent";
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
@@ -692,8 +693,9 @@ describe("provisioning", () => {
 		const provisioned = await syncStartupResources(provisioningPath);
 		expect(initMock).not.toHaveBeenCalled();
 		await Effect.runPromise(
-			Effect.scoped(
-				startRepositoryInitialization({ waitForRepositoryAgent: () => Effect.succeed(false) }, provisioned),
+			startRepositoryInitialization({ waitForRepositoryAgent: () => Effect.succeed(false) }, provisioned).pipe(
+				Effect.provideService(ExecutionPlanner, getExecutionPlanner()),
+				Effect.scoped,
 			),
 		);
 

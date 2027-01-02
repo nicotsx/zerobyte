@@ -36,6 +36,19 @@ vi.mock("../../agents/agents-manager", () => ({
 }));
 
 import { volumeService } from "../volume.service";
+import { withControllerDeployment } from "~/test/helpers/deployment";
+import { runFilesystemCommand } from "../volume-execution-source";
+
+test("filesystem commands check the deployment that runs the effect", async () => {
+	const browse = runFilesystemCommand(LOCAL_AGENT_ID, "org", {
+		name: "filesystem.browse",
+		source: { rootId: LOCAL_FILESYSTEM_ROOT_ID, relativePath: "" },
+	});
+	await withControllerDeployment(async () => {
+		await expect(Effect.runPromise(browse)).rejects.toThrow("built-in agent is unavailable");
+	});
+	expect(agentManagerMock.runFilesystemCommand).not.toHaveBeenCalled();
+});
 
 afterEach(() => {
 	vi.restoreAllMocks();

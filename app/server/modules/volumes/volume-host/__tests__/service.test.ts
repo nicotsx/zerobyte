@@ -5,6 +5,7 @@ import { withContext } from "~/server/core/request-context";
 import { createApplicationHost } from "~/server/runtime/application";
 import { testStorageDiscovery } from "~/test/helpers/storage-discovery";
 import { StorageDiscovery } from "~/server/modules/system/storage-discovery/service";
+import { testPlannerLayer } from "~/test/helpers/execution-planner";
 import { createTestVolumeHost } from "~/test/helpers/volume-host";
 import { createTestVolume } from "~/test/helpers/volume";
 import { volumeService } from "../../volume.service";
@@ -16,7 +17,11 @@ test("managed operations use the injected host across module reloads and retain 
 	const volume = await createTestVolume();
 	const host = createTestVolumeHost();
 	host.run.mockResolvedValue({ status: "mounted" });
-	const layer = Layer.merge(Layer.succeed(VolumeHost, host), Layer.succeed(StorageDiscovery, testStorageDiscovery));
+	const layer = Layer.mergeAll(
+		testPlannerLayer,
+		Layer.succeed(VolumeHost, host),
+		Layer.succeed(StorageDiscovery, testStorageDiscovery),
+	);
 	const app = await createApplicationHost(layer).acquire();
 	try {
 		vi.resetModules();

@@ -1,7 +1,7 @@
 import { getCopyCompatibleCustomResticParams } from "@zerobyte/core/restic/server";
 import { isSharedRepositoryBackend } from "@zerobyte/contracts/backup-context";
 import { getMirrorCredentialConflict } from "~/server/utils/backend-compatibility";
-import type { AgentTarget, executionPlanner } from "~/server/execution/planner";
+import type { AgentTarget, ExecutionPlanner } from "~/server/execution/planner";
 
 import { ResticNotDispatched, type ResticCommandRequest } from "../../agents/controller/restic-commands";
 import { z } from "zod";
@@ -64,7 +64,7 @@ const checkAccess = (repository: Repository, target: AgentTarget) =>
 export const agentExecution = (
 	repository: Repository,
 	targets: AgentTarget[],
-	planner: Pick<typeof executionPlanner, "mirror">,
+	planner: Pick<ExecutionPlanner["Service"], "mirror">,
 ): RepositoryExecution => {
 	const dispatch = <T>(command: ResticCommand, schema: z.ZodType<T>, signal?: AbortSignal) =>
 		Effect.gen(function* () {

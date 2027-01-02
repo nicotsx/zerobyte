@@ -1,10 +1,11 @@
 import { useBareDeployment } from "~/test/helpers/application-context";
 import { Effect } from "effect";
 import { afterEach, expect, test, vi } from "vitest";
+import { ExecutionPlanner, getExecutionPlanner } from "../../../execution/planner";
 import { createApplicationHost } from "../../../runtime/application";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { agentManager, getAgentController } from "../agents-manager";
-import { agentConnectionsLayer } from "../controller/layer";
+import { testAgentConnectionsLayer } from "~/test/helpers/agent-lifecycle";
 import { AgentState, getAgentRuntimeState } from "../helpers/runtime-state";
 
 useBareDeployment();
@@ -23,7 +24,7 @@ vi.mock("../controller/registry", () => ({
 	}),
 }));
 
-const host = createApplicationHost(agentConnectionsLayer);
+const host = createApplicationHost(testAgentConnectionsLayer);
 const backup = { agentId: "local", scheduleId: 42, jobId: "job-1", scheduleShortId: "schedule-1", onProgress: vi.fn() };
 
 afterEach(() => {
@@ -67,17 +68,21 @@ test("reloads share connections and active runs until the last owner closes", as
 
 	vi.resetModules();
 	const reloaded = await import("../helpers/runtime-state");
+	const reloadedPlanner = await import("../../../execution/planner");
+	expect(reloadedPlanner.getExecutionPlanner()).toBe(await first.runPromise(ExecutionPlanner));
 	const second = await host.acquire();
 	expect(await second.runPromise(AgentState)).toBe(agents);
 	expect(mocks.start).toHaveBeenCalledOnce();
 	await Promise.all([first.release(), first.release()]);
 	expect(mocks.stop).not.toHaveBeenCalled();
 	expect(reloaded.getAgentRuntimeState()).toBe(agents);
+	expect(getExecutionPlanner()).toBe(await second.runPromise(ExecutionPlanner));
 	expect(reloaded.getAgentRuntimeState().hasActiveBackup("local")).toBe(true);
 
 	await second.release();
 	expect(mocks.stop).toHaveBeenCalledOnce();
 	expect(getAgentRuntimeState).toThrow("Agent runtime is unavailable");
+	expect(reloadedPlanner.getExecutionPlanner).toThrow("ExecutionPlanner");
 });
 
 test("late Promise work cannot reach a replacement application's runs", async () => {
@@ -163,7 +168,7 @@ test("late cancellations and disconnect events affect only the controller that d
 test("a separate host cannot silently borrow an already active controller", async () => {
 	const app = await host.acquire();
 	try {
-		const other = createApplicationHost(agentConnectionsLayer);
+		const other = createApplicationHost(testAgentConnectionsLayer);
 		await expect(other.acquire()).rejects.toThrow("An agent runtime is already active");
 		expect(getAgentRuntimeState()).toBe(await app.runPromise(AgentState));
 		expect(mocks.start).toHaveBeenCalledOnce();

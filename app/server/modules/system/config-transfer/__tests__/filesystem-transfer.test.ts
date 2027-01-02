@@ -12,6 +12,8 @@ import { agentsTable, backupSchedulesTable, volumesTable } from "~/server/db/sch
 import { cryptoUtils } from "~/server/utils/crypto";
 import { generateShortId } from "~/server/utils/id";
 import { syncProvisionedResources } from "~/server/modules/provisioning/provisioning";
+import { getExecutionPlanner } from "~/server/execution/planner";
+import { withLocalOnlyDeployment } from "~/test/helpers/deployment";
 import { createTestSession } from "~/test/helpers/auth";
 import { createPassphraseProtectedOrganizationConfigExport } from "../export";
 import { decryptConfigTransferPayload } from "../envelope";
@@ -127,6 +129,33 @@ test("an imported schedule with an incompatible source can be paused but cannot 
 		timingRevision: schedule.timingRevision,
 		nextBackupAt: schedule.nextBackupAt,
 	});
+});
+
+test("recovers mixed configuration and the recovery key while remote execution is disabled", async () => {
+	const { organizationId, user } = await createTestSession();
+	const fixture = await loadV4Payload();
+	const encrypted = await encryptPayload(fixture);
+	const result = await withLocalOnlyDeployment(async () => {
+		const imported = await importConfig(organizationId, user.id, encrypted, fixturePassphrase);
+		const repository = await db.query.repositoriesTable.findFirst({
+			...repositoryWithAccess,
+			where: { organizationId, name: "Workstation Repository" },
+		});
+		expect.assert(repository);
+		expect(getExecutionPlanner().repository(repository)).toMatchObject({ failure: { reason: "unsupported" } });
+		return imported;
+	});
+
+	expect(result.warnings.join(" ")).toContain("imported offline without credentials");
+	const exported = await createPassphraseProtectedOrganizationConfigExport(organizationId, fixturePassphrase);
+	const recovered = parseConfigTransferPayload(
+		JSON.parse(await decryptConfigTransferPayload(exported, fixturePassphrase)),
+	);
+	expect(recovered.resticPassword).toBe(fixture.resticPassword);
+	expect(recovered.repositories.map((repo) => repo.name)).toContain("Fixture Primary Repository");
+	const schedule = recovered.backupSchedules.find((job) => job.name === "Workstation Repository Backup");
+	expect(schedule?.enabled).toBe(false);
+	expect(recovered.backupScheduleMirrors).toContainEqual(expect.objectContaining({ scheduleRef: schedule?.ref }));
 });
 
 test("remaps all authorized machines without granting server access during import", async () => {

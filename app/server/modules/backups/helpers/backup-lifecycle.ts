@@ -11,7 +11,7 @@ import { getOrganizationId } from "~/server/core/request-context";
 import { mirrorQueries, scheduleQueries } from "../backups.queries";
 import { commands } from "../commands";
 import { Result } from "effect";
-import { executionPlanner, type AgentTarget } from "~/server/execution/planner";
+import { getExecutionPlanner, type AgentTarget } from "~/server/execution/planner";
 
 export interface BackupContext {
 	target: AgentTarget;
@@ -70,7 +70,7 @@ export async function validateBackupExecution(scheduleId: number, manual = false
 		};
 	}
 
-	const plan = executionPlanner.backup(organizationId, volume, repository);
+	const plan = getExecutionPlanner().backup(organizationId, volume, repository);
 	if (Result.isFailure(plan)) {
 		return {
 			type: "failure",
