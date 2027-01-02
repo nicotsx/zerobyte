@@ -18,6 +18,23 @@ afterEach(() => {
 });
 
 describe("notificationsService.testDestination", () => {
+	test("checks the API origin of a stored Telegram destination before sending", async () => {
+		const { organizationId, user } = await createTestSession();
+		const shoutrrrUrl = "telegram://123:token@telegram?channels=123&apiurl=https://bot.example.com";
+		const [destination] = await db
+			.insert(notificationDestinationsTable)
+			.values({ name: "Telegram", type: "custom", config: { type: "custom", shoutrrrUrl }, organizationId })
+			.returning();
+		const send = vi.spyOn(shoutrrr, "sendNotification").mockResolvedValue({ success: true });
+
+		await withContext({ organizationId, userId: user.id }, async () => {
+			await expect(notificationsService.testDestination(destination.id)).rejects.toThrow(
+				"WEBHOOK_ALLOWED_ORIGINS",
+			);
+			expect(send).not.toHaveBeenCalled();
+		});
+	});
+
 	test("keeps decrypted notification credentials out of debug logs", async () => {
 		const { organizationId, user } = await createTestSession();
 

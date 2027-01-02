@@ -28,6 +28,59 @@ describe("assertNotificationTargetAllowed", () => {
 		).not.toThrow();
 	});
 
+	test("allows the default Telegram API and checks custom API origins", () => {
+		const check = (query: string, allowed: string[] = []) =>
+			assertNotificationTargetAllowed(
+				{ type: "custom", shoutrrrUrl: `telegram://123:token@telegram?channels=123${query}` },
+				allowed,
+			);
+
+		expect(() => check("")).not.toThrow();
+		expect(() => check("&apiurl=https://api.telegram.org")).not.toThrow();
+		expect(() => check("&apiurl=https://api.telegram.org:8443")).toThrow("WEBHOOK_ALLOWED_ORIGINS");
+
+		const query = "&Api%55rl=https%3A%2F%2Fbot.example.com%3A8443%2Fapi";
+		expect(() => check(query, ["https://bot.example.com"])).toThrow("WEBHOOK_ALLOWED_ORIGINS");
+		expect(() => check(query, ["https://bot.example.com:8443"])).not.toThrow();
+	});
+
+	test("requires both the SMTP server and its OAuth token endpoint to be allowed", () => {
+		const smtp = "smtp://mail.example.com:587";
+		const oauth = "https://auth.example.com";
+		const target = {
+			type: "custom" as const,
+			shoutrrrUrl: `${smtp}/?auth=OAuth2&TokenURL=${oauth}/token`,
+		};
+
+		expect(() => assertNotificationTargetAllowed(target, [smtp])).toThrow("WEBHOOK_ALLOWED_ORIGINS");
+		expect(() => assertNotificationTargetAllowed(target, [oauth])).toThrow("WEBHOOK_ALLOWED_ORIGINS");
+		expect(() => assertNotificationTargetAllowed(target, [smtp, oauth])).not.toThrow();
+	});
+
+	test.each([
+		[
+			"telegram://123:token@telegram?apiurl=https://example.com&APIURL=https://example.com",
+			"Specify apiurl only once.",
+		],
+		[
+			"smtp://example.com/?tokenurl=https://example.com&tokenurl=https://example.com",
+			"Specify tokenurl only once.",
+		],
+		["telegram://123:token@telegram?apiurl=/relative", "Invalid notification apiurl endpoint."],
+		["telegram://123:token@telegram?apiurl=https:///example.com", "Invalid notification apiurl endpoint."],
+		["telegram://123:token@telegram?apiurl=https://example.com%5Cpath", "Invalid notification apiurl endpoint."],
+		["telegram://123:token@telegram?apiurl=https://user@example.com", "Invalid notification apiurl endpoint."],
+		["telegram://123:token@telegram?ap%C4%B0url=https://example.com", "Invalid notification parameter name."],
+		["smtp://example.com/?tokenurl=smtp://example.com", "Invalid notification tokenurl endpoint."],
+	])("rejects ambiguous or invalid provider endpoints (%s)", (shoutrrrUrl, expectedError) => {
+		expect(() =>
+			assertNotificationTargetAllowed({ type: "custom", shoutrrrUrl }, [
+				"https://example.com",
+				"smtp://example.com",
+			]),
+		).toThrow(expectedError);
+	});
+
 	test.each(["googlechat", "hangouts"])("only exempts the official %s origin", (scheme) => {
 		const check = (host: string, allowed: string[] = []) =>
 			assertNotificationTargetAllowed(
@@ -91,12 +144,23 @@ describe("assertNotificationTargetAllowed", () => {
 		).not.toThrow();
 	});
 
-	test("requires custom generic shortcut targets to match the allowlist", () => {
-		expect(() =>
-			assertNotificationTargetAllowed({ type: "custom", shoutrrrUrl: "generic+http://127.0.0.1:8080/webhook" }, [
-				"http://127.0.0.1:8080",
-			]),
-		).not.toThrow();
+	test.each([
+		["generic+http://127.0.0.1:8080/webhook", "http://127.0.0.1:8080"],
+		["generic+https://hooks.example.com/webhook", "https://hooks.example.com"],
+		["mqtt://broker.example.com:1883/topic", "mqtt://broker.example.com:1883"],
+		["mqtts:///topic", "mqtts://localhost"],
+	])("checks the effective origin of %s", (shoutrrrUrl, origin) => {
+		const target = { type: "custom" as const, shoutrrrUrl };
+		expect(() => assertNotificationTargetAllowed(target, [])).toThrow(`Add ${origin} to WEBHOOK_ALLOWED_ORIGINS`);
+		expect(() => assertNotificationTargetAllowed(target, [origin])).not.toThrow();
+	});
+
+	test("only checks built-in ntfy targets with a custom server", () => {
+		const target = { type: "ntfy", topic: "backups", priority: "default" } as const;
+		expect(() => assertNotificationTargetAllowed(target, [])).not.toThrow();
+		expect(() => assertNotificationTargetAllowed({ ...target, serverUrl: "https://push.example.com" }, [])).toThrow(
+			"Add https://push.example.com to WEBHOOK_ALLOWED_ORIGINS",
+		);
 	});
 
 	test("requires custom smtp targets to match by scheme, host, and port", () => {
@@ -129,6 +193,12 @@ test("desktop notification targets do not require an origin allowlist", () => {
 		).not.toThrow();
 		expect(() =>
 			assertNotificationTargetAllowed({ type: "custom", shoutrrrUrl: "generic+http://127.0.0.1:8080/hook" }, []),
+		).not.toThrow();
+		expect(() =>
+			assertNotificationTargetAllowed(
+				{ type: "custom", shoutrrrUrl: "telegram://123:token@telegram?apiurl=http://localhost:8081" },
+				[],
+			),
 		).not.toThrow();
 	} finally {
 		config.runtime = originalRuntime;
