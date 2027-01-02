@@ -5,7 +5,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { eq } from "drizzle-orm";
 import { Effect } from "effect";
-import { afterAll, beforeAll, expect, test } from "vitest";
+import { afterAll, aroundEach, beforeAll, expect, test } from "vitest";
 import waitForExpect from "wait-for-expect";
 import { OVERWRITE_MODES, type OverwriteMode, type RepositoryConfig } from "@zerobyte/core/restic";
 import { LOCAL_AGENT_ID } from "~/server/modules/agents/constants";
@@ -90,6 +90,11 @@ beforeAll(async () => {
 	await agentsService.ensureLocalAgent();
 	agentLifecycle = await startTestAgents();
 	await agentLifecycle.startLocalAgent();
+});
+
+aroundEach(async (run) => {
+	const { withLocalVolumeHost } = await import("~/test/helpers/volume-host");
+	return withLocalVolumeHost(run);
 });
 
 afterAll(async () => {
