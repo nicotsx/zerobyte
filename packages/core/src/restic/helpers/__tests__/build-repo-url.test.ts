@@ -77,6 +77,8 @@ describe("buildRepoUrl", () => {
 
 		test.each([
 			["nas.example.org", "backup"],
+			["nas.example.org", "John Smith"],
+			["nas.example.org", "John  Smith@example.org"],
 			["192.0.2.1", "backup@example.org"],
 			["backup_server-1", "DOMAIN\\backup"],
 		])("preserves %s and %s", (host, user) => {
@@ -91,6 +93,9 @@ describe("buildRepoUrl", () => {
 			{ host: "nas:2222" },
 			{ host: "nas\n" },
 			{ user: "-option" },
+			{ user: "   " },
+			{ user: "John\tSmith" },
+			{ user: "John\nSmith" },
 			{ user: "user:other" },
 			{ user: "//user" },
 			{ user: "a@b@c" },
