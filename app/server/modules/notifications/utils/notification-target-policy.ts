@@ -1,24 +1,13 @@
 import { BadRequestError } from "http-errors-enhanced";
 import type { NotificationConfig } from "~/schemas/notifications";
 import { config } from "~/server/core/config";
+import { getHttpEndpointOrigin, getTransportScheme } from "./shoutrrr-params";
 
-type ShoutrrrTargetGetter = (url: URL, scheme: string) => string | null;
+type ShoutrrrTargetGetter = (url: URL) => readonly string[];
 
-const getSearchParam = (url: URL, name: string) => {
-	const lowerName = name.toLowerCase();
-	for (const [key, value] of url.searchParams.entries()) {
-		if (key.toLowerCase() === lowerName) {
-			return value;
-		}
-	}
-	return null;
-};
-
-const getHttpTarget = (url: URL, useHttp: boolean) => `${useHttp ? "http" : "https"}://${url.host}`;
-const getSchemeTarget = (url: URL, scheme: string, defaultHost?: string) => {
-	const host = url.host || defaultHost;
-	return host ? `${scheme}://${host}` : null;
-};
+const getHttpTargets = (url: URL) => [`${getTransportScheme(url)}://${url.host}`];
+const getHttpsTargets = (url: URL) => [`https://${url.host}`];
+const getMqttTargets = (url: URL) => [`${url.protocol}//${url.host || "localhost"}`];
 
 const fixedProviderShoutrrrSchemes = new Set([
 	"discord",
@@ -30,75 +19,68 @@ const fixedProviderShoutrrrSchemes = new Set([
 	"pushbullet",
 	"slack",
 	"teams",
-	"telegram",
 	"twilio",
 	"wecom",
 ]);
 
-const getGoogleChatTarget = (url: URL) => {
+const getGoogleChatTargets = (url: URL) => {
 	if (!url.host) {
-		return null;
+		return [];
 	}
 
-	const target = getHttpTarget(url, false);
-	return getComparableTarget(target) === "https://chat.googleapis.com" ? null : target;
+	const target = `https://${url.host}`;
+	return getComparableTarget(target) === "https://chat.googleapis.com" ? [] : [target];
 };
 
-const getSignalTarget = (url: URL) => {
+const getSignalTargets = (url: URL) => {
 	if (!url.hostname || url.port === "0") {
 		throw new BadRequestError("Invalid Signal notification target");
 	}
 
-	let disableTls: boolean | undefined;
-	for (const [key, value] of url.searchParams) {
+	for (const key of url.searchParams.keys()) {
 		const name = key.toLowerCase();
 		if (name === "host" || name === "port") {
 			throw new BadRequestError("Specify the Signal host and port in the URL, not in query parameters.");
 		}
-		if (name !== "disabletls") continue;
-		if (disableTls !== undefined) {
-			throw new BadRequestError("Specify Signal DisableTLS only once.");
-		}
-
-		const setting = value.toLowerCase();
-		if (["true", "1", "yes", "y"].includes(setting)) {
-			disableTls = true;
-		} else if (["false", "0", "no", "n"].includes(setting)) {
-			disableTls = false;
-		} else {
-			throw new BadRequestError("Invalid Signal DisableTLS value.");
-		}
 	}
 
 	// Shoutrrr uses port 8080 for both HTTP and HTTPS when the port is omitted.
-	const scheme = disableTls ? "http" : "https";
-	return `${scheme}://${url.hostname}:${url.port || "8080"}`;
+	const scheme = getTransportScheme(url);
+	return [`${scheme}://${url.hostname}:${url.port || "8080"}`];
 };
 
 const customShoutrrrTargets: Record<string, ShoutrrrTargetGetter> = {
-	bark: (url) => getHttpTarget(url, getSearchParam(url, "scheme") === "http"),
-	generic: (url) => getHttpTarget(url, getSearchParam(url, "disabletls") === "yes"),
-	googlechat: getGoogleChatTarget,
-	gotify: (url) => getHttpTarget(url, getSearchParam(url, "DisableTLS") === "true"),
-	hangouts: getGoogleChatTarget,
-	lark: (url) => getHttpTarget(url, false),
-	matrix: (url) => getHttpTarget(url, getSearchParam(url, "disableTLS") === "yes"),
-	mattermost: (url) => getHttpTarget(url, getSearchParam(url, "disabletls") === "yes"),
-	mqtt: (url, scheme) => getSchemeTarget(url, scheme, "localhost"),
-	mqtts: (url, scheme) => getSchemeTarget(url, scheme, "localhost"),
+	bark: getHttpTargets,
+	generic: getHttpTargets,
+	"generic+http": (url) => [`http://${url.host}`],
+	"generic+https": getHttpsTargets,
+	googlechat: getGoogleChatTargets,
+	gotify: getHttpTargets,
+	hangouts: getGoogleChatTargets,
+	lark: getHttpsTargets,
+	matrix: getHttpTargets,
+	mattermost: getHttpTargets,
+	mqtt: getMqttTargets,
+	mqtts: getMqttTargets,
 	ntfy: (url) => {
-		if (url.hostname === "ntfy.sh") {
-			return null;
-		}
-
-		return getHttpTarget(url, getSearchParam(url, "scheme") === "http");
+		const target = `${getTransportScheme(url)}://${url.host}`;
+		return getComparableTarget(target) === "https://ntfy.sh" ? [] : [target];
 	},
-	opsgenie: (url) => getHttpTarget(url, false),
-	pagerduty: (url) => getHttpTarget(url, false),
-	rocketchat: (url) => getHttpTarget(url, false),
-	signal: getSignalTarget,
-	smtp: (url) => getSchemeTarget(url, "smtp"),
-	zulip: (url) => getHttpTarget(url, false),
+	opsgenie: getHttpsTargets,
+	pagerduty: getHttpsTargets,
+	rocketchat: getHttpTargets,
+	signal: getSignalTargets,
+	smtp: (url) => {
+		const targets = url.host ? [`smtp://${url.host}`] : [];
+		const tokenOrigin = getHttpEndpointOrigin(url, "tokenurl");
+		if (tokenOrigin) targets.push(tokenOrigin);
+		return targets;
+	},
+	telegram: (url) => {
+		const origin = getHttpEndpointOrigin(url, "apiurl");
+		return !origin || origin === "https://api.telegram.org" ? [] : [origin];
+	},
+	zulip: getHttpsTargets,
 };
 
 const getComparableTarget = (target: string) => {
@@ -133,46 +115,40 @@ const assertTargetAllowed = (target: string, allowedTargets: readonly string[]) 
 	}
 };
 
-const getCustomShoutrrrTarget = (shoutrrrUrl: string) => {
-	if (!URL.canParse(shoutrrrUrl)) {
+const getCustomShoutrrrTargets = (shoutrrrUrl: string) => {
+	const parsedUrl = URL.parse(shoutrrrUrl);
+	if (!parsedUrl) {
 		throw new BadRequestError("Invalid custom Shoutrrr URL");
 	}
 
-	const parsedUrl = new URL(shoutrrrUrl);
 	const scheme = parsedUrl.protocol.slice(0, -1).toLowerCase();
-
-	if (scheme === "generic+http" || scheme === "generic+https") {
-		return `${scheme.slice("generic+".length)}://${parsedUrl.host}`;
-	}
-
 	if (fixedProviderShoutrrrSchemes.has(scheme)) {
-		return null;
+		return [];
 	}
 
-	const getTarget = customShoutrrrTargets[scheme];
-	if (!getTarget) {
+	if (!Object.hasOwn(customShoutrrrTargets, scheme)) {
 		throw new BadRequestError(`Custom Shoutrrr scheme "${scheme}" is not supported by the SSRF policy.`);
 	}
 
-	return getTarget(parsedUrl, scheme);
+	return customShoutrrrTargets[scheme](parsedUrl);
 };
 
-const getNotificationTarget = (notificationConfig: NotificationConfig) => {
+const getNotificationTargets = (notificationConfig: NotificationConfig): readonly string[] => {
 	switch (notificationConfig.type) {
 		case "email":
 		case "slack":
 		case "discord":
 		case "pushover":
 		case "telegram":
-			return null;
+			return [];
 		case "generic":
-			return notificationConfig.url;
+			return [notificationConfig.url];
 		case "gotify":
-			return notificationConfig.serverUrl;
+			return [notificationConfig.serverUrl];
 		case "ntfy":
-			return notificationConfig.serverUrl ?? null;
+			return notificationConfig.serverUrl ? [notificationConfig.serverUrl] : [];
 		case "custom":
-			return getCustomShoutrrrTarget(notificationConfig.shoutrrrUrl);
+			return getCustomShoutrrrTargets(notificationConfig.shoutrrrUrl);
 		default: {
 			const _exhaustive: never = notificationConfig;
 			throw new BadRequestError(
@@ -186,10 +162,7 @@ export const assertNotificationTargetAllowed = (
 	notificationConfig: NotificationConfig,
 	allowedTargets: readonly string[],
 ) => {
-	const target = getNotificationTarget(notificationConfig);
-	if (!target) {
-		return;
+	for (const target of getNotificationTargets(notificationConfig)) {
+		assertTargetAllowed(target, allowedTargets);
 	}
-
-	assertTargetAllowed(target, allowedTargets);
 };

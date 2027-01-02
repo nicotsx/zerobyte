@@ -1,4 +1,5 @@
 import type { NotificationConfig } from "~/schemas/notifications";
+import { normalizeShoutrrrParamName } from "../utils/shoutrrr-params";
 
 export const buildGenericShoutrrrUrl = (config: Extract<NotificationConfig, { type: "generic" }>) => {
 	const targetUrl = new URL(config.url);
@@ -6,7 +7,7 @@ export const buildGenericShoutrrrUrl = (config: Extract<NotificationConfig, { ty
 
 	for (const [key, value] of targetUrl.searchParams.entries()) {
 		const reservedKeys = ["contenttype", "disabletls", "messagekey", "method", "template", "title", "titlekey"];
-		if (reservedKeys.includes(key.toLowerCase())) {
+		if (reservedKeys.includes(normalizeShoutrrrParamName(key))) {
 			shoutrrrUrl.searchParams.append(`_${key}`, value);
 		} else {
 			shoutrrrUrl.searchParams.append(key, value);

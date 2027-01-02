@@ -211,14 +211,29 @@ describe("notification shoutrrr URL builders", () => {
 		).toBe("telegram://123456:ABCdef@telegram?channels=chat-id:thread-id");
 	});
 
+	test("keeps Telegram credentials and channel values in their own URL components", () => {
+		const config = {
+			type: "telegram" as const,
+			botToken: "123:secret@value?key=1#fragment",
+			chatId: "@channel&apiurl=https://example.com",
+			threadId: "123&preview=no",
+		};
+		const url = new URL(buildTelegramShoutrrrUrl(config));
+
+		expect(url.hostname).toBe("telegram");
+		expect(decodeURIComponent(`${url.username}:${url.password}`)).toBe(config.botToken);
+		expect([...url.searchParams]).toEqual([["channels", `${config.chatId}:${config.threadId}`]]);
+		expect(url.hash).toBe("");
+	});
+
 	test("builds generic URLs with reserved params, transport flags, and headers", () => {
 		expect(
 			buildGenericShoutrrrUrl({
 				type: "generic",
-				url: "https://example.com/hooks/path?foo=bar&title=kept",
+				url: "https://example.com/hooks/path?foo=bar&title=kept&D%C4%B0sableTLS=true",
 				method: "POST",
 			}),
-		).toBe("generic://example.com/hooks/path?foo=bar&_title=kept&method=POST");
+		).toBe("generic://example.com/hooks/path?foo=bar&_title=kept&_D%C4%B0sableTLS=true&method=POST");
 
 		expect(
 			buildGenericShoutrrrUrl({
