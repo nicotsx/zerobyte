@@ -36,12 +36,21 @@ describe("assertNotificationTargetAllowed", () => {
 			);
 
 		expect(() => check("")).not.toThrow();
+		expect(() => check("&apiurl=")).not.toThrow();
 		expect(() => check("&apiurl=https://api.telegram.org")).not.toThrow();
 		expect(() => check("&apiurl=https://api.telegram.org:8443")).toThrow("WEBHOOK_ALLOWED_ORIGINS");
 
 		const query = "&Api%55rl=https%3A%2F%2Fbot.example.com%3A8443%2Fapi";
 		expect(() => check(query, ["https://bot.example.com"])).toThrow("WEBHOOK_ALLOWED_ORIGINS");
 		expect(() => check(query, ["https://bot.example.com:8443"])).not.toThrow();
+	});
+
+	test("checks the SMTP server when the token endpoint is empty", () => {
+		const smtp = "smtp://mail.example.com:587";
+		const target = { type: "custom" as const, shoutrrrUrl: `${smtp}/?tokenurl=` };
+
+		expect(() => assertNotificationTargetAllowed(target, [])).toThrow("WEBHOOK_ALLOWED_ORIGINS");
+		expect(() => assertNotificationTargetAllowed(target, [smtp])).not.toThrow();
 	});
 
 	test("requires both the SMTP server and its OAuth token endpoint to be allowed", () => {
@@ -66,6 +75,8 @@ describe("assertNotificationTargetAllowed", () => {
 			"smtp://example.com/?tokenurl=https://example.com&tokenurl=https://example.com",
 			"Specify tokenurl only once.",
 		],
+		["telegram://123:token@telegram?apiurl=&APIURL=https://example.com", "Specify apiurl only once."],
+		["smtp://example.com/?tokenurl=&tokenurl=", "Specify tokenurl only once."],
 		["telegram://123:token@telegram?apiurl=/relative", "Invalid notification apiurl endpoint."],
 		["telegram://123:token@telegram?apiurl=https:///example.com", "Invalid notification apiurl endpoint."],
 		["telegram://123:token@telegram?apiurl=https://example.com%5Cpath", "Invalid notification apiurl endpoint."],
@@ -177,10 +188,10 @@ describe("assertNotificationTargetAllowed", () => {
 		expect(() => assertNotificationTargetAllowed(notificationConfig, ["smtp://127.0.0.1:25"])).toThrow();
 	});
 
-	test("rejects custom Shoutrrr schemes that are not classified by the SSRF policy", () => {
+	test.each(["unknown", "constructor"])("rejects unregistered Shoutrrr scheme %s", (scheme) => {
 		expect(() =>
-			assertNotificationTargetAllowed({ type: "custom", shoutrrrUrl: "unknown://example.com/path" }, []),
-		).toThrow('Custom Shoutrrr scheme "unknown" is not supported by the SSRF policy.');
+			assertNotificationTargetAllowed({ type: "custom", shoutrrrUrl: `${scheme}://example.com/path` }, []),
+		).toThrow(`Custom Shoutrrr scheme "${scheme}" is not supported by the SSRF policy.`);
 	});
 });
 

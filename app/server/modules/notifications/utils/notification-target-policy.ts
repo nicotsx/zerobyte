@@ -32,23 +32,24 @@ const fixedProviderShoutrrrSchemes = new Set([
 ]);
 
 const getHttpEndpointOrigin = (url: URL, name: "apiurl" | "tokenurl") => {
-	let origin: string | null = null;
-	for (const [key, value] of url.searchParams) {
+	let value: string | undefined;
+	for (const [key, param] of url.searchParams) {
 		if (!/^[\x21-\x7e]+$/.test(key)) {
 			throw new BadRequestError("Invalid notification parameter name.");
 		}
 		if (key.toLowerCase() !== name) continue;
-		if (origin !== null) throw new BadRequestError(`Specify ${name} only once.`);
-
-		const isHttpUrl = /^https?:\/\/[^/]/i.test(value) && !/[\s\\]/.test(value);
-		const endpoint = isHttpUrl ? URL.parse(value) : null;
-		if (!endpoint || endpoint.username || endpoint.password) {
-			throw new BadRequestError(`Invalid notification ${name} endpoint.`);
-		}
-		origin = endpoint.origin;
+		if (value !== undefined) throw new BadRequestError(`Specify ${name} only once.`);
+		value = param;
 	}
 
-	return origin;
+	if (!value) return null;
+
+	const isHttpUrl = /^https?:\/\/[^/]/i.test(value) && !/[\s\\]/.test(value);
+	const endpoint = isHttpUrl ? URL.parse(value) : null;
+	if (!endpoint || endpoint.username || endpoint.password) {
+		throw new BadRequestError(`Invalid notification ${name} endpoint.`);
+	}
+	return endpoint.origin;
 };
 
 const getGoogleChatTargets = (url: URL) => {
@@ -171,12 +172,11 @@ const getCustomShoutrrrTargets = (shoutrrrUrl: string) => {
 		return [];
 	}
 
-	const getTargets = customShoutrrrTargets[scheme];
-	if (!getTargets) {
+	if (!Object.hasOwn(customShoutrrrTargets, scheme)) {
 		throw new BadRequestError(`Custom Shoutrrr scheme "${scheme}" is not supported by the SSRF policy.`);
 	}
 
-	return getTargets(parsedUrl);
+	return customShoutrrrTargets[scheme](parsedUrl);
 };
 
 const getNotificationTargets = (notificationConfig: NotificationConfig): readonly string[] => {
