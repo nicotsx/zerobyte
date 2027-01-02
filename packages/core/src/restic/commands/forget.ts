@@ -7,7 +7,7 @@ import { buildEnv } from "../helpers/build-env";
 import { buildRepoUrl } from "../helpers/build-repo-url";
 import { cleanupTemporaryKeys } from "../helpers/cleanup-temporary-keys";
 import type { RepositoryConfig } from "../schemas";
-import { logger, safeExec } from "../../node";
+import { logger, safeExec, safeSpawn } from "../../node";
 import { createResticError, isResticError, type AnyResticError } from "../error";
 import { toMessage } from "../../utils";
 import { Data, Effect } from "effect";
@@ -61,6 +61,28 @@ export const forget = (
 			}
 
 			addCommonArgs(args, env, config);
+
+			if (!extra.dryRun) {
+				const res = yield* Effect.tryPromise(() =>
+					safeSpawn({
+						...resticProcess(deps),
+						args,
+						env,
+						signal: extra.signal,
+						stdoutMode: "raw",
+						onSpawn: (child) => child.stdout?.resume(),
+					}),
+				);
+
+				if (res.exitCode !== 0) {
+					const stderr = res.stderr || res.error;
+					logger.error(`Restic forget failed: ${stderr}`);
+					return yield* Effect.fail(createResticError(res.exitCode === -1 ? 1 : res.exitCode, stderr));
+				}
+
+				return { success: true, data: null };
+			}
+
 			const res = yield* Effect.tryPromise(() =>
 				safeExec({
 					...resticProcess(deps),
@@ -76,9 +98,9 @@ export const forget = (
 			}
 
 			const lines = res.stdout.split("\n").filter((line) => line.trim());
-			const result = extra.dryRun
-				? yield* Effect.try(() => resticForgetResponseSchema.parse(safeJsonParse(lines.at(-1) ?? "[]")))
-				: null;
+			const result = yield* Effect.try(() =>
+				resticForgetResponseSchema.parse(safeJsonParse(lines.at(-1) ?? "[]")),
+			);
 			return { success: true, data: result };
 		}).pipe(
 			Effect.catch((error): Effect.Effect<never, AnyResticError | ResticForgetCommandError> => {
