@@ -1,4 +1,4 @@
-import type { RepositoryConfig } from "../schemas";
+import { type RepositoryConfig, sftpRepositoryAddressSchema } from "../schemas";
 import { buildRcloneRemotePath } from "./rclone-remote";
 
 export const buildRepoUrl = (config: RepositoryConfig): string => {
@@ -29,8 +29,10 @@ export const buildRepoUrl = (config: RepositoryConfig): string => {
 			const pathSuffix = config.path ? `/${config.path}` : "";
 			return `rest:${config.url}${pathSuffix}`;
 		}
-		case "sftp":
-			return `sftp:${config.user}@${config.host}:${config.path}`;
+		case "sftp": {
+			const { user, host } = sftpRepositoryAddressSchema.parse(config);
+			return `sftp:${user}@${host}:${config.path}`;
+		}
 		default: {
 			throw new Error(`Unsupported repository backend: ${JSON.stringify(config)}`);
 		}

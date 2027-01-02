@@ -382,6 +382,29 @@ describe("configuration import", () => {
 		},
 	);
 
+	test("rejects unsafe SFTP repository addresses in historical exports before writing", async () => {
+		const payload = await loadPayload();
+		payload.repositories[0].config = {
+			backend: "sftp",
+			host: "-F",
+			port: 22,
+			user: "backup",
+			path: "/primary",
+			privateKey: "fixture",
+			skipHostKeyCheck: false,
+			allowLegacySshRsa: false,
+		};
+		const targetSession = await createTestSession();
+
+		const response = await requestConfigImport(targetSession.headers, await encryptPayload(payload));
+
+		expect(response.status).toBe(400);
+		expect(await response.json()).toEqual({ message: "Invalid export file or passphrase" });
+		expect(
+			await db.query.repositoriesTable.findFirst({ where: { organizationId: targetSession.organizationId } }),
+		).toBeUndefined();
+	});
+
 	test("rejects non-name rclone references before writing", async () => {
 		const payload = await loadPayload();
 		const repository = payload.repositories.find(

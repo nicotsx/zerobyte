@@ -273,6 +273,20 @@ describe("repositories security", () => {
 			expect(res.status).toBe(400);
 		});
 
+		test("rejects an SSH option as the SFTP host before initializing a repository", async () => {
+			const res = await app.request("/api/v1/repositories", {
+				method: "POST",
+				headers: { ...session.headers, "Content-Type": "application/json" },
+				body: JSON.stringify({
+					name: "SFTP repo",
+					config: { backend: "sftp", host: "-F", user: "backup", path: "/repo", privateKey: "fixture" },
+				}),
+			});
+
+			expect(res.status).toBe(400);
+			expect(restic.init).not.toHaveBeenCalled();
+		});
+
 		test("should accept env:// values as plain secrets on create", async () => {
 			const res = await app.request("/api/v1/repositories", {
 				method: "POST",

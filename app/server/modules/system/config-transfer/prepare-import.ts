@@ -2,7 +2,7 @@ import { Result } from "effect";
 import { executionPlanner, type SourcePlacement } from "~/server/execution/planner";
 import { BadRequestError } from "http-errors-enhanced";
 import { normalizeTrustedSourceRelativePath } from "@zerobyte/contracts/volumes";
-import { rcloneRemoteNameSchema } from "@zerobyte/core/restic";
+import { rcloneRemoteNameSchema, sftpRepositoryAddressSchema } from "@zerobyte/core/restic";
 import { validateCustomResticParams } from "@zerobyte/core/restic/server";
 import { config as serverConfig } from "~/server/core/config";
 import { LOCAL_AGENT_ID } from "~/server/modules/agents/constants";
@@ -64,6 +64,7 @@ const validateBackendReferences = (payload: ConfigTransferModel) => {
 	try {
 		for (const repository of payload.repositories) {
 			if (repository.config.backend === "rclone") rcloneRemoteNameSchema.parse(repository.config.remote);
+			if (repository.config.backend === "sftp") sftpRepositoryAddressSchema.parse(repository.config);
 			if (repository.config.backend === "local") {
 				const onAnotherMachine = repository.allowedMachineRefs[0] !== null;
 				if (onAnotherMachine !== (repository.config.trustedRootId !== undefined)) throw new Error();

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { repositoryConfigSchema } from "../../schemas";
 import { buildRepoUrl } from "../build-repo-url";
 
 describe("buildRepoUrl", () => {
@@ -59,6 +60,44 @@ describe("buildRepoUrl", () => {
 			expect(
 				buildRepoUrl({ backend: "r2", endpoint, bucket, accessKeyId: "test", secretAccessKey: "test" }),
 			).toBe(expected);
+		});
+	});
+
+	describe("SFTP", () => {
+		const repository = {
+			backend: "sftp" as const,
+			host: "nas.example.org",
+			user: "backup",
+			port: 22,
+			path: "/daily backups",
+			privateKey: "fixture",
+			skipHostKeyCheck: false,
+			allowLegacySshRsa: false,
+		};
+
+		test.each([
+			["nas.example.org", "backup"],
+			["192.0.2.1", "backup@example.org"],
+			["backup_server-1", "DOMAIN\\backup"],
+		])("preserves %s and %s", (host, user) => {
+			const config = repositoryConfigSchema.parse({ ...repository, host, user });
+			expect(buildRepoUrl(config)).toBe(`sftp:${user}@${host}:/daily backups`);
+		});
+
+		test.each([
+			{ host: "-F" },
+			{ host: "-E" },
+			{ host: "other@nas" },
+			{ host: "nas:2222" },
+			{ host: "nas\n" },
+			{ user: "-option" },
+			{ user: "user:other" },
+			{ user: "//user" },
+			{ user: "a@b@c" },
+		])("rejects unsafe addresses on input and when using stored settings %j", (override) => {
+			const config = { ...repository, ...override };
+			expect(repositoryConfigSchema.safeParse(config).success).toBe(false);
+			expect(() => buildRepoUrl(config)).toThrow("SFTP");
 		});
 	});
 
