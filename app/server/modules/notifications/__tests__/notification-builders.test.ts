@@ -230,10 +230,10 @@ describe("notification shoutrrr URL builders", () => {
 		expect(
 			buildGenericShoutrrrUrl({
 				type: "generic",
-				url: "https://example.com/hooks/path?foo=bar&title=kept",
+				url: "https://example.com/hooks/path?foo=bar&title=kept&D%C4%B0sableTLS=true",
 				method: "POST",
 			}),
-		).toBe("generic://example.com/hooks/path?foo=bar&_title=kept&method=POST");
+		).toBe("generic://example.com/hooks/path?foo=bar&_title=kept&_D%C4%B0sableTLS=true&method=POST");
 
 		expect(
 			buildGenericShoutrrrUrl({

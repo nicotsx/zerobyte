@@ -106,15 +106,12 @@ describe("assertNotificationTargetAllowed", () => {
 		expect(() => check("chat.example.com", ["https://chat.example.com"])).not.toThrow();
 	});
 
-	test.each(["host=other.example.com", "Port=9000", "disabletls=yes&DisableTLS=no", "disabletls=invalid"])(
-		"rejects Signal destination overrides and ambiguous settings (%s)",
-		(query) => {
-			const shoutrrrUrl = `signal://signal.example.com:8080/send?${query}`;
-			expect(() =>
-				assertNotificationTargetAllowed({ type: "custom", shoutrrrUrl }, ["https://signal.example.com:8080"]),
-			).toThrow("Signal");
-		},
-	);
+	test.each(["host=other.example.com", "Port=9000"])("rejects Signal destination overrides (%s)", (query) => {
+		const shoutrrrUrl = `signal://signal.example.com:8080/send?${query}`;
+		expect(() =>
+			assertNotificationTargetAllowed({ type: "custom", shoutrrrUrl }, ["https://signal.example.com:8080"]),
+		).toThrow("Signal");
+	});
 
 	test("checks Signal's effective scheme and default port", () => {
 		const target = { type: "custom" as const, shoutrrrUrl: "signal://signal.example.com/send" };
@@ -124,23 +121,52 @@ describe("assertNotificationTargetAllowed", () => {
 		expect(() => assertNotificationTargetAllowed(target, ["https://signal.example.com:8080"])).not.toThrow();
 	});
 
-	test.each([
-		["http", ["true", "1", "Yes", "Y"]],
-		["https", ["FALSE", "0", "No", "n"]],
-	] as const)("checks Signal DisableTLS aliases against the %s origin", (scheme, values) => {
-		const otherScheme = scheme === "https" ? "http" : "https";
-		for (const value of values) {
-			const target = {
-				type: "custom" as const,
-				shoutrrrUrl: `signal://signal.example.com:9000/send?DisableTLS=${value}`,
-			};
-			expect(() =>
-				assertNotificationTargetAllowed(target, [`${scheme}://signal.example.com:9000`]),
-			).not.toThrow();
-			expect(() => assertNotificationTargetAllowed(target, [`${otherScheme}://signal.example.com:9000`])).toThrow(
-				"WEBHOOK_ALLOWED_ORIGINS",
+	test.each(["generic", "gotify", "matrix", "mattermost", "signal", "ntfy", "bark", "rocketchat"])(
+		"checks %s against the effective transport and port",
+		(provider) => {
+			const check = (query: string, scheme: string) =>
+				assertNotificationTargetAllowed(
+					{ type: "custom", shoutrrrUrl: `${provider}://push.example.com:9000/path?${query}` },
+					[`${scheme}://push.example.com:9000`],
+				);
+
+			for (const value of ["true", "1", "Yes", "Y"]) {
+				expect(() => check(`DisableTLS=${value}`, "http")).not.toThrow();
+				expect(() => check(`DisableTLS=${value}`, "https")).toThrow("WEBHOOK_ALLOWED_ORIGINS");
+			}
+			for (const value of ["FALSE", "0", "No", "n"]) {
+				expect(() => check(`DisableTLS=${value}`, "https")).not.toThrow();
+				expect(() => check(`DisableTLS=${value}`, "http")).toThrow("WEBHOOK_ALLOWED_ORIGINS");
+			}
+
+			expect(() => check("D%C4%B0sableTLS=true", "https")).toThrow("WEBHOOK_ALLOWED_ORIGINS");
+			expect(() => check("disabletls=yes&DisableTLS=no", "https")).toThrow("only once");
+			expect(() => check("disabletls=invalid", "https")).toThrow("Invalid");
+		},
+	);
+
+	test.each(["ntfy", "bark"])("checks the legacy scheme setting for %s", (provider) => {
+		const check = (query: string, scheme: string) =>
+			assertNotificationTargetAllowed(
+				{ type: "custom", shoutrrrUrl: `${provider}://push.example.com/topic?${query}` },
+				[`${scheme}://push.example.com`],
 			);
-		}
+
+		expect(() => check("Scheme=HTTP", "http")).not.toThrow();
+		expect(() => check("Scheme=HTTP", "https")).toThrow("WEBHOOK_ALLOWED_ORIGINS");
+		expect(() => check("scheme=Https", "https")).not.toThrow();
+		expect(() => check("scheme=ftp", "https")).toThrow("Invalid");
+		expect(() => check("scheme=http&Scheme=https", "https")).toThrow("only once");
+		expect(() => check("disabletls=yes&scheme=https", "https")).toThrow("only once");
+	});
+
+	test("only exempts the default HTTPS origin for ntfy", () => {
+		const check = (suffix: string) =>
+			assertNotificationTargetAllowed({ type: "custom", shoutrrrUrl: `ntfy://ntfy.sh${suffix}` }, []);
+		expect(() => check("/topic")).not.toThrow();
+		expect(() => check(":443/topic")).not.toThrow();
+		expect(() => check(":8443/topic")).toThrow("WEBHOOK_ALLOWED_ORIGINS");
+		expect(() => check("/topic?disabletls=yes")).toThrow("WEBHOOK_ALLOWED_ORIGINS");
 	});
 
 	test("requires custom generic targets to match the allowlist", () => {
@@ -156,8 +182,8 @@ describe("assertNotificationTargetAllowed", () => {
 	});
 
 	test.each([
-		["generic+http://127.0.0.1:8080/webhook", "http://127.0.0.1:8080"],
-		["generic+https://hooks.example.com/webhook", "https://hooks.example.com"],
+		["generic+http://127.0.0.1:8080/webhook?disabletls=false", "http://127.0.0.1:8080"],
+		["generic+https://hooks.example.com/webhook?disabletls=true", "https://hooks.example.com"],
 		["mqtt://broker.example.com:1883/topic", "mqtt://broker.example.com:1883"],
 		["mqtts:///topic", "mqtts://localhost"],
 	])("checks the effective origin of %s", (shoutrrrUrl, origin) => {

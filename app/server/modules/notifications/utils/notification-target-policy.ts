@@ -1,20 +1,12 @@
 import { BadRequestError } from "http-errors-enhanced";
 import type { NotificationConfig } from "~/schemas/notifications";
 import { config } from "~/server/core/config";
+import { getHttpEndpointOrigin, getTransportScheme } from "./shoutrrr-params";
 
 type ShoutrrrTargetGetter = (url: URL) => readonly string[];
 
-const getSearchParam = (url: URL, name: string) => {
-	const lowerName = name.toLowerCase();
-	for (const [key, value] of url.searchParams.entries()) {
-		if (key.toLowerCase() === lowerName) {
-			return value;
-		}
-	}
-	return null;
-};
-
-const getHttpTargets = (url: URL, useHttp = false) => [`${useHttp ? "http" : "https"}://${url.host}`];
+const getHttpTargets = (url: URL) => [`${getTransportScheme(url)}://${url.host}`];
+const getHttpsTargets = (url: URL) => [`https://${url.host}`];
 const getMqttTargets = (url: URL) => [`${url.protocol}//${url.host || "localhost"}`];
 
 const fixedProviderShoutrrrSchemes = new Set([
@@ -31,27 +23,6 @@ const fixedProviderShoutrrrSchemes = new Set([
 	"wecom",
 ]);
 
-const getHttpEndpointOrigin = (url: URL, name: "apiurl" | "tokenurl") => {
-	let value: string | undefined;
-	for (const [key, param] of url.searchParams) {
-		if (!/^[\x21-\x7e]+$/.test(key)) {
-			throw new BadRequestError("Invalid notification parameter name.");
-		}
-		if (key.toLowerCase() !== name) continue;
-		if (value !== undefined) throw new BadRequestError(`Specify ${name} only once.`);
-		value = param;
-	}
-
-	if (!value) return null;
-
-	const isHttpUrl = /^https?:\/\/[^/]/i.test(value) && !/[\s\\]/.test(value);
-	const endpoint = isHttpUrl ? URL.parse(value) : null;
-	if (!endpoint || endpoint.username || endpoint.password) {
-		throw new BadRequestError(`Invalid notification ${name} endpoint.`);
-	}
-	return endpoint.origin;
-};
-
 const getGoogleChatTargets = (url: URL) => {
 	if (!url.host) {
 		return [];
@@ -66,54 +37,37 @@ const getSignalTargets = (url: URL) => {
 		throw new BadRequestError("Invalid Signal notification target");
 	}
 
-	let disableTls: boolean | undefined;
-	for (const [key, value] of url.searchParams) {
+	for (const key of url.searchParams.keys()) {
 		const name = key.toLowerCase();
 		if (name === "host" || name === "port") {
 			throw new BadRequestError("Specify the Signal host and port in the URL, not in query parameters.");
 		}
-		if (name !== "disabletls") continue;
-		if (disableTls !== undefined) {
-			throw new BadRequestError("Specify Signal DisableTLS only once.");
-		}
-
-		const setting = value.toLowerCase();
-		if (["true", "1", "yes", "y"].includes(setting)) {
-			disableTls = true;
-		} else if (["false", "0", "no", "n"].includes(setting)) {
-			disableTls = false;
-		} else {
-			throw new BadRequestError("Invalid Signal DisableTLS value.");
-		}
 	}
 
 	// Shoutrrr uses port 8080 for both HTTP and HTTPS when the port is omitted.
-	const scheme = disableTls ? "http" : "https";
+	const scheme = getTransportScheme(url);
 	return [`${scheme}://${url.hostname}:${url.port || "8080"}`];
 };
 
 const customShoutrrrTargets: Record<string, ShoutrrrTargetGetter> = {
-	bark: (url) => getHttpTargets(url, getSearchParam(url, "scheme") === "http"),
-	generic: (url) => getHttpTargets(url, getSearchParam(url, "disabletls") === "yes"),
-	"generic+http": (url) => getHttpTargets(url, true),
-	"generic+https": getHttpTargets,
+	bark: getHttpTargets,
+	generic: getHttpTargets,
+	"generic+http": (url) => [`http://${url.host}`],
+	"generic+https": getHttpsTargets,
 	googlechat: getGoogleChatTargets,
-	gotify: (url) => getHttpTargets(url, getSearchParam(url, "disabletls") === "true"),
+	gotify: getHttpTargets,
 	hangouts: getGoogleChatTargets,
-	lark: getHttpTargets,
-	matrix: (url) => getHttpTargets(url, getSearchParam(url, "disabletls") === "yes"),
-	mattermost: (url) => getHttpTargets(url, getSearchParam(url, "disabletls") === "yes"),
+	lark: getHttpsTargets,
+	matrix: getHttpTargets,
+	mattermost: getHttpTargets,
 	mqtt: getMqttTargets,
 	mqtts: getMqttTargets,
 	ntfy: (url) => {
-		if (url.hostname === "ntfy.sh") {
-			return [];
-		}
-
-		return getHttpTargets(url, getSearchParam(url, "scheme") === "http");
+		const target = `${getTransportScheme(url)}://${url.host}`;
+		return getComparableTarget(target) === "https://ntfy.sh" ? [] : [target];
 	},
-	opsgenie: getHttpTargets,
-	pagerduty: getHttpTargets,
+	opsgenie: getHttpsTargets,
+	pagerduty: getHttpsTargets,
 	rocketchat: getHttpTargets,
 	signal: getSignalTargets,
 	smtp: (url) => {
@@ -126,7 +80,7 @@ const customShoutrrrTargets: Record<string, ShoutrrrTargetGetter> = {
 		const origin = getHttpEndpointOrigin(url, "apiurl");
 		return !origin || origin === "https://api.telegram.org" ? [] : [origin];
 	},
-	zulip: getHttpTargets,
+	zulip: getHttpsTargets,
 };
 
 const getComparableTarget = (target: string) => {
