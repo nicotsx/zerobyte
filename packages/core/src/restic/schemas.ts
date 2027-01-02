@@ -113,16 +113,22 @@ export const restRepositoryConfigSchema = z
 	})
 	.extend(baseRepositoryConfigSchema.shape);
 
+const sftpUsernamePattern = /^(?!-)[^@:/\s\p{Cc}]+(?: +[^@:/\s\p{Cc}]+)*(?:@[^@:/\s\p{Cc}]+)?$/u;
+
+export const sftpRepositoryAddressSchema = z.object({
+	host: z.string().regex(/^[\p{L}\p{N}_][\p{L}\p{M}\p{N}._-]*$/u, "Invalid SFTP repository host"),
+	user: z.string().regex(sftpUsernamePattern, "Invalid SFTP repository username"),
+});
+
 export const sftpRepositoryConfigSchema = z
 	.object({
 		backend: z.literal("sftp"),
-		host: z.string().min(1),
+		...sftpRepositoryAddressSchema.shape,
 		port: z
 			.union([z.string(), z.number()])
 			.transform((value) => (typeof value === "string" ? Number.parseInt(value, 10) : value))
 			.pipe(z.number().int().min(1).max(65535))
 			.default(22),
-		user: z.string().min(1),
 		path: z.string().min(1),
 		privateKey: z.string().min(1),
 		skipHostKeyCheck: z.boolean().default(false),
